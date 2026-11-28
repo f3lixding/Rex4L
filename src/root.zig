@@ -99,6 +99,7 @@ const App = struct {
                 // I am just going to assume that this means we had successfully acquired ownership here
                 std.debug.print("Ownership acquired for {d} blocks\n", .{blocks.len});
 
+                // TODO: take in real size of the pane here instead of a fixed size
                 const resize_reply = try self.client.call(protocol.TerminalResize, .{
                     .session_id = session_id,
                     .block_id = block_id,
@@ -125,8 +126,14 @@ const App = struct {
         {
             const initial = try stream.readSnapshot(self.alloc);
             defer self.alloc.free(initial.bytes);
-            const snapshot = try self.alloc.dupe(u8, initial.bytes[0..initial.end]);
-            updates.putOne(self.io, .{ .snapshot = snapshot }) catch |err| {
+            // Keep the snapshot and its pane IDs in one queue-owned allocation.
+            const snapshot = try std.mem.concat(self.alloc, u8, &.{ initial.bytes[0..initial.end], session_id, block_id });
+            updates.putOne(self.io, .{ .snapshot = .{
+                .storage = snapshot,
+                .bytes = snapshot[0..initial.end],
+                .session_id = snapshot[initial.end..][0..session_id.len],
+                .block_id = snapshot[initial.end + session_id.len ..],
+            } }) catch |err| {
                 self.alloc.free(snapshot);
                 return err;
             };

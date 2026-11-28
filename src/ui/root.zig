@@ -16,13 +16,21 @@ const UiContext = struct {
 };
 
 pub const PaneUpdate = union(enum) {
-    snapshot: []u8,
+    snapshot: Snapshot,
     output: []u8,
     failed: anyerror,
 
+    pub const Snapshot = struct {
+        storage: []u8,
+        bytes: []const u8,
+        session_id: []const u8,
+        block_id: []const u8,
+    };
+
     pub fn deinit(self: PaneUpdate, alloc: std.mem.Allocator) void {
         switch (self) {
-            .snapshot, .output => |bytes| alloc.free(bytes),
+            .snapshot => |snapshot| alloc.free(snapshot.storage),
+            .output => |bytes| alloc.free(bytes),
             .failed => {},
         }
     }
@@ -65,7 +73,7 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         const update = item[0];
         defer update.deinit(ctx.alloc);
         switch (update) {
-            .snapshot => |bytes| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, bytes) catch |err| window.showError(err),
+            .snapshot => |snapshot| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, snapshot.bytes, snapshot.session_id, snapshot.block_id) catch |err| window.showError(err),
             .output => |bytes| window.applyOutput(bytes) catch |err| window.showError(err),
             .failed => |err| window.showError(err),
         }

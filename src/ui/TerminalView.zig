@@ -4,6 +4,7 @@
 const std = @import("std");
 const cairo = @import("cairo");
 const gtk = @import("gtk");
+const gdk = @import("gdk");
 const vt = @import("ghostty-vt");
 const Emulator = @import("../terminal/root.zig").Emulator;
 const RunCtx = @import("RunCtx.zig");
@@ -14,21 +15,43 @@ area: *gtk.DrawingArea,
 emulator: Emulator,
 render_state: vt.RenderState = .empty,
 run_ctx: RunCtx,
+session_id: []const u8,
+block_id: []const u8,
 
-pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8) !*Self {
+pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
+    const session = try alloc.dupe(u8, session_id);
+    errdefer alloc.free(session);
+    const block = try alloc.dupe(u8, block_id);
+    errdefer alloc.free(block);
 
     var emulator = try Emulator.initFromSnapshot(io, alloc, snapshot);
     errdefer emulator.deinit();
+
     var state: vt.RenderState = .empty;
     errdefer state.deinit(alloc);
+
     try emulator.updateRenderState(&state);
-    self.* = .{ .area = gtk.DrawingArea.new(), .emulator = emulator, .render_state = state, .run_ctx = run_ctx };
+    self.* = .{
+        .area = gtk.DrawingArea.new(),
+        .emulator = emulator,
+        .render_state = state,
+        .run_ctx = run_ctx,
+        .session_id = session,
+        .block_id = block,
+    };
+    self.asWidget().setFocusable(1);
 
     // GTK owns this callback data once registered and passes it back to draw.
     // The drawing area calls destroy when it releases the callback.
     self.area.setDrawFunc(draw, self, destroy);
+
+    // Key handling
+    const keys = gtk.EventControllerKey.new();
+    _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
+    self.asWidget().addController(keys.as(gtk.EventController));
+
     return self;
 }
 
@@ -70,5 +93,45 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     const alloc = self.emulator.alloc;
     self.render_state.deinit(alloc);
     self.emulator.deinit();
+    alloc.free(self.session_id);
+    alloc.free(self.block_id);
     alloc.destroy(self);
+}
+
+fn onKeyPressed(
+    _: *gtk.EventControllerKey,
+    keyval: c_uint,
+    keycode: c_uint,
+    modifiers: gdk.ModifierType,
+    self: *Self,
+) callconv(.c) c_int {
+    _ = keycode;
+    // Prototype: printable text, Enter, and Backspace. Leave shortcuts to GTK.
+    if (modifiers.control_mask or modifiers.alt_mask) return 0;
+    var text_buffer: [4]u8 = undefined;
+    const key = switch (keyval) {
+        gdk.KEY_Return => "enter",
+        gdk.KEY_KP_Enter => "numpad_enter",
+        gdk.KEY_BackSpace => "backspace",
+        else => "unidentified",
+    };
+    const text = if (keyval == gdk.KEY_Return or keyval == gdk.KEY_KP_Enter or keyval == gdk.KEY_BackSpace)
+        ""
+    else blk: {
+        const cp = gdk.keyvalToUnicode(keyval);
+        if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f) or cp > 0x10ffff) return 0;
+        const len = std.unicode.utf8Encode(@intCast(cp), &text_buffer) catch return 0;
+        break :blk text_buffer[0..len];
+    };
+
+    self.run_ctx.sendKey(self.session_id, self.block_id, .{
+        .key = key,
+        .text = text,
+        .mods = if (modifiers.shift_mask) "shift" else "",
+        .consumed_mods = if (text.len != 0 and modifiers.shift_mask) "shift" else "",
+    }) catch |err| {
+        std.log.debug("could not queue terminal key: {s}", .{@errorName(err)});
+        return 0;
+    };
+    return 1;
 }

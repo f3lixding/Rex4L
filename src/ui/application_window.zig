@@ -38,11 +38,17 @@ pub const MainWindow = extern struct {
         return self;
     }
 
-    pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8) !void {
+    pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
         if (self.view != null) return error.UnexpectedSecondSnapshot;
-        const view = try TerminalView.initFromSnapshot(io, alloc, run_ctx, snapshot);
+        const view = try TerminalView.initFromSnapshot(io, alloc, run_ctx, snapshot, session_id, block_id);
         view.asWidget().setVexpand(1);
         self.content.append(view.asWidget());
+
+        // We are making it focused here for the prototype
+        // But in reality we might want to do that
+        // TODO: codify focusing logic
+        _ = view.asWidget().grabFocus();
+
         self.view = view;
         self.status.as(gtk.Widget).setVisible(0);
         std.log.info("Rex terminal snapshot displayed", .{});
