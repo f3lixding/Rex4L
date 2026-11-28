@@ -139,6 +139,22 @@ pub const SessionList = struct {
     pub const Session = struct { session_id: []const u8, label: []const u8 };
 };
 
+pub const SessionOwnBlock = struct {
+    pub const name = "session.own_block";
+    pub const Params = struct {
+        session_id: []const u8,
+        block_ids: []const []const u8,
+        mode: enum { request, take },
+    };
+    pub const Result = struct {
+        blocks: ?[]const Block,
+    };
+    pub const Block = struct {
+        block_id: ?[]const u8,
+        owner: ?[]const u8 = null,
+    };
+};
+
 const SessionParams = struct { session_id: []const u8 };
 
 pub const SessionAttach = struct {
@@ -188,6 +204,21 @@ pub const DataConnect = struct {
         ticket: []const u8,
         expires_in_ms: u32,
     };
+};
+
+pub const TerminalResize = struct {
+    pub const name = "com.superlogical.terminal.resize";
+    pub const Params = struct {
+        session_id: []const u8,
+        block_id: []const u8,
+        args: struct {
+            columns: u16,
+            rows: u16,
+            cell_width_px: ?u16 = null,
+            cell_height_px: ?u16 = null,
+        },
+    };
+    pub const Result = struct {};
 };
 
 pub const ClientKey = struct {

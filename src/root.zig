@@ -83,8 +83,38 @@ const App = struct {
         defer attached.deinit();
 
         const block_id = try focusedTerminal(attached.value.view);
+
+        {
+            const ownblock_reply = try self.client.call(protocol.SessionOwnBlock, .{
+                .session_id = session_id,
+                .block_ids = &.{block_id},
+                .mode = .request,
+            });
+            defer ownblock_reply.deinit();
+
+            const result = try ownblock_reply.value.parseResult(protocol.SessionOwnBlock, self.alloc);
+            defer result.deinit();
+
+            if (result.value.blocks) |blocks| {
+                // I am just going to assume that this means we had successfully acquired ownership here
+                std.debug.print("Ownership acquired for {d} blocks\n", .{blocks.len});
+
+                const resize_reply = try self.client.call(protocol.TerminalResize, .{
+                    .session_id = session_id,
+                    .block_id = block_id,
+                    .args = .{ .columns = 200, .rows = 100 },
+                });
+                defer resize_reply.deinit();
+
+                if (resize_reply.value.@"error") |e| {
+                    std.debug.print("Error resizing {any}\n", .{e});
+                }
+            }
+        }
+
         const data_reply = try self.client.call(protocol.DataConnect, .{ .session_id = session_id, .block_id = block_id });
         defer data_reply.deinit();
+
         const ticket = try data_reply.value.parseResult(protocol.DataConnect, self.alloc);
         defer ticket.deinit();
 
