@@ -71,6 +71,7 @@ fn draw(_: *gtk.DrawingArea, cr: *cairo.Context, _: c_int, _: c_int, data: ?*any
     cr.setSourceRgb(0.08, 0.08, 0.08);
     cr.paint();
     cr.setSourceRgb(0.90, 0.90, 0.90);
+    // TODO: make this configurable
     cr.selectFontFace("monospace", .normal, .normal);
     cr.setFontSize(14);
 
@@ -108,6 +109,7 @@ fn onKeyPressed(
     _ = keycode;
     // Prototype: printable text, Enter, and Backspace. Leave shortcuts to GTK.
     if (modifiers.control_mask or modifiers.alt_mask) return 0;
+
     var text_buffer: [4]u8 = undefined;
     const key = switch (keyval) {
         gdk.KEY_Return => "enter",
@@ -115,6 +117,7 @@ fn onKeyPressed(
         gdk.KEY_BackSpace => "backspace",
         else => "unidentified",
     };
+
     const text = if (keyval == gdk.KEY_Return or keyval == gdk.KEY_KP_Enter or keyval == gdk.KEY_BackSpace)
         ""
     else blk: {
@@ -133,5 +136,6 @@ fn onKeyPressed(
         std.log.debug("could not queue terminal key: {s}", .{@errorName(err)});
         return 0;
     };
+
     return 1;
 }

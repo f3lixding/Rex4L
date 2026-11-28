@@ -3,18 +3,54 @@ const ui = @import("ui/root.zig");
 const terminal = @import("terminal/root.zig");
 const rex = @import("rex/root.zig");
 
-const RunCtx = ui.RunCtx;
+const KeyParams = rex.protocol.ClientKey.Params;
+const KeyQueue = std.Io.Queue(QueuedKey);
+
+const QueuedKey = struct {
+    arena: std.heap.ArenaAllocator,
+    params: KeyParams,
+
+    // We need to copy all the info with regards to an input event here This is
+    // because the originator of the input event (i.e. TerminalView) might not
+    // hold onto these value for long enough
+    fn init(alloc: std.mem.Allocator, session_id: []const u8, block_id: []const u8, key: rex.protocol.KeyEvent) !QueuedKey {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        errdefer arena.deinit();
+
+        const a = arena.allocator();
+
+        var owned_key = key;
+        owned_key.key = try a.dupe(u8, key.key);
+        owned_key.text = try a.dupe(u8, key.text);
+        owned_key.mods = try a.dupe(u8, key.mods);
+        owned_key.consumed_mods = try a.dupe(u8, key.consumed_mods);
+
+        const session = try a.dupe(u8, session_id);
+        const block = try a.dupe(u8, block_id);
+
+        return .{
+            .arena = arena,
+            .params = .{
+                .session_id = session,
+                .block_id = block,
+                .key = owned_key,
+            },
+        };
+    }
+};
 
 const App = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
     client: *rex.Client,
     socket_path: []const u8,
+    // initialized in run before GTK can enqueue keys this is because otherwise
+    // the backing memory would need to initialized as a field or on the heap
+    keys: KeyQueue = undefined,
 
-    // These commands will queue work once the Rex worker is in place.
     const ui_commands: ui.RunCtx.VTable = .{
         .open_pane = paneCommandNotReady,
-        .send_key = sendKeyNotReady,
+        .send_key = enqueueKey,
         .close_pane_view = paneCommandNotReady,
     };
 
@@ -36,11 +72,19 @@ const App = struct {
     pub fn run(self: *App) !void {
         var storage: [4]ui.PaneUpdate = undefined;
         var updates = ui.PaneQueue.init(&storage);
+        var key_storage: [64]QueuedKey = undefined;
+        self.keys = KeyQueue.init(&key_storage);
 
         var worker = try self.io.concurrent(streamPane, .{ self, &updates });
         defer {
             updates.close(self.io);
             worker.cancel(self.io);
+
+            while (self.keys.getOneUncancelable(self.io)) |queued| {
+                var key = queued;
+                key.arena.deinit();
+            } else |_| {}
+
             while (updates.getOneUncancelable(self.io)) |item| {
                 item.deinit(self.alloc);
             } else |_| {}
@@ -50,6 +94,7 @@ const App = struct {
     }
 
     fn streamPane(self: *App, updates: *ui.PaneQueue) void {
+        defer self.keys.close(self.io);
         self.attachPane(updates) catch |err| {
             if (err == error.Canceled or err == error.Closed) return;
             updates.putOne(self.io, .{ .failed = err }) catch {};
@@ -122,6 +167,12 @@ const App = struct {
         var stream: rex.TerminalStream = undefined;
         try stream.open(self.io, self.alloc, self.socket_path, ticket.value.ticket);
         defer stream.close();
+
+        // Setup is finished. Send keys on the attached control connection while
+        // this task keeps reading from the separate data socket.
+        // TODO: find a better place to run this
+        var egress = try self.io.concurrent(sendKeys, .{ self, updates });
+        defer egress.cancel(self.io);
         var filter = rex.TerminalStream.OutputFilter.init(stream.nonce);
         {
             const initial = try stream.readSnapshot(self.alloc);
@@ -180,8 +231,35 @@ const App = struct {
         return error.NotReady;
     }
 
-    fn sendKeyNotReady(_: *anyopaque, _: []const u8, _: []const u8, _: rex.protocol.KeyEvent) ui.RunCtx.RunCtxError!void {
-        return error.NotReady;
+    fn enqueueKey(ctx: *anyopaque, session_id: []const u8, block_id: []const u8, key: rex.protocol.KeyEvent) ui.RunCtx.RunCtxError!void {
+        const self: *App = @ptrCast(@alignCast(ctx));
+        var queued = try QueuedKey.init(self.alloc, session_id, block_id, key);
+        errdefer queued.arena.deinit();
+        // min = 0: GTK does not wait for queue space.
+        const count = self.keys.putUncancelable(self.io, &.{queued}, 0) catch return error.ShuttingDown;
+        if (count == 0) return error.QueueFull;
+    }
+
+    fn sendKeys(self: *App, updates: *ui.PaneQueue) void {
+        defer self.keys.close(self.io);
+
+        while (true) {
+            var queued = self.keys.getOne(self.io) catch return;
+            defer queued.arena.deinit();
+
+            const reply = self.client.call(rex.protocol.ClientKey, queued.params) catch |err| {
+                if (err != error.Canceled) updates.putOne(self.io, .{ .failed = err }) catch {};
+                return;
+            };
+            defer reply.deinit();
+
+            if (reply.value.@"error") |failure| {
+                std.log.warn("Rex rejected key input: {s}", .{failure.code});
+                updates.putOne(self.io, .{ .failed = error.RexRejectedKey }) catch return;
+            }
+            // Successful replies do not change the screen. The data reader
+            // delivers any resulting terminal output through updates.
+        }
     }
 };
 
@@ -190,6 +268,33 @@ pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !void 
     defer app.deinit();
 
     try app.run();
+}
+
+test "key queue copies text and reports full or closed without waiting" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var app = try App.init(io, alloc, "");
+    defer app.deinit();
+    var storage: [1]QueuedKey = undefined;
+    app.keys = KeyQueue.init(&storage);
+    defer {
+        app.keys.close(io);
+        while (app.keys.getOneUncancelable(io)) |item| {
+            var pending = item;
+            pending.arena.deinit();
+        } else |_| {}
+    }
+
+    var text = [_]u8{'a'};
+    const key: rex.protocol.KeyEvent = .{ .key = "key_a", .text = &text };
+    try App.enqueueKey(&app, "session:test", "block:test", key);
+    try std.testing.expectError(error.QueueFull, App.enqueueKey(&app, "session:test", "block:test", key));
+    text[0] = 'b';
+    var queued = try app.keys.getOne(io);
+    defer queued.arena.deinit();
+    try std.testing.expectEqualStrings("a", queued.params.key.text);
+    app.keys.close(io);
+    try std.testing.expectError(error.ShuttingDown, App.enqueueKey(&app, "session:test", "block:test", key));
 }
 
 test {

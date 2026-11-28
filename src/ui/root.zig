@@ -69,9 +69,12 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
     for (0..8) |_| {
         var item: [1]PaneUpdate = undefined;
         const count = ctx.updates.getUncancelable(ctx.io, &item, 0) catch break;
+
         if (count == 0) break;
+
         const update = item[0];
         defer update.deinit(ctx.alloc);
+
         switch (update) {
             .snapshot => |snapshot| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, snapshot.bytes, snapshot.session_id, snapshot.block_id) catch |err| window.showError(err),
             .output => |bytes| window.applyOutput(bytes) catch |err| window.showError(err),
