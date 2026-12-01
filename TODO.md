@@ -1,14 +1,23 @@
 # TODO: Connect Rex4L to one Rex terminal
 
-## Ownership 
-- [ ] Codify ownership change request
+## Config layer
+- [ ] Codify config data structure
+- [ ] Lua scripting layer
 
-## Size adjustments based on real condition
+## sidebar / tabs
+- [ ] List sessions and windows
+- [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
+
+## Terminal view
 - [ ] Refactor App such that it queries the UI for window size before requesting for resize
 
 ## Displays
 - [ ] Add to Emulator such that it is on par with a normal Emulator in terms of display capabilities
 - [ ] Emulate cursor
+
+## Command Palette
+- [ ] Get a list of support commands
+- [ ] Auto filtering
 
 # DONE
 - [x] Make the terminal view focusable and send basic key events to Rex with `client.key` on the attached control connection. Block on neither the GTK callback nor the GTK main loop; let the returned output update the view instead of echoing locally.

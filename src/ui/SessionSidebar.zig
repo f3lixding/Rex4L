@@ -1,0 +1,126 @@
+//! Collapsible session groups and locally selectable Rex windows.
+const std = @import("std");
+const gtk = @import("gtk");
+const gobject = @import("gobject");
+const SessionModel = @import("../rex/root.zig").SessionOverview;
+const Self = @This();
+
+widget: *gtk.Widget,
+initial_window: ?*const WindowRow = null,
+
+pub const Activate = struct {
+    context: *anyopaque,
+    callback: *const fn (*anyopaque, *const WindowRow) void,
+};
+
+pub const WindowRow = struct {
+    session_id: []const u8,
+    window_id: []const u8,
+    button: *gtk.Button,
+    activate: Activate,
+    arena: std.heap.ArenaAllocator,
+
+    pub fn setActive(self: *const WindowRow, active: bool) void {
+        const widget = self.button.as(gtk.Widget);
+        if (active) widget.addCssClass("suggested-action") else widget.removeCssClass("suggested-action");
+    }
+};
+
+/// Returns a sidebar with one owned GTK reference. The parent can release
+/// that reference after appending `widget` to its layout.
+pub fn new(alloc: std.mem.Allocator, model: SessionModel, activate: Activate, previous: ?*const WindowRow) !Self {
+    const scroll = gtk.ScrolledWindow.new();
+    const widget = scroll.as(gtk.Widget);
+    const object = widget.as(gobject.Object);
+    _ = object.refSink();
+    errdefer object.unref();
+    widget.setSizeRequest(220, -1);
+    widget.setVexpand(1);
+    widget.addCssClass("sidebar");
+    scroll.setPolicy(.never, .automatic);
+
+    const groups = gtk.Box.new(.vertical, 6);
+    const group_widget = groups.as(gtk.Widget);
+    group_widget.setMarginStart(8);
+    group_widget.setMarginEnd(8);
+    group_widget.setMarginTop(8);
+    group_widget.setMarginBottom(8);
+    scroll.setChild(group_widget);
+
+    if (model.entries.items.len == 0) appendMessage(groups, "No sessions on this Rex server.");
+    var first: ?*const WindowRow = null;
+    var server_active: ?*const WindowRow = null;
+    var preserved: ?*const WindowRow = null;
+    for (model.entries.items) |entry| {
+        const name = try alloc.dupeSentinel(u8, entry.session.label, 0);
+        defer alloc.free(name);
+        const group = gtk.Expander.new(if (name.len == 0) "Unnamed session" else name.ptr);
+        group.setExpanded(1);
+        groups.append(group.as(gtk.Widget));
+
+        const rows = gtk.Box.new(.vertical, 3);
+        rows.as(gtk.Widget).setMarginStart(14);
+        group.setChild(rows.as(gtk.Widget));
+        switch (entry.details) {
+            .view => |view| {
+                var has_windows = false;
+                for (view.windows orelse &.{}) |window| {
+                    const id = window.window_id orelse continue;
+                    const row = try appendWindow(alloc, rows, entry.session.session_id, id, window.label, activate);
+                    has_windows = true;
+                    if (first == null) first = row;
+                    if (server_active == null) {
+                        if (view.active_window_id) |active_id| {
+                            if (std.mem.eql(u8, id, active_id)) server_active = row;
+                        }
+                    }
+                    if (previous) |old| {
+                        if (std.mem.eql(u8, row.session_id, old.session_id) and std.mem.eql(u8, row.window_id, old.window_id)) preserved = row;
+                    }
+                }
+                if (!has_windows) appendMessage(rows, "No windows");
+            },
+            .view_error => appendMessage(rows, "Could not load windows"),
+        }
+    }
+
+    return .{ .widget = widget, .initial_window = preserved orelse server_active orelse first };
+}
+
+fn appendMessage(box: *gtk.Box, text: [*:0]const u8) void {
+    const label = gtk.Label.new(text);
+    label.setXalign(0);
+    label.setWrap(1);
+    label.as(gtk.Widget).addCssClass("dim-label");
+    box.append(label.as(gtk.Widget));
+}
+
+fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8, window_id: []const u8, name: []const u8, activate: Activate) !*WindowRow {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const row = try a.create(WindowRow);
+    const session = try a.dupe(u8, session_id);
+    const window = try a.dupe(u8, window_id);
+    const title = try a.dupeSentinel(u8, if (name.len == 0) "Unnamed window" else name, 0);
+    const button = gtk.Button.new();
+    const label = gtk.Label.new(title.ptr);
+    label.setXalign(0);
+    label.setEllipsize(.end);
+    button.setChild(label.as(gtk.Widget));
+    row.* = .{ .session_id = session, .window_id = window, .button = button, .activate = activate, .arena = arena };
+    button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
+    _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
+    rows.append(button.as(gtk.Widget));
+    return row;
+}
+
+fn clicked(_: *gtk.Button, row: *WindowRow) callconv(.c) void {
+    row.activate.callback(row.activate.context, row);
+}
+
+fn destroyRow(data: ?*anyopaque) callconv(.c) void {
+    const row: *WindowRow = @ptrCast(@alignCast(data orelse return));
+    var arena = row.arena;
+    arena.deinit();
+}
