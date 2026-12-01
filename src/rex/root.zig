@@ -9,4 +9,5 @@ test {
     _ = protocol;
     _ = SessionOverview;
     _ = TerminalStream;
+    _ = @import("Websocket.zig");
 }

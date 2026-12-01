@@ -115,6 +115,151 @@ pub fn receiveBinary(self: *Self, alloc: Allocator, limit: usize) ![]u8 {
     return self.receiveMessage(alloc, limit, 0x2);
 }
 
+pub const BinaryEvent = union(enum) {
+    message: []u8,
+    ping: []u8,
+    pong: []u8,
+    close: []u8,
+
+    pub fn deinit(self: BinaryEvent, alloc: Allocator) void {
+        switch (self) {
+            inline else => |bytes| alloc.free(bytes),
+        }
+    }
+};
+
+/// Keep one receiver per socket, and don't mix blocking reads with it once
+/// it has started. The limit applies to the entire fragmented message.
+pub const BinaryReceiver = struct {
+    alloc: Allocator,
+    limit: usize,
+    pending: std.ArrayList(u8) = .empty,
+    start: usize = 0,
+    message: std.ArrayList(u8) = .empty,
+    fragmented: bool = false,
+    closed: bool = false,
+
+    pub fn init(alloc: Allocator, limit: usize) BinaryReceiver {
+        return .{ .alloc = alloc, .limit = limit };
+    }
+
+    pub fn deinit(self: *BinaryReceiver) void {
+        self.pending.deinit(self.alloc);
+        self.message.deinit(self.alloc);
+    }
+
+    fn append(self: *BinaryReceiver, bytes: []const u8) !void {
+        if (self.start != 0) {
+            const remaining = self.pending.items[self.start..];
+            @memmove(self.pending.items[0..remaining.len], remaining);
+            self.pending.items.len = remaining.len;
+            self.start = 0;
+        }
+
+        try self.pending.appendSlice(self.alloc, bytes);
+    }
+
+    fn next(self: *BinaryReceiver) !?BinaryEvent {
+        while (true) {
+            const bytes = self.pending.items[self.start..];
+            if (bytes.len < 2) return null;
+
+            const first = bytes[0];
+            const second = bytes[1];
+            if ((first & 0x70) != 0 or (second & 0x80) != 0) return error.InvalidWebSocketFrame;
+
+            const final = (first & 0x80) != 0;
+            const opcode = first & 0x0f;
+            const length_code = second & 0x7f;
+            const control = opcode >= 8;
+
+            if (control) {
+                if (!final or length_code > 125 or opcode > 0xa or (opcode == 8 and length_code == 1))
+                    return error.InvalidWebSocketFrame;
+            } else if (opcode != (if (self.fragmented) @as(u8, 0) else @as(u8, 2))) {
+                return error.InvalidWebSocketFrame;
+            }
+
+            const header_len: usize = switch (length_code) {
+                126 => 4,
+                127 => 10,
+                else => 2,
+            };
+            if (bytes.len < header_len) return null;
+
+            const len: u64 = switch (length_code) {
+                126 => std.mem.readInt(u16, bytes[2..4], .big),
+                127 => std.mem.readInt(u64, bytes[2..10], .big),
+                else => length_code,
+            };
+            if ((length_code == 126 and len < 126) or
+                (length_code == 127 and (len <= std.math.maxInt(u16) or len > std.math.maxInt(i64))))
+                return error.InvalidWebSocketFrame;
+            if (!control and len > self.limit - self.message.items.len) return error.WebSocketMessageTooLarge;
+            if (len > bytes.len - header_len) return null;
+
+            const payload = bytes[header_len..][0..@intCast(len)];
+            if (control) {
+                const owned = try self.alloc.dupe(u8, payload);
+                self.start += header_len + payload.len;
+                self.closed = opcode == 8;
+
+                return switch (opcode) {
+                    8 => .{ .close = owned },
+                    9 => .{ .ping = owned },
+                    10 => .{ .pong = owned },
+                    else => unreachable,
+                };
+            }
+
+            try self.message.appendSlice(self.alloc, payload);
+            self.start += header_len + payload.len;
+            self.fragmented = !final;
+
+            if (final) return .{ .message = try self.message.toOwnedSlice(self.alloc) };
+        }
+    }
+};
+
+/// Receive at most one event without waiting for socket I/O (Linux).
+/// `null` means bytes were read but no event is complete yet. `WouldBlock`
+/// means there are no more bytes available now. In both cases partial input
+/// stays in `state`. Drive this until WouldBlock, or reschedule it yourself
+/// after hitting a work budget: it can hold data not visible to poll().
+/// The caller owns returned events and handles ping/close replies separately.
+/// Errors other than WouldBlock terminate this receiver.
+pub fn tryReceiveBinary(self: *Self, state: *BinaryReceiver) !?BinaryEvent {
+    if (state.closed) return error.WebSocketClosed;
+    if (try state.next()) |event| return event;
+
+    // The blocking HTTP upgrade (and data hello) may have read ahead.
+    const reader = &self.input.interface;
+    const buffered = reader.buffered();
+    if (buffered.len != 0) {
+        try state.append(buffered);
+        reader.toss(buffered.len);
+        return state.next();
+    }
+
+    const linux = std.os.linux;
+    var buf: [4096]u8 = undefined;
+
+    while (true) {
+        const result = linux.recvfrom(self.socket.socket.handle, &buf, buf.len, linux.MSG.DONTWAIT, null, null);
+        switch (linux.errno(result)) {
+            .SUCCESS => {
+                if (result == 0) return error.EndOfStream;
+                try state.append(buf[0..result]);
+                return state.next();
+            },
+            .AGAIN => return error.WouldBlock,
+            .INTR => continue,
+            .CONNRESET => return error.ConnectionResetByPeer,
+            else => |err| return std.posix.unexpectedErrno(err),
+        }
+    }
+}
+
 /// Receive one complete message, including any continuation frames.
 fn receiveMessage(self: *Self, alloc: Allocator, limit: usize, message_opcode: u8) ![]u8 {
     const reader = &self.input.interface;
@@ -164,4 +309,49 @@ fn receiveMessage(self: *Self, alloc: Allocator, limit: usize, message_opcode: u
         }
         fragmented = true;
     }
+}
+
+test "nonblocking binary receive preserves partial frames across WouldBlock" {
+    const linux = std.os.linux;
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var fds: [2]linux.fd_t = undefined;
+    const result = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds);
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(result));
+    defer _ = linux.close(fds[1]);
+
+    var ws: Self = undefined;
+    ws.io = io;
+    ws.socket = .{ .socket = .{ .handle = fds[0], .address = undefined } };
+    defer ws.close();
+    // Simulate a byte already buffered by the blocking handshake reader.
+    ws.input = ws.socket.reader(io, &ws.read_buffer);
+    ws.read_buffer[0] = 0x02;
+    ws.input.interface.end = 1;
+    var receiver = BinaryReceiver.init(alloc, 32);
+    defer receiver.deinit();
+
+    try std.testing.expect((try ws.tryReceiveBinary(&receiver)) == null);
+    try std.testing.expectError(error.WouldBlock, ws.tryReceiveBinary(&receiver));
+    const partial = "\x02a";
+    try std.testing.expectEqual(partial.len, linux.write(fds[1], partial.ptr, partial.len));
+    try std.testing.expect((try ws.tryReceiveBinary(&receiver)) == null);
+    try std.testing.expectError(error.WouldBlock, ws.tryReceiveBinary(&receiver));
+
+    const rest = "b\x89\x01p\x80\x02cd";
+    try std.testing.expectEqual(rest.len, linux.write(fds[1], rest.ptr, rest.len));
+    const ping = (try ws.tryReceiveBinary(&receiver)).?;
+    defer ping.deinit(alloc);
+    try std.testing.expectEqualStrings("p", ping.ping);
+    const event = (try ws.tryReceiveBinary(&receiver)).?;
+    defer event.deinit(alloc);
+    try std.testing.expectEqualStrings("abcd", event.message);
+    try std.testing.expectError(error.WouldBlock, ws.tryReceiveBinary(&receiver));
+}
+
+test "nonblocking receiver rejects oversized fragmented messages" {
+    var receiver = BinaryReceiver.init(std.testing.allocator, 3);
+    defer receiver.deinit();
+    try receiver.append("\x02\x02ab\x80\x02");
+    try std.testing.expectError(error.WebSocketMessageTooLarge, receiver.next());
 }
