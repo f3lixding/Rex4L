@@ -69,17 +69,18 @@ const App = struct {
         self.client.deinit();
     }
 
+    /// This is the entry point of the app. It does the following:
+    /// - A control worker thread owns the Rex connection and is the main control loop.
+    /// - GTK runs on the main thread.
     pub fn run(self: *App) !void {
         var storage: [4]ui.PaneUpdate = undefined;
         var updates = ui.PaneQueue.init(&storage);
         var key_storage: [64]QueuedKey = undefined;
         self.keys = KeyQueue.init(&key_storage);
 
-        var worker = try self.io.concurrent(streamPane, .{ self, &updates });
         defer {
+            self.keys.close(self.io);
             updates.close(self.io);
-            worker.cancel(self.io);
-
             while (self.keys.getOneUncancelable(self.io)) |queued| {
                 var key = queued;
                 key.arena.deinit();
@@ -90,89 +91,104 @@ const App = struct {
             } else |_| {}
         }
 
+        var ingress_fut = try self.io.concurrent(ingress, .{ self, &updates });
+        defer {
+            updates.close(self.io);
+            ingress_fut.cancel(self.io);
+        }
+
+        var egress_fut = try self.io.concurrent(sendKeys, .{ self, &updates });
+        defer {
+            self.keys.close(self.io);
+            updates.close(self.io);
+            egress_fut.cancel(self.io);
+        }
+
         ui.run(.{ .ptr = self, .vtable = &ui_commands }, self.io, self.alloc, &updates);
     }
 
-    fn streamPane(self: *App, updates: *ui.PaneQueue) void {
-        defer self.keys.close(self.io);
-        self.attachPane(updates) catch |err| {
-            if (err == error.Canceled or err == error.Closed) return;
-            updates.putOne(self.io, .{ .failed = err }) catch {};
-        };
+    fn ingress(self: *App, updates: *ui.PaneQueue) void {
+        self.discoverSessions(updates) catch |err| reportFailure(self.io, updates, err);
     }
 
-    fn attachPane(self: *App, updates: *ui.PaneQueue) !void {
+    fn reportFailure(io: std.Io, updates: *ui.PaneQueue, err: anyerror) void {
+        if (err == error.Canceled or err == error.Closed) return;
+        updates.putOne(io, .{ .failed = err }) catch {};
+    }
+
+    fn discoverSessions(self: *App, updates: *ui.PaneQueue) !void {
         const protocol = rex.protocol;
-        try self.client.open(self.io, self.socket_path);
+        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        defer client.deinit();
 
-        const list_reply = try self.client.call(protocol.SessionList, .{});
-        defer list_reply.deinit();
+        // Listing alone does not authorize session.view. This grants access
+        // on this connection without joining any individual session.
+        const attach_reply = try client.call(protocol.SessionAttachAll, .{ .event_scope = .session });
+        defer attach_reply.deinit();
 
-        const sessions = try list_reply.value.parseResult(protocol.SessionList, self.alloc);
+        const sessions = try attach_reply.value.parseResult(protocol.SessionAttachAll, self.alloc);
         defer sessions.deinit();
 
-        // For prototype only
-        // TODO: replace this with targetted pane attachment
-        var chosen: ?[]const u8 = null;
-        for (sessions.value.sessions orelse &.{}) |session| {
-            if (!std.mem.eql(u8, session.label, "Rex4L")) continue;
-            if (chosen != null) return error.AmbiguousRex4LSession;
-            chosen = session.session_id;
+        const entries = sessions.value.sessions orelse &.{};
+        var text: std.Io.Writer.Allocating = .init(self.alloc);
+        defer text.deinit();
+        if (entries.len == 0) {
+            try text.writer.writeAll("No sessions on this Rex server.");
+        } else {
+            // Keep the full view payload, including fields our typed View omits.
+            var json: std.json.Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
+            try json.beginObject();
+            try json.objectField("sessions");
+            try json.beginArray();
+            for (entries) |session| {
+                const reply = try client.call(protocol.SessionView, .{ .session_id = session.session_id });
+                defer reply.deinit();
+                try json.beginObject();
+                try json.objectField("label");
+                try json.write(session.label);
+                try json.objectField("session_id");
+                try json.write(session.session_id);
+                if (reply.value.@"error") |failure| {
+                    try json.objectField("view_error");
+                    try json.write(failure);
+                } else {
+                    try json.objectField("view");
+                    try json.write(reply.value.payload orelse return error.MissingSessionView);
+                }
+                try json.endObject();
+            }
+            try json.endArray();
+            try json.endObject();
         }
+        const overview = try text.toOwnedSlice();
+        errdefer self.alloc.free(overview);
+        try updates.putOne(self.io, .{ .sessions = overview });
+    }
 
-        const session_id = chosen orelse return error.Rex4LSessionNotFound;
+    // For a future explicit open-pane command. Only the egress worker may
+    // call this; it hands the returned ticket to the separate data reader.
+    fn attachPane(self: *App, session_id: []const u8, block_id: []const u8) !std.json.Parsed(rex.protocol.DataConnect.Result) {
+        const protocol = rex.protocol;
         const attach_reply = try self.client.call(protocol.SessionAttach, .{ .session_id = session_id });
         defer attach_reply.deinit();
 
         const attached = try attach_reply.value.parseResult(protocol.SessionAttach, self.alloc);
         defer attached.deinit();
 
-        const block_id = try focusedTerminal(attached.value.view);
-
-        {
-            const ownblock_reply = try self.client.call(protocol.SessionOwnBlock, .{
-                .session_id = session_id,
-                .block_ids = &.{block_id},
-                .mode = .request,
-            });
-            defer ownblock_reply.deinit();
-
-            const result = try ownblock_reply.value.parseResult(protocol.SessionOwnBlock, self.alloc);
-            defer result.deinit();
-
-            if (result.value.blocks) |blocks| {
-                // I am just going to assume that this means we had successfully acquired ownership here
-                std.debug.print("Ownership acquired for {d} blocks\n", .{blocks.len});
-
-                // TODO: take in real size of the pane here instead of a fixed size
-                const resize_reply = try self.client.call(protocol.TerminalResize, .{
-                    .session_id = session_id,
-                    .block_id = block_id,
-                    .args = .{ .columns = 200, .rows = 100 },
-                });
-                defer resize_reply.deinit();
-
-                if (resize_reply.value.@"error") |e| {
-                    std.debug.print("Error resizing {any}\n", .{e});
-                }
-            }
-        }
-
         const data_reply = try self.client.call(protocol.DataConnect, .{ .session_id = session_id, .block_id = block_id });
         defer data_reply.deinit();
+        // parseResult can borrow the reply's string storage.
+        var ticket = try data_reply.value.parseResult(protocol.DataConnect, self.alloc);
+        errdefer ticket.deinit();
+        ticket.value.ticket = try ticket.arena.allocator().dupe(u8, ticket.value.ticket);
+        return ticket;
+    }
 
-        const ticket = try data_reply.value.parseResult(protocol.DataConnect, self.alloc);
-        defer ticket.deinit();
-
+    /// Data-reader task body. Does not use the control connection or start workers.
+    fn streamPane(self: *App, updates: *ui.PaneQueue, session_id: []const u8, block_id: []const u8, ticket: []const u8) !void {
         var stream: rex.TerminalStream = undefined;
-        try stream.open(self.io, self.alloc, self.socket_path, ticket.value.ticket);
+        try stream.open(self.io, self.alloc, self.socket_path, ticket);
         defer stream.close();
-
-        // Setup is finished. Send keys on the attached control connection while
-        // this task keeps reading from the separate data socket.
-        // TODO: find a better place to run this
-        var egress = try self.io.concurrent(sendKeys, .{ self, updates });
-        defer egress.cancel(self.io);
         var filter = rex.TerminalStream.OutputFilter.init(stream.nonce);
         {
             const initial = try stream.readSnapshot(self.alloc);
@@ -210,23 +226,6 @@ const App = struct {
         try updates.putOne(self.io, .{ .output = output });
     }
 
-    fn focusedTerminal(view: rex.protocol.View) ![]const u8 {
-        const active = view.active_window_id orelse return error.NoActiveWindow;
-        for (view.windows orelse &.{}) |window| {
-            if (!std.mem.eql(u8, window.window_id orelse continue, active)) continue;
-            const focused = window.focused_block_id orelse return error.NoFocusedBlock;
-            for (window.layers orelse &.{}) |layer| {
-                for (layer.blocks orelse &.{}) |block| {
-                    if (!std.mem.eql(u8, block.block_id orelse continue, focused)) continue;
-                    if (!std.mem.eql(u8, block.creator_name, "com.superlogical.terminal")) return error.FocusedBlockIsNotTerminal;
-                    return focused;
-                }
-            }
-            return error.FocusedBlockNotFound;
-        }
-        return error.NoActiveWindow;
-    }
-
     fn paneCommandNotReady(_: *anyopaque, _: []const u8, _: []const u8) ui.RunCtx.RunCtxError!void {
         return error.NotReady;
     }
@@ -242,13 +241,36 @@ const App = struct {
 
     fn sendKeys(self: *App, updates: *ui.PaneQueue) void {
         defer self.keys.close(self.io);
+        var connected = false;
+        var attached_session: ?[]u8 = null;
+        defer if (attached_session) |id| self.alloc.free(id);
 
         while (true) {
             var queued = self.keys.getOne(self.io) catch return;
             defer queued.arena.deinit();
 
+            if (!connected) {
+                self.client.open(self.io, self.socket_path) catch |err| {
+                    reportFailure(self.io, updates, err);
+                    return;
+                };
+                connected = true;
+            }
+
+            // Attachment is per control connection. Discovery does not attach
+            // the egress client, so attach before sending keys to a session.
+            if (attached_session == null or !std.mem.eql(u8, attached_session.?, queued.params.session_id)) {
+                const id = self.attachKeySession(queued.params.session_id) catch |err| {
+                    reportFailure(self.io, updates, err);
+                    if (err == error.RexRejectedRequest) continue;
+                    return;
+                };
+                if (attached_session) |old| self.alloc.free(old);
+                attached_session = id;
+            }
+
             const reply = self.client.call(rex.protocol.ClientKey, queued.params) catch |err| {
-                if (err != error.Canceled) updates.putOne(self.io, .{ .failed = err }) catch {};
+                reportFailure(self.io, updates, err);
                 return;
             };
             defer reply.deinit();
@@ -260,6 +282,13 @@ const App = struct {
             // Successful replies do not change the screen. The data reader
             // delivers any resulting terminal output through updates.
         }
+    }
+
+    fn attachKeySession(self: *App, session_id: []const u8) ![]u8 {
+        const reply = try self.client.call(rex.protocol.SessionAttach, .{ .session_id = session_id });
+        defer reply.deinit();
+        if (reply.value.@"error" != null) return error.RexRejectedRequest;
+        return self.alloc.dupe(u8, session_id);
     }
 };
 

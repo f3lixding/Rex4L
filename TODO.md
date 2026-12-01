@@ -1,9 +1,5 @@
 # TODO: Connect Rex4L to one Rex terminal
 
-## Send basic input and stop
-- [ ] Make the terminal view focusable and send basic key events to Rex with `client.key` on the attached control connection. Block on neither the GTK callback nor the GTK main loop; let the returned output update the view instead of echoing locally.
-- [ ] Verify typing, Backspace, and Enter in the single pane. Close Rex4L and confirm the server session keeps running.
-
 ## Ownership 
 - [ ] Codify ownership change request
 
@@ -12,8 +8,11 @@
 
 ## Displays
 - [ ] Add to Emulator such that it is on par with a normal Emulator in terms of display capabilities
+- [ ] Emulate cursor
 
 # DONE
+- [x] Make the terminal view focusable and send basic key events to Rex with `client.key` on the attached control connection. Block on neither the GTK callback nor the GTK main loop; let the returned output update the view instead of echoing locally.
+- [x] Verify typing, Backspace, and Enter in the single pane. Close Rex4L and confirm the server session keeps running.
 - [x] Use `rex api call session.list` and `rex api call -s Rex4L session.view` to identify a session and a terminal block. Use the active window's `focused_block_id` if it points to a terminal.
 - [x] In `src/rex/client.zig`, open a persistent control WebSocket at `/api/control` (`rex.control.v1`). Call `session.attach` and then `data.connect` on the same connection, with the chosen session and block IDs and `data_ref_id: "terminal"`.
 - [x] In `src/rex/terminal_stream.zig`, use the one-time ticket to open `/api/data` (`rex.data.terminal.v1`). Separate the initial Ghostty snapshot, subsequent VT output, and protocol messages. Use [Rex Rune's wire implementation](https://github.com/shuv1337/rex-rune/blob/master/src/wire.rs) as a reference.

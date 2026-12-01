@@ -3,6 +3,7 @@ const gtk = @import("gtk");
 const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const RunCtx = @import("RunCtx.zig");
+const SessionOverview = @import("SessionOverview.zig");
 
 pub const MainWindow = extern struct {
     const Self = @This();
@@ -36,6 +37,12 @@ pub const MainWindow = extern struct {
         self.content.append(self.status.as(gtk.Widget));
         window.setChild(self.content.as(gtk.Widget));
         return self;
+    }
+
+    pub fn showSessions(self: *Self, alloc: std.mem.Allocator, text: []const u8) !void {
+        const overview = try SessionOverview.new(alloc, text);
+        self.content.append(overview);
+        self.status.as(gtk.Widget).setVisible(0);
     }
 
     pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {

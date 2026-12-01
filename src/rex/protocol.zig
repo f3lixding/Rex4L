@@ -139,6 +139,13 @@ pub const SessionList = struct {
     pub const Session = struct { session_id: []const u8, label: []const u8 };
 };
 
+/// Subscribe to server-wide session events and authorize session queries without joining a session.
+pub const SessionAttachAll = struct {
+    pub const name = "session.attach_all";
+    pub const Params = struct { event_scope: enum { session, all } };
+    pub const Result = SessionList.Result;
+};
+
 pub const SessionOwnBlock = struct {
     pub const name = "session.own_block";
     pub const Params = struct {
