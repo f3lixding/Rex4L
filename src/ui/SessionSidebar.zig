@@ -4,6 +4,8 @@ const gtk = @import("gtk");
 const gobject = @import("gobject");
 const SessionModel = @import("../rex/root.zig").SessionOverview;
 const Self = @This();
+const Pane = @import("TerminalArea.zig").Pane;
+const View = @import("../rex/root.zig").protocol.View;
 
 widget: *gtk.Widget,
 initial_window: ?*const WindowRow = null,
@@ -16,6 +18,8 @@ pub const Activate = struct {
 pub const WindowRow = struct {
     session_id: []const u8,
     window_id: []const u8,
+    panes: []const Pane,
+    focus_index: usize,
     button: *gtk.Button,
     activate: Activate,
     arena: std.heap.ArenaAllocator,
@@ -66,7 +70,7 @@ pub fn new(alloc: std.mem.Allocator, model: SessionModel, activate: Activate, pr
                 var has_windows = false;
                 for (view.windows orelse &.{}) |window| {
                     const id = window.window_id orelse continue;
-                    const row = try appendWindow(alloc, rows, entry.session.session_id, id, window.label, activate);
+                    const row = try appendWindow(alloc, rows, entry.session.session_id, id, window, activate);
                     has_windows = true;
                     if (first == null) first = row;
                     if (server_active == null) {
@@ -95,24 +99,56 @@ fn appendMessage(box: *gtk.Box, text: [*:0]const u8) void {
     box.append(label.as(gtk.Widget));
 }
 
-fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8, window_id: []const u8, name: []const u8, activate: Activate) !*WindowRow {
+fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8, window_id: []const u8, view: View.Window, activate: Activate) !*WindowRow {
     var arena = std.heap.ArenaAllocator.init(alloc);
     errdefer arena.deinit();
     const a = arena.allocator();
     const row = try a.create(WindowRow);
     const session = try a.dupe(u8, session_id);
     const window = try a.dupe(u8, window_id);
-    const title = try a.dupeSentinel(u8, if (name.len == 0) "Unnamed window" else name, 0);
+    const title = try a.dupeSentinel(u8, if (view.label.len == 0) "Unnamed window" else view.label, 0);
+    var panes: std.ArrayList(Pane) = .empty;
+    for (view.layers orelse &.{}) |layer| {
+        if (std.mem.eql(u8, layer.state orelse "", "minimized")) continue;
+        if (layer.layout) |node| try collectPanes(a, &panes, node, layer.bounds orelse .{ 0, 0, 1, 1 }, layer.blocks orelse &.{}, view.zoomed_block_id);
+    }
+    var focus_index: usize = 0;
+    for (panes.items, 0..) |pane, i| {
+        if (std.mem.eql(u8, pane.id, view.focused_block_id orelse "")) focus_index = i;
+    }
     const button = gtk.Button.new();
     const label = gtk.Label.new(title.ptr);
     label.setXalign(0);
     label.setEllipsize(.end);
     button.setChild(label.as(gtk.Widget));
-    row.* = .{ .session_id = session, .window_id = window, .button = button, .activate = activate, .arena = arena };
+    row.* = .{ .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));
     return row;
+}
+
+fn collectPanes(alloc: std.mem.Allocator, panes: *std.ArrayList(Pane), node: View.LayoutNode, rect: [4]f64, blocks: []const View.Block, zoomed: ?[]const u8) error{OutOfMemory}!void {
+    if (node.split) |split| {
+        const axis: usize = if (split.direction == .vertical) 1 else 0;
+        const ratio = std.math.clamp(split.ratio, 0, 1);
+        var before = rect;
+        var after = rect;
+        before[axis + 2] *= ratio;
+        after[axis] += before[axis + 2];
+        after[axis + 2] -= before[axis + 2];
+        try collectPanes(alloc, panes, split.before, before, blocks, zoomed);
+        try collectPanes(alloc, panes, split.after, after, blocks, zoomed);
+        return;
+    }
+    const id = node.block_id orelse return;
+    if (zoomed) |target| if (!std.mem.eql(u8, id, target)) return;
+    for (blocks) |block| {
+        if (std.mem.eql(u8, block.block_id orelse continue, id) and std.mem.eql(u8, block.creator_name, "com.superlogical.terminal")) {
+            try panes.append(alloc, .{ .id = try alloc.dupe(u8, id), .rect = if (zoomed != null) .{ 0, 0, 1, 1 } else rect });
+            return;
+        }
+    }
 }
 
 fn clicked(_: *gtk.Button, row: *WindowRow) callconv(.c) void {

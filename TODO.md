@@ -1,5 +1,8 @@
 # TODO: Connect Rex4L to one Rex terminal
 
+## Ingress 
+- [ ] Change one thread per pane to multi pane per thread (but like how many panes per thread?)
+
 ## Config layer
 - [ ] Codify config data structure
 - [ ] Lua scripting layer

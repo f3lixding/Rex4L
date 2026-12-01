@@ -3,6 +3,7 @@ const gtk = @import("gtk");
 const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const RunCtx = @import("RunCtx.zig");
+const TerminalArea = @import("TerminalArea.zig");
 const SessionSidebar = @import("SessionSidebar.zig");
 const SessionModel = @import("../rex/root.zig").SessionOverview;
 
@@ -16,7 +17,11 @@ pub const MainWindow = extern struct {
     layout: *gtk.Box,
     sidebar: ?*gtk.Widget,
     active_window: ?*const SessionSidebar.WindowRow,
-    view: ?*TerminalView,
+    terminal_area: ?*TerminalArea,
+    generation: u64,
+    context: ?*Context,
+
+    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx };
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -35,7 +40,9 @@ pub const MainWindow = extern struct {
         window.setTitle("Rex4L");
         window.setDefaultSize(800, 600);
 
-        self.view = null;
+        self.terminal_area = null;
+        self.generation = 0;
+        self.context = null;
         self.sidebar = null;
         self.active_window = null;
         self.status = gtk.Label.new("Connecting to Rex…");
@@ -49,7 +56,13 @@ pub const MainWindow = extern struct {
         return self;
     }
 
-    pub fn showSessions(self: *Self, alloc: std.mem.Allocator, model: SessionModel) !void {
+    pub fn showSessions(self: *Self, alloc: std.mem.Allocator, run_ctx: RunCtx, model: SessionModel) !void {
+        if (self.context == null) {
+            const ctx = try alloc.create(Context);
+            ctx.* = .{ .alloc = alloc, .run_ctx = run_ctx };
+            self.context = ctx;
+            gobject.ext.as(gobject.Object, self).setDataFull("rex4l-window-context", ctx, destroyContext);
+        }
         const sidebar = try SessionSidebar.new(alloc, model, .{
             .context = self,
             .callback = activateWindow,
@@ -62,11 +75,17 @@ pub const MainWindow = extern struct {
         self.sidebar = sidebar.widget;
         self.setActiveWindow(sidebar.initial_window);
         self.status.as(gtk.Widget).setVisible(0);
+        if (sidebar.initial_window) |row| try self.openWindow(row, false);
+    }
+
+    fn destroyContext(data: ?*anyopaque) callconv(.c) void {
+        const ctx: *Context = @ptrCast(@alignCast(data orelse return));
+        ctx.alloc.destroy(ctx);
     }
 
     fn activateWindow(ctx: *anyopaque, row: *const SessionSidebar.WindowRow) void {
         const self: *Self = @ptrCast(@alignCast(ctx));
-        self.setActiveWindow(row);
+        self.openWindow(row, true) catch |err| self.showError(err);
     }
 
     fn setActiveWindow(self: *Self, row: ?*const SessionSidebar.WindowRow) void {
@@ -76,25 +95,39 @@ pub const MainWindow = extern struct {
         if (row) |active| active.setActive(true);
     }
 
-    pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
-        if (self.view != null) return error.UnexpectedSecondSnapshot;
-        const view = try TerminalView.initFromSnapshot(io, alloc, run_ctx, snapshot, session_id, block_id);
-        view.asWidget().setVexpand(1);
-        self.content.append(view.asWidget());
-
-        // We are making it focused here for the prototype
-        // But in reality we might not want to do that
-        // TODO: codify focusing logic
-        _ = view.asWidget().grabFocus();
-
-        self.view = view;
-        self.status.as(gtk.Widget).setVisible(0);
-        std.log.info("Rex terminal snapshot displayed", .{});
+    fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
+        const ctx = self.context orelse return;
+        const ids = try ctx.alloc.alloc([]const u8, row.panes.len);
+        defer ctx.alloc.free(ids);
+        for (ids, row.panes) |*id, pane| id.* = pane.id;
+        const generation = self.generation + 1;
+        const area = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes, row.focus_index);
+        const widget = area.asWidget();
+        const object = widget.as(gobject.Object);
+        _ = object.refSink();
+        defer object.unref();
+        try ctx.run_ctx.openWindow(generation, row.session_id, ids, take);
+        if (self.terminal_area) |old| self.content.remove(old.asWidget());
+        self.content.append(widget);
+        self.terminal_area = area;
+        self.generation = generation;
+        self.setActiveWindow(row);
+        self.status.setText(if (ids.len == 0) "No terminals in this window" else "Loading terminals…");
+        self.status.as(gtk.Widget).setVisible(1);
     }
 
-    pub fn applyOutput(self: *Self, bytes: []const u8) !void {
-        const view = self.view orelse return;
-        try view.feed(bytes);
+    pub fn terminal(self: *Self, generation: u64, index: usize) ?*TerminalView {
+        const area = self.terminal_area orelse return null;
+        if (generation != area.generation or index >= area.slots.len) return null;
+        return area.slots[index].view;
+    }
+
+    pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, index: usize, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
+        const area = self.terminal_area orelse return;
+        if (generation != area.generation or index >= area.slots.len or area.slots[index].view != null) return;
+        const view = try TerminalView.initFromSnapshot(io, alloc, run_ctx, snapshot, session_id, block_id);
+        area.install(index, view);
+        self.status.as(gtk.Widget).setVisible(0);
     }
 
     pub fn showError(self: *Self, err: anyerror) void {

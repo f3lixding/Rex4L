@@ -11,20 +11,21 @@ ptr: *anyopaque,
 vtable: *const VTable,
 
 pub const VTable = struct {
-    open_pane: *const fn (ctx: *anyopaque, session_id: []const u8, block_id: []const u8) RunCtxError!void,
+    open_window: *const fn (*anyopaque, u64, []const u8, []const []const u8, bool) RunCtxError!void,
+    resize_pane: *const fn (*anyopaque, u64, usize, Size) RunCtxError!void,
     send_key: *const fn (ctx: *anyopaque, session_id: []const u8, block_id: []const u8, key: KeyEvent) RunCtxError!void,
-    close_pane_view: *const fn (ctx: *anyopaque, session_id: []const u8, block_id: []const u8) RunCtxError!void,
 };
 
-pub fn openPane(self: RunCtx, session_id: []const u8, block_id: []const u8) RunCtxError!void {
-    return self.vtable.open_pane(self.ptr, session_id, block_id);
+pub const Size = struct { columns: u16, rows: u16, cell_width_px: u16, cell_height_px: u16 };
+
+pub fn openWindow(self: RunCtx, generation: u64, session_id: []const u8, blocks: []const []const u8, take: bool) RunCtxError!void {
+    return self.vtable.open_window(self.ptr, generation, session_id, blocks, take);
+}
+
+pub fn resizePane(self: RunCtx, generation: u64, index: usize, size: Size) RunCtxError!void {
+    return self.vtable.resize_pane(self.ptr, generation, index, size);
 }
 
 pub fn sendKey(self: RunCtx, session_id: []const u8, block_id: []const u8, key: KeyEvent) RunCtxError!void {
     return self.vtable.send_key(self.ptr, session_id, block_id, key);
-}
-
-/// Stop displaying the pane without closing it on the server.
-pub fn closePaneView(self: RunCtx, session_id: []const u8, block_id: []const u8) RunCtxError!void {
-    return self.vtable.close_pane_view(self.ptr, session_id, block_id);
 }

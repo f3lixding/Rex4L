@@ -84,13 +84,12 @@ const SnapshotScan = struct {
     }
 };
 
-/// Strip nonce-tagged Rex metadata while preserving ordinary VT escapes.
-/// This read-only preview does not act on metadata (resize, theme, etc.).
+/// Separate nonce-tagged Rex metadata from ordinary VT output, in wire order.
 pub const OutputFilter = struct {
     prefix: [32]u8 = undefined,
     prefix_len: usize = 0,
     matched: usize = 0,
-    metadata_len: usize = 0,
+    metadata_bytes: std.ArrayList(u8) = .empty,
     metadata_escape: bool = false,
 
     pub fn init(nonce: u64) OutputFilter {
@@ -99,19 +98,26 @@ pub const OutputFilter = struct {
         return self;
     }
 
-    pub fn filter(self: *OutputFilter, alloc: Allocator, bytes: []const u8) ![]u8 {
+    pub fn deinit(self: *OutputFilter, alloc: Allocator) void {
+        self.metadata_bytes.deinit(alloc);
+    }
+
+    pub fn dispatch(self: *OutputFilter, alloc: Allocator, bytes: []const u8, sink: anytype) !void {
         var output: std.ArrayList(u8) = .empty;
         defer output.deinit(alloc);
         const prefix = self.prefix[0..self.prefix_len];
         for (bytes) |byte| {
             if (self.matched == prefix.len) {
                 if (self.metadata_escape and byte == '\\') {
+                    if (output.items.len != 0) try sink.output(output.items);
+                    output.clearRetainingCapacity();
+                    try sink.metadata(self.metadata_bytes.items[0 .. self.metadata_bytes.items.len - 1]);
+                    self.metadata_bytes.clearRetainingCapacity();
                     self.matched = 0;
-                    self.metadata_len = 0;
                     self.metadata_escape = false;
                 } else {
-                    self.metadata_len += 1;
-                    if (self.metadata_len > max_metadata) return error.DataMetadataTooLarge;
+                    if (self.metadata_bytes.items.len >= max_metadata) return error.DataMetadataTooLarge;
+                    try self.metadata_bytes.append(alloc, byte);
                     self.metadata_escape = byte == 0x1b;
                 }
                 continue;
@@ -124,7 +130,7 @@ pub const OutputFilter = struct {
             self.matched = 0;
             if (byte == prefix[0]) self.matched = 1 else try output.append(alloc, byte);
         }
-        return output.toOwnedSlice(alloc);
+        if (output.items.len != 0) try sink.output(output.items);
     }
 };
 
@@ -136,16 +142,24 @@ test "snapshot boundary can span messages and leave live output" {
     try std.testing.expectEqualStrings("live", bytes[end..]);
 }
 
-test "strip only Rex metadata across message boundaries" {
+test "dispatch Rex metadata across messages in output order" {
+    const Sink = struct {
+        writer: *std.Io.Writer,
+        fn output(self: @This(), bytes: []const u8) !void {
+            try self.writer.writeAll(bytes);
+        }
+        fn metadata(self: @This(), bytes: []const u8) !void {
+            try self.writer.print("<{s}>", .{bytes});
+        }
+    };
     const alloc = std.testing.allocator;
     var filter = OutputFilter.init(42);
-    const first = try filter.filter(alloc, "a\x1b_rex1;");
-    defer alloc.free(first);
-    try std.testing.expectEqualStrings("a", first);
-    const second = try filter.filter(alloc, "42;{}\x1b");
-    defer alloc.free(second);
-    try std.testing.expectEqualStrings("", second);
-    const third = try filter.filter(alloc, "\\b\x1b[32m");
-    defer alloc.free(third);
-    try std.testing.expectEqualStrings("b\x1b[32m", third);
+    defer filter.deinit(alloc);
+    var text: std.Io.Writer.Allocating = .init(alloc);
+    defer text.deinit();
+    const sink: Sink = .{ .writer = &text.writer };
+    try filter.dispatch(alloc, "a\x1b_rex1;", sink);
+    try filter.dispatch(alloc, "42;{}\x1b", sink);
+    try filter.dispatch(alloc, "\\b\x1b[32m", sink);
+    try std.testing.expectEqualStrings("a<{}>b\x1b[32m", text.written());
 }

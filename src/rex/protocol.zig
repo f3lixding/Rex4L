@@ -170,6 +170,12 @@ pub const SessionAttach = struct {
     pub const Result = struct { client_id: []const u8, view: View };
 };
 
+pub const SessionDetach = struct {
+    pub const name = "session.detach";
+    pub const Params = SessionParams;
+    pub const Result = struct {};
+};
+
 pub const SessionView = struct {
     pub const name = "session.view";
     pub const Params = SessionParams;

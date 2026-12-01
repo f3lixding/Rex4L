@@ -10,6 +10,10 @@ const Emulator = @import("../terminal/root.zig").Emulator;
 const RunCtx = @import("RunCtx.zig");
 
 const Self = @This();
+pub const cell_width = 9;
+pub const cell_height = 18;
+pub const padding_x = 8;
+pub const padding_y = 4;
 
 area: *gtk.DrawingArea,
 emulator: Emulator,
@@ -65,6 +69,19 @@ pub fn feed(self: *Self, bytes: []const u8) !void {
     self.asWidget().queueDraw();
 }
 
+pub fn resize(self: *Self, size: RunCtx.Size) !void {
+    try self.emulator.terminal.resize(self.emulator.alloc, .{
+        .cols = size.columns,
+        .rows = size.rows,
+        .cell_size_px = if (size.cell_width_px > 0 and size.cell_height_px > 0)
+            .{ .width = size.cell_width_px, .height = size.cell_height_px }
+        else
+            null,
+    });
+    try self.emulator.updateRenderState(&self.render_state);
+    self.asWidget().queueDraw();
+}
+
 fn draw(_: *gtk.DrawingArea, cr: *cairo.Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
 
@@ -83,7 +100,7 @@ fn draw(_: *gtk.DrawingArea, cr: *cairo.Context, _: c_int, _: c_int, data: ?*any
             var text: [5]u8 = undefined;
             const len = std.unicode.utf8Encode(cp, text[0..4]) catch continue;
             text[len] = 0;
-            cr.moveTo(8 + 9 * @as(f64, @floatFromInt(x)), 22 + 18 * @as(f64, @floatFromInt(y)));
+            cr.moveTo(padding_x + cell_width * @as(f64, @floatFromInt(x)), padding_y + 14 + cell_height * @as(f64, @floatFromInt(y)));
             cr.showText(text[0..len :0].ptr);
         }
     }

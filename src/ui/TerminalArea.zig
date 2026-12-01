@@ -1,0 +1,148 @@
+const std = @import("std");
+const gtk = @import("gtk");
+const gobject = @import("gobject");
+const RunCtx = @import("RunCtx.zig");
+const TerminalView = @import("TerminalView.zig");
+const Self = @This();
+
+pub const Pane = struct { id: []const u8, rect: [4]f64 };
+
+pub const PixelRect = struct { x: c_int, y: c_int, width: c_int, height: c_int };
+
+pub fn pixels(rect: [4]f64, width: c_int, height: c_int) PixelRect {
+    const x = edge(rect[0], width);
+    const y = edge(rect[1], height);
+    return .{ .x = x, .y = y, .width = @max(0, edge(rect[0] + rect[2], width) - x), .height = @max(0, edge(rect[1] + rect[3], height) - y) };
+}
+
+fn edge(value: f64, size: c_int) c_int {
+    if (!std.math.isFinite(value)) return 0;
+    return @intFromFloat(@round(std.math.clamp(value, 0, 1) * @as(f64, @floatFromInt(size))));
+}
+
+alloc: std.mem.Allocator,
+widget: *gtk.Overlay,
+fixed: *gtk.Fixed,
+run_ctx: RunCtx,
+generation: u64,
+slots: []Slot,
+width: c_int = 0,
+height: c_int = 0,
+scale: c_int = 1,
+focus_index: usize = 0,
+
+const Slot = struct {
+    rect: [4]f64,
+    container: *gtk.Box,
+    position: ?PixelRect = null,
+    view: ?*TerminalView = null,
+    last_size: ?RunCtx.Size = null,
+};
+
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, panes: []const Pane, focus_index: usize) !*Self {
+    const self = try alloc.create(Self);
+    errdefer alloc.destroy(self);
+    const slots = try alloc.alloc(Slot, panes.len);
+    for (slots, panes) |*slot, pane| slot.* = .{ .rect = pane.rect, .container = gtk.Box.new(.vertical, 0) };
+    self.* = .{
+        .alloc = alloc,
+        .widget = gtk.Overlay.new(),
+        .fixed = gtk.Fixed.new(),
+        .run_ctx = run_ctx,
+        .generation = generation,
+        .slots = slots,
+        .focus_index = focus_index,
+    };
+    const base = gtk.DrawingArea.new();
+    base.as(gtk.Widget).setCanTarget(0);
+    self.widget.setChild(base.as(gtk.Widget));
+    const fixed_widget = self.fixed.as(gtk.Widget);
+    self.widget.addOverlay(fixed_widget);
+    self.widget.setMeasureOverlay(fixed_widget, 0);
+    self.widget.setClipOverlay(fixed_widget, 1);
+    for (slots) |slot| {
+        const child = slot.container.as(gtk.Widget);
+        child.setOverflow(.hidden);
+        child.setVisible(0);
+        self.fixed.put(child, 0, 0);
+    }
+    const widget = self.asWidget();
+    widget.setHexpand(1);
+    widget.setVexpand(1);
+    widget.as(gobject.Object).setDataFull("rex4l-terminal-area", self, destroy);
+    _ = gtk.DrawingArea.signals.resize.connect(base, *Self, onResize, self, .{});
+    _ = gobject.Object.signals.notify.connect(widget, *Self, onScale, self, .{ .detail = "scale-factor" });
+    return self;
+}
+
+pub fn asWidget(self: *Self) *gtk.Widget {
+    return self.widget.as(gtk.Widget);
+}
+
+pub fn install(self: *Self, index: usize, view: *TerminalView) void {
+    self.slots[index].view = view;
+    view.asWidget().setVexpand(1);
+    self.slots[index].container.append(view.asWidget());
+    self.place(index);
+    if (index == self.focus_index) _ = view.asWidget().grabFocus();
+}
+
+fn onResize(_: *gtk.DrawingArea, width: c_int, height: c_int, self: *Self) callconv(.c) void {
+    self.width = width;
+    self.height = height;
+    self.refresh();
+}
+
+fn onScale(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
+    self.refresh();
+}
+
+pub fn refresh(self: *Self) void {
+    self.scale = @max(1, self.asWidget().getScaleFactor());
+    for (0..self.slots.len) |i| self.place(i);
+}
+
+fn place(self: *Self, index: usize) void {
+    const slot = &self.slots[index];
+    if (slot.view == null) return;
+    const r = pixels(slot.rect, self.width, self.height);
+    const visible = r.width > 0 and r.height > 0;
+    if (slot.position == null or !std.meta.eql(slot.position.?, r)) {
+        const widget = slot.container.as(gtk.Widget);
+        widget.setVisible(@intFromBool(visible));
+        if (visible) {
+            self.fixed.move(widget, @floatFromInt(r.x), @floatFromInt(r.y));
+            widget.setSizeRequest(r.width, r.height);
+        }
+        slot.position = r;
+    }
+    if (!visible) return;
+    const size: RunCtx.Size = .{
+        .columns = count(r.width - 2 * TerminalView.padding_x, TerminalView.cell_width),
+        .rows = count(r.height - 2 * TerminalView.padding_y, TerminalView.cell_height),
+        .cell_width_px = count(TerminalView.cell_width *| self.scale, 1),
+        .cell_height_px = count(TerminalView.cell_height *| self.scale, 1),
+    };
+    if (slot.last_size) |old| if (std.meta.eql(old, size)) return;
+    self.run_ctx.resizePane(self.generation, index, size) catch return;
+    slot.last_size = size;
+}
+
+fn count(pixels_count: c_int, cell: c_int) u16 {
+    return @intCast(std.math.clamp(@divTrunc(pixels_count, cell), 1, std.math.maxInt(u16)));
+}
+
+fn destroy(data: ?*anyopaque) callconv(.c) void {
+    const self: *Self = @ptrCast(@alignCast(data orelse return));
+    self.alloc.free(self.slots);
+    self.alloc.destroy(self);
+}
+
+test "fractional splits remain adjacent at different sizes" {
+    for ([_]c_int{ 801, 1279 }) |width| {
+        const left = pixels(.{ 0, 0, 0.4, 1 }, width, 500);
+        const right = pixels(.{ 0.4, 0, 0.6, 1 }, width, 500);
+        try std.testing.expectEqual(left.width, right.x);
+        try std.testing.expectEqual(width, left.width + right.width);
+    }
+}
