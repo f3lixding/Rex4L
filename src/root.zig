@@ -129,39 +129,13 @@ const App = struct {
         const sessions = try attach_reply.value.parseResult(protocol.SessionAttachAll, self.alloc);
         defer sessions.deinit();
 
-        const entries = sessions.value.sessions orelse &.{};
-        var text: std.Io.Writer.Allocating = .init(self.alloc);
-        defer text.deinit();
-        if (entries.len == 0) {
-            try text.writer.writeAll("No sessions on this Rex server.");
-        } else {
-            // Keep the full view payload, including fields our typed View omits.
-            var json: std.json.Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
-            try json.beginObject();
-            try json.objectField("sessions");
-            try json.beginArray();
-            for (entries) |session| {
-                const reply = try client.call(protocol.SessionView, .{ .session_id = session.session_id });
-                defer reply.deinit();
-                try json.beginObject();
-                try json.objectField("label");
-                try json.write(session.label);
-                try json.objectField("session_id");
-                try json.write(session.session_id);
-                if (reply.value.@"error") |failure| {
-                    try json.objectField("view_error");
-                    try json.write(failure);
-                } else {
-                    try json.objectField("view");
-                    try json.write(reply.value.payload orelse return error.MissingSessionView);
-                }
-                try json.endObject();
-            }
-            try json.endArray();
-            try json.endObject();
+        var overview: rex.SessionOverview = .{ .alloc = self.alloc };
+        errdefer overview.deinit();
+        for (sessions.value.sessions orelse &.{}) |session| {
+            const reply = try client.call(protocol.SessionView, .{ .session_id = session.session_id });
+            errdefer reply.deinit();
+            try overview.append(session, reply);
         }
-        const overview = try text.toOwnedSlice();
-        errdefer self.alloc.free(overview);
         try updates.putOne(self.io, .{ .sessions = overview });
     }
 

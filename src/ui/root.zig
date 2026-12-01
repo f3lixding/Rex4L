@@ -5,6 +5,7 @@ const gtk = @import("gtk");
 const gobject = @import("gobject");
 
 const MainWindow = @import("application_window.zig").MainWindow;
+const SessionOverview = @import("../rex/root.zig").SessionOverview;
 pub const RunCtx = @import("RunCtx.zig");
 
 const UiContext = struct {
@@ -16,7 +17,7 @@ const UiContext = struct {
 };
 
 pub const PaneUpdate = union(enum) {
-    sessions: []u8,
+    sessions: SessionOverview,
     snapshot: Snapshot,
     output: []u8,
     failed: anyerror,
@@ -31,7 +32,11 @@ pub const PaneUpdate = union(enum) {
     pub fn deinit(self: PaneUpdate, alloc: std.mem.Allocator) void {
         switch (self) {
             .snapshot => |snapshot| alloc.free(snapshot.storage),
-            .sessions, .output => |bytes| alloc.free(bytes),
+            .sessions => |overview| {
+                var owned = overview;
+                owned.deinit();
+            },
+            .output => |bytes| alloc.free(bytes),
             .failed => {},
         }
     }
@@ -77,7 +82,7 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         defer update.deinit(ctx.alloc);
 
         switch (update) {
-            .sessions => |text| window.showSessions(ctx.alloc, text) catch |err| window.showError(err),
+            .sessions => |overview| window.showSessions(ctx.alloc, overview) catch |err| window.showError(err),
             .snapshot => |snapshot| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, snapshot.bytes, snapshot.session_id, snapshot.block_id) catch |err| window.showError(err),
             .output => |bytes| window.applyOutput(bytes) catch |err| window.showError(err),
             .failed => |err| window.showError(err),

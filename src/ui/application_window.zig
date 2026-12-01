@@ -4,6 +4,7 @@ const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const RunCtx = @import("RunCtx.zig");
 const SessionOverview = @import("SessionOverview.zig");
+const SessionModel = @import("../rex/root.zig").SessionOverview;
 
 pub const MainWindow = extern struct {
     const Self = @This();
@@ -36,11 +37,17 @@ pub const MainWindow = extern struct {
         self.content = gtk.Box.new(.vertical, 0);
         self.content.append(self.status.as(gtk.Widget));
         window.setChild(self.content.as(gtk.Widget));
+
         return self;
     }
 
-    pub fn showSessions(self: *Self, alloc: std.mem.Allocator, text: []const u8) !void {
-        const overview = try SessionOverview.new(alloc, text);
+    pub fn showSessions(self: *Self, alloc: std.mem.Allocator, model: SessionModel) !void {
+        var text: std.Io.Writer.Allocating = .init(alloc);
+        defer text.deinit();
+
+        try model.writeText(&text.writer);
+
+        const overview = try SessionOverview.new(alloc, text.written());
         self.content.append(overview);
         self.status.as(gtk.Widget).setVisible(0);
     }
@@ -52,7 +59,7 @@ pub const MainWindow = extern struct {
         self.content.append(view.asWidget());
 
         // We are making it focused here for the prototype
-        // But in reality we might want to do that
+        // But in reality we might not want to do that
         // TODO: codify focusing logic
         _ = view.asWidget().grabFocus();
 

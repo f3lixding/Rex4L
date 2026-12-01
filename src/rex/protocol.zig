@@ -176,7 +176,7 @@ pub const SessionView = struct {
     pub const Result = View;
 };
 
-/// Only the fields needed to identify a pane; layout geometry is not modeled.
+/// Server snapshot of a session's windows, layers, blocks, and layout.
 pub const View = struct {
     revision: u64,
     session_id: ?[]const u8,
@@ -188,13 +188,40 @@ pub const View = struct {
         window_id: ?[]const u8,
         label: []const u8 = "",
         focused_block_id: ?[]const u8 = null,
+        zoomed_block_id: ?[]const u8 = null,
         layers: ?[]const Layer = null,
     };
 
-    pub const Layer = struct { blocks: ?[]const Block = null };
+    pub const Layer = struct {
+        layer_id: ?[]const u8 = null,
+        kind: ?[]const u8 = null,
+        bounds: ?[4]f64 = null,
+        state: ?[]const u8 = null,
+        layout: ?LayoutNode = null,
+        blocks: ?[]const Block = null,
+    };
+
+    pub const LayoutNode = struct {
+        rect: [4]f64,
+        block_id: ?[]const u8 = null,
+        split: ?*const Split = null,
+    };
+
+    pub const Split = struct {
+        split_id: ?[]const u8 = null,
+        direction: enum { horizontal, vertical },
+        ratio: f64,
+        before: LayoutNode,
+        after: LayoutNode,
+    };
+
     pub const Block = struct {
         block_id: ?[]const u8,
         creator_name: []const u8 = "",
+        label: ?[]const u8 = null,
+        flavor: ?[]const u8 = null,
+        host_id: ?[]const u8 = null,
+        owner: ?[]const u8 = null,
     };
 };
 
