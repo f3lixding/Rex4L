@@ -115,6 +115,39 @@ pub fn receiveBinary(self: *Self, alloc: Allocator, limit: usize) ![]u8 {
     return self.receiveMessage(alloc, limit, 0x2);
 }
 
+pub fn fd(self: *const Self) std.posix.fd_t {
+    return self.socket.socket.handle;
+}
+
+pub const ControlReply = struct {
+    bytes: [131]u8 = undefined,
+    len: usize = 0,
+    sent: usize = 0,
+
+    pub fn init(io: std.Io, close_frame: bool, payload: []const u8) !ControlReply {
+        if (payload.len > 125) return error.InvalidWebSocketFrame;
+        var reply: ControlReply = .{ .len = payload.len + 6 };
+        reply.bytes[0] = if (close_frame) 0x88 else 0x8a;
+        reply.bytes[1] = 0x80 | @as(u8, @intCast(payload.len));
+        try io.randomSecure(reply.bytes[2..6]);
+        for (payload, 0..) |byte, i| reply.bytes[6 + i] = byte ^ reply.bytes[2 + i % 4];
+        return reply;
+    }
+
+    /// Returns false if the socket needs another writable turn.
+    pub fn flush(self: *ControlReply, socket_fd: std.posix.fd_t) !bool {
+        const linux = std.os.linux;
+        const bytes = self.bytes[self.sent..self.len];
+        const result = linux.sendto(socket_fd, bytes.ptr, bytes.len, linux.MSG.DONTWAIT | linux.MSG.NOSIGNAL, null, 0);
+        switch (linux.errno(result)) {
+            .SUCCESS => self.sent += result,
+            .AGAIN, .INTR => return false,
+            else => |err| return std.posix.unexpectedErrno(err),
+        }
+        return self.sent == self.len;
+    }
+};
+
 pub const BinaryEvent = union(enum) {
     message: []u8,
     ping: []u8,

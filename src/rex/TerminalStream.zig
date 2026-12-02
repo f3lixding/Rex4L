@@ -36,6 +36,40 @@ pub fn close(self: *Self) void {
     self.socket.close();
 }
 
+pub const Receiver = WebSocket.BinaryReceiver;
+pub const ControlReply = WebSocket.ControlReply;
+pub const Event = WebSocket.BinaryEvent;
+
+pub fn fd(self: *const Self) std.posix.fd_t {
+    return self.socket.fd();
+}
+
+pub fn receiver(alloc: Allocator) Receiver {
+    return Receiver.init(alloc, max_message);
+}
+
+pub fn tryReceive(self: *Self, state: *Receiver) !?Event {
+    return self.socket.tryReceiveBinary(state);
+}
+
+pub const SnapshotBuffer = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    scan: SnapshotScan = .{},
+
+    pub fn deinit(self: *SnapshotBuffer, alloc: Allocator) void {
+        self.bytes.deinit(alloc);
+        self.* = .{};
+    }
+
+    pub fn push(self: *SnapshotBuffer, alloc: Allocator, chunk: []const u8) !?usize {
+        if (chunk.len > max_snapshot + max_message - self.bytes.items.len) return error.SnapshotTooLarge;
+        try self.bytes.appendSlice(alloc, chunk);
+        if (try self.scan.scan(self.bytes.items)) |end| return end;
+        if (self.bytes.items.len >= max_snapshot) return error.SnapshotTooLarge;
+        return null;
+    }
+};
+
 pub fn receive(self: *Self, alloc: Allocator) ![]u8 {
     return self.socket.receiveBinary(alloc, max_message);
 }

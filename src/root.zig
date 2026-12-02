@@ -2,6 +2,7 @@ const std = @import("std");
 const ui = @import("ui/root.zig");
 const terminal = @import("terminal/root.zig");
 const rex = @import("rex/root.zig");
+const pane_reader = @import("pane_reader.zig");
 
 const KeyParams = rex.protocol.ClientKey.Params;
 
@@ -115,13 +116,24 @@ const App = struct {
             } else |_| {}
         }
 
-        var ingress_fut = try self.io.concurrent(ingress, .{ self, &updates });
+        var reader_storage: [32]pane_reader.Command = undefined;
+        var reader_inbox = try pane_reader.Inbox.init(&reader_storage);
+        defer reader_inbox.deinit();
         defer {
+            reader_inbox.close(self.io);
+            while (reader_inbox.queue.getOneUncancelable(self.io)) |command| {
+                if (command == .add) command.add.destroy();
+            } else |_| {}
+        }
+
+        var ingress_fut = try self.io.concurrent(ingress, .{ self, &reader_inbox, &updates });
+        defer {
+            reader_inbox.close(self.io);
             updates.close(self.io);
             ingress_fut.cancel(self.io);
         }
 
-        var egress_fut = try self.io.concurrent(egress, .{ self, &updates });
+        var egress_fut = try self.io.concurrent(egress, .{ self, &reader_inbox, &updates });
         defer {
             self.commands.close(self.io);
             updates.close(self.io);
@@ -131,8 +143,18 @@ const App = struct {
         ui.run(.{ .ptr = self, .vtable = &ui_commands }, self.io, self.alloc, &updates);
     }
 
-    fn ingress(self: *App, updates: *ui.PaneQueue) void {
-        self.discoverSessions(updates) catch |err| reportFailure(self.io, updates, err);
+    fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
+        defer inbox.close(self.io);
+
+        self.discoverSessions(updates) catch |err| {
+            if (err == error.Canceled or err == error.Closed) return;
+            reportFailure(self.io, updates, err);
+        };
+
+        // Currently this is one thread handling all of the ingress for every pane
+        // TODO: implement a work stealing thread pool for this
+        // This likely means we are going have a meta construct that owns each pane
+        pane_reader.run(self.io, self.alloc, inbox, updates) catch |err| reportFailure(self.io, updates, err);
     }
 
     fn reportFailure(io: std.Io, updates: *ui.PaneQueue, err: anyerror) void {
@@ -179,93 +201,10 @@ const App = struct {
         return ticket;
     }
 
-    const PaneTarget = struct { generation: u64, index: usize, session_id: []const u8, block_id: []const u8 };
-
-    fn readPane(self: *App, updates: *ui.PaneQueue, target: PaneTarget, ticket: std.json.Parsed(rex.protocol.DataConnect.Result)) std.Io.Cancelable!void {
-        defer ticket.deinit();
-
-        self.streamPane(updates, target, ticket.value.ticket) catch |err| {
-            if (err == error.Canceled) return error.Canceled;
-            // A socket read can wrap cancellation in ReadFailed. Don't wait
-            // for queue space here while the egress worker is joining us.
-            _ = updates.putUncancelable(self.io, &.{.{ .pane_failed = .{ .generation = target.generation, .err = err } }}, 0) catch 0;
-        };
-    }
-
     fn postPaneFailure(io: std.Io, updates: *ui.PaneQueue, generation: u64, err: anyerror) (std.Io.Cancelable || std.Io.QueueClosedError)!void {
         if (err == error.Canceled or err == error.Closed) return;
         try updates.putOne(io, .{ .pane_failed = .{ .generation = generation, .err = err } });
     }
-
-    fn streamPane(self: *App, updates: *ui.PaneQueue, target: PaneTarget, ticket: []const u8) !void {
-        const session_id = target.session_id;
-        const block_id = target.block_id;
-        var stream: rex.TerminalStream = undefined;
-
-        try stream.open(self.io, self.alloc, self.socket_path, ticket);
-        defer stream.close();
-
-        var filter = rex.TerminalStream.OutputFilter.init(stream.nonce);
-        defer filter.deinit(self.alloc);
-
-        const sink: OutputSink = .{ .app = self, .updates = updates, .target = target };
-        {
-            const initial = try stream.readSnapshot(self.alloc);
-            defer self.alloc.free(initial.bytes);
-            // Keep the snapshot and its pane IDs in one queue-owned allocation.
-            const snapshot = try std.mem.concat(self.alloc, u8, &.{ initial.bytes[0..initial.end], session_id, block_id });
-            updates.putOne(self.io, .{ .snapshot = .{
-                .generation = target.generation,
-                .index = target.index,
-                .storage = snapshot,
-                .bytes = snapshot[0..initial.end],
-                .session_id = snapshot[initial.end..][0..session_id.len],
-                .block_id = snapshot[initial.end + session_id.len ..],
-            } }) catch |err| {
-                self.alloc.free(snapshot);
-                return err;
-            };
-            try filter.dispatch(self.alloc, initial.bytes[initial.end..], sink);
-        }
-
-        while (true) {
-            const chunk = try stream.receive(self.alloc);
-            defer self.alloc.free(chunk);
-            try filter.dispatch(self.alloc, chunk, sink);
-        }
-    }
-
-    const OutputSink = struct {
-        app: *App,
-        updates: *ui.PaneQueue,
-        target: PaneTarget,
-
-        pub fn output(self: OutputSink, bytes: []const u8) !void {
-            const owned = try self.app.alloc.dupe(u8, bytes);
-            errdefer self.app.alloc.free(owned);
-            try self.updates.putOne(self.app.io, .{ .output = .{ .generation = self.target.generation, .index = self.target.index, .bytes = owned } });
-        }
-
-        pub fn metadata(self: OutputSink, bytes: []const u8) !void {
-            const data = std.json.parseFromSlice(struct {
-                type: []const u8,
-                cols: ?u16 = null,
-                rows: ?u16 = null,
-                cell_width_px: u16 = 0,
-                cell_height_px: u16 = 0,
-            }, self.app.alloc, bytes, .{ .ignore_unknown_fields = true }) catch return;
-            defer data.deinit();
-            if (!std.mem.eql(u8, data.value.type, "resize")) return;
-            const cols = data.value.cols orelse return;
-            const rows = data.value.rows orelse return;
-            if (cols == 0 or rows == 0) return;
-            try self.updates.putOne(self.app.io, .{ .resize = .{
-                .generation = self.target.generation,
-                .index = self.target.index,
-                .size = .{ .columns = cols, .rows = rows, .cell_width_px = data.value.cell_width_px, .cell_height_px = data.value.cell_height_px },
-            } });
-        }
-    };
 
     fn enqueueWindow(ctx: *anyopaque, generation: u64, session_id: []const u8, blocks: []const []const u8, take: bool) ui.RunCtx.RunCtxError!void {
         const self: *App = @ptrCast(@alignCast(ctx));
@@ -295,13 +234,12 @@ const App = struct {
         if (count == 0) return error.QueueFull;
     }
 
-    fn egress(self: *App, updates: *ui.PaneQueue) void {
+    fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
         defer self.commands.close(self.io);
         var connected = false;
         var active: ?WindowRequest = null;
         defer if (active) |*window| window.arena.deinit();
-        var readers: std.Io.Group = .init;
-        defer readers.cancel(self.io);
+        defer inbox.close(self.io);
 
         while (true) {
             var command = self.commands.getOne(self.io) catch return;
@@ -319,7 +257,7 @@ const App = struct {
             const protocol = rex.protocol;
             switch (command) {
                 .open => |window| {
-                    readers.cancel(self.io);
+                    inbox.putOne(self.io, .clear) catch return;
                     if (active) |*old| {
                         defer old.arena.deinit();
                         self.callChecked(protocol.SessionDetach, .{ .session_id = old.session_id }) catch |err| {
@@ -329,7 +267,7 @@ const App = struct {
                     active = window;
                     moved = true;
                     if (window.blocks.len == 0) continue;
-                    self.openReaders(updates, &readers, window) catch |err| {
+                    self.openReaders(updates, inbox, window) catch |err| {
                         postPaneFailure(self.io, updates, window.generation, err) catch return;
                         if (err != error.RexRejectedRequest) return;
                     };
@@ -363,7 +301,7 @@ const App = struct {
         }
     }
 
-    fn openReaders(self: *App, updates: *ui.PaneQueue, readers: *std.Io.Group, window: WindowRequest) !void {
+    fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, window: WindowRequest) !void {
         const protocol = rex.protocol;
 
         try self.callChecked(protocol.SessionAttach, .{ .session_id = window.session_id });
@@ -379,14 +317,16 @@ const App = struct {
                 if (err == error.RexRejectedRequest) continue;
                 return err;
             };
-            errdefer ticket.deinit();
+            defer ticket.deinit();
 
-            try readers.concurrent(self.io, readPane, .{ self, updates, .{
-                .generation = window.generation,
-                .index = index,
-                .session_id = window.session_id,
-                .block_id = block_id,
-            }, ticket });
+            const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, window.generation, index, window.session_id, block_id, ticket.value.ticket) catch |err| {
+                if (err == error.Canceled) return err;
+                try postPaneFailure(self.io, updates, window.generation, err);
+                continue;
+            };
+            errdefer pane.destroy();
+
+            try inbox.putOne(self.io, .{ .add = pane });
         }
     }
 
@@ -438,4 +378,5 @@ test {
     _ = @import("ui/TerminalArea.zig");
     _ = terminal.Emulator;
     _ = rex;
+    _ = pane_reader;
 }

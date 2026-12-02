@@ -1,7 +1,7 @@
 # TODO: Connect Rex4L to one Rex terminal
 
 ## Ingress 
-- [ ] Change one thread per pane to multi pane per thread (but like how many panes per thread?)
+- [ ] Implement a work stealing system for ingress workers
 
 ## Config layer
 - [ ] Codify config data structure
@@ -12,6 +12,7 @@
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 
 ## Terminal view
+- [ ] Add a click listener for TerminalView
 - [ ] Refactor App such that it queries the UI for window size before requesting for resize
 
 ## Displays
@@ -23,6 +24,7 @@
 - [ ] Auto filtering
 
 # DONE
+- [x] Change one thread per pane to multi pane per thread (but like how many panes per thread?)
 - [x] Make the terminal view focusable and send basic key events to Rex with `client.key` on the attached control connection. Block on neither the GTK callback nor the GTK main loop; let the returned output update the view instead of echoing locally.
 - [x] Verify typing, Backspace, and Enter in the single pane. Close Rex4L and confirm the server session keeps running.
 - [x] Use `rex api call session.list` and `rex api call -s Rex4L session.view` to identify a session and a terminal block. Use the active window's `focused_block_id` if it points to a terminal.
