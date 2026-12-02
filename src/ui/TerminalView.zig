@@ -124,8 +124,20 @@ fn onKeyPressed(
     self: *Self,
 ) callconv(.c) c_int {
     _ = keycode;
-    // Prototype: printable text, Enter, and Backspace. Leave shortcuts to GTK.
-    if (modifiers.control_mask or modifiers.alt_mask) return 0;
+    if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
+
+    if (modifiers.control_mask) {
+        const cp = gdk.keyvalToUnicode(keyval);
+        if (cp > 0x7f) return 0;
+        const letter = std.ascii.toLower(@intCast(cp));
+        if (!std.ascii.isLower(letter)) return 0;
+        var key_name = [_]u8{ 'k', 'e', 'y', '_', letter };
+        return self.queueKey(.{
+            .key = &key_name,
+            .mods = if (modifiers.shift_mask) "shift+ctrl" else "ctrl",
+            .unshifted_codepoint = letter,
+        });
+    }
 
     var text_buffer: [4]u8 = undefined;
     const key = switch (keyval) {
@@ -144,12 +156,16 @@ fn onKeyPressed(
         break :blk text_buffer[0..len];
     };
 
-    self.run_ctx.sendKey(self.session_id, self.block_id, .{
+    return self.queueKey(.{
         .key = key,
         .text = text,
         .mods = if (modifiers.shift_mask) "shift" else "",
         .consumed_mods = if (text.len != 0 and modifiers.shift_mask) "shift" else "",
-    }) catch |err| {
+    });
+}
+
+fn queueKey(self: *Self, event: @import("../rex/root.zig").protocol.KeyEvent) c_int {
+    self.run_ctx.sendKey(self.session_id, self.block_id, event) catch |err| {
         std.log.debug("could not queue terminal key: {s}", .{@errorName(err)});
         return 0;
     };
