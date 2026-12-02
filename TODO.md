@@ -8,11 +8,9 @@
 - [ ] Lua scripting layer
 
 ## sidebar / tabs
-- [ ] List sessions and windows
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 
 ## Terminal view
-- [ ] Add a click listener for TerminalView
 - [ ] Refactor App such that it queries the UI for window size before requesting for resize
 
 ## Displays
@@ -24,6 +22,8 @@
 - [ ] Auto filtering
 
 # DONE
+- [x] List sessions and windows
+- [x] Add a click listener for TerminalView
 - [x] Change one thread per pane to multi pane per thread (but like how many panes per thread?)
 - [x] Make the terminal view focusable and send basic key events to Rex with `client.key` on the attached control connection. Block on neither the GTK callback nor the GTK main loop; let the returned output update the view instead of echoing locally.
 - [x] Verify typing, Backspace, and Enter in the single pane. Close Rex4L and confirm the server session keeps running.

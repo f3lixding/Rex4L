@@ -1,5 +1,6 @@
 const std = @import("std");
 const gtk = @import("gtk");
+const gdk = @import("gdk");
 const gobject = @import("gobject");
 const RunCtx = @import("RunCtx.zig");
 const TerminalView = @import("TerminalView.zig");
@@ -81,10 +82,26 @@ pub fn asWidget(self: *Self) *gtk.Widget {
 
 pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     self.slots[index].view = view;
-    view.asWidget().setVexpand(1);
-    self.slots[index].container.append(view.asWidget());
+    const widget = view.asWidget();
+    widget.setVexpand(1);
+    const click = gtk.GestureClick.new();
+    click.as(gtk.GestureSingle).setButton(gdk.BUTTON_PRIMARY);
+    _ = gtk.GestureClick.signals.pressed.connect(click, *Self, onPanePressed, self, .{});
+    widget.addController(click.as(gtk.EventController));
+    self.slots[index].container.append(widget);
     self.place(index);
-    if (index == self.focus_index) _ = view.asWidget().grabFocus();
+    if (index == self.focus_index) _ = widget.grabFocus();
+}
+
+fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {
+    const widget = click.as(gtk.EventController).getWidget() orelse return;
+
+    for (self.slots, 0..) |slot, index| {
+        const view = slot.view orelse continue;
+        if (view.asWidget() != widget) continue;
+        if (widget.grabFocus() != 0) self.focus_index = index;
+        return;
+    }
 }
 
 fn onResize(_: *gtk.DrawingArea, width: c_int, height: c_int, self: *Self) callconv(.c) void {
