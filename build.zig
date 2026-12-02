@@ -1,4 +1,5 @@
 const std = @import("std");
+const ghostty_renderer = @import("pkg/ghostty-renderer/build.zig");
 
 pub fn build(b: *std.Build) void {
     const run_target = b.option([]const u8, "run-target", "target to run");
@@ -13,10 +14,13 @@ pub fn build(b: *std.Build) void {
     });
 
     const optimize = b.standardOptimizeOption(.{});
+    const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
+    const render_module = ghostty_renderer.addModule(b, target, optimize, bindings);
 
     const tutorial_run = registerTutorialTargets(
         b,
         run_target,
+        bindings,
         .{ .target = target, .optimize = optimize },
     ) catch |err| std.debug.panic("could not register GTK tutorials: {s}", .{@errorName(err)});
 
@@ -24,7 +28,8 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
     });
-    addGTKToModule(b, mod, .{ .target = target, .optimize = optimize });
+    addGTKToModule(mod, bindings);
+    mod.addImport("ghostty-renderer", render_module);
     addGhosttyToModule(b, mod, .{ .target = target, .optimize = optimize });
 
     const exe = b.addExecutable(.{
@@ -40,6 +45,7 @@ pub fn build(b: *std.Build) void {
     });
 
     b.installArtifact(exe);
+    b.installFile("pkg/ghostty-renderer/LICENSE", "share/licenses/Rex4L/Ghostty-LICENSE");
 
     const run_step = b.step("run", "Run the app or the selected GTK tutorial");
     if (tutorial_run) |step| {
@@ -63,13 +69,10 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
     test_step.dependOn(&run_exe_tests.step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = render_module })).step);
 }
 
-fn addGTKToModule(b: *std.Build, mod: *std.Build.Module, opts: anytype) void {
-    const gobject = b.dependency("gobject", .{
-        .target = opts.target,
-        .optimize = opts.optimize,
-    });
+fn addGTKToModule(mod: *std.Build.Module, gobject: *std.Build.Dependency) void {
     const gtk_imports = .{
         .{ "gtk", "gtk4" },
         .{ "cairo", "cairo1" },
@@ -96,6 +99,7 @@ fn addGhosttyToModule(b: *std.Build, mod: *std.Build.Module, opts: anytype) void
 fn registerTutorialTargets(
     b: *std.Build,
     run_target: ?[]const u8,
+    bindings: *std.Build.Dependency,
     opts: struct { optimize: std.builtin.Optimize, target: std.Build.ResolvedTarget },
 ) !?*std.Build.Step {
     const io = b.graph.io;
@@ -125,7 +129,7 @@ fn registerTutorialTargets(
                 .optimize = opts.optimize,
             }),
         });
-        addGTKToModule(b, exe.root_module, .{ .target = opts.target, .optimize = opts.optimize });
+        addGTKToModule(exe.root_module, bindings);
 
         const run_cmd = b.addRunArtifact(exe);
         run_cmd.addPassthruArgs();

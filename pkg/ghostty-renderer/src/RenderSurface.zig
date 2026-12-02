@@ -1,0 +1,125 @@
+//! GTK texture presentation adapted from Ghostty's GTK RenderSurface.
+//! Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+//! SPDX-License-Identifier: MIT
+const std = @import("std");
+const gtk = @import("gtk");
+const gdk = @import("gdk");
+const glib = @import("glib");
+const gobject = @import("gobject");
+
+pub const RenderSurface = extern struct {
+    const Self = @This();
+    pub const Parent = gtk.Widget;
+    parent_instance: Parent,
+    texture: ?*gdk.Texture,
+
+    pub const Class = extern struct {
+        pub const Instance = Self;
+        parent_class: Parent.Class,
+        var parent: *Parent.Class = undefined;
+    };
+
+    pub const getGObjectType = gobject.ext.defineClass(Self, .{
+        .name = "Rex4LRenderSurface",
+        .classInit = &classInit,
+        .instanceInit = &instanceInit,
+        .parent_class = &Class.parent,
+    });
+
+    pub fn new() *Self {
+        return gobject.ext.newInstance(Self, .{});
+    }
+
+    pub fn asWidget(self: *Self) *gtk.Widget {
+        return gobject.ext.as(gtk.Widget, self);
+    }
+
+    /// Main thread only. The surface retains its own reference to the frame.
+    pub fn setTexture(self: *Self, texture: *gdk.Texture) void {
+        _ = texture.as(gobject.Object).ref();
+        if (self.texture) |old| old.as(gobject.Object).unref();
+        self.texture = texture;
+        self.asWidget().queueDraw();
+    }
+
+    fn classInit(class: *Class) callconv(.c) void {
+        gtk.Widget.virtual_methods.snapshot.implement(class, &snapshot);
+        gobject.Object.virtual_methods.dispose.implement(class, &dispose);
+    }
+
+    fn instanceInit(self: *Self, _: *Class) callconv(.c) void {
+        self.texture = null;
+        self.asWidget().setOverflow(.hidden);
+    }
+
+    fn dispose(self: *Self) callconv(.c) void {
+        const old = self.texture;
+        self.texture = null;
+        if (old) |texture| texture.as(gobject.Object).unref();
+        gobject.Object.virtual_methods.dispose.call(Class.parent, self.asWidget());
+    }
+
+    fn snapshot(self: *Self, snap: *gtk.Snapshot) callconv(.c) void {
+        const texture = self.texture orelse return;
+        const widget = self.asWidget();
+        if (widget.getWidth() == 0 or widget.getHeight() == 0) return;
+        const scale: f32 = @floatFromInt(@max(1, widget.getScaleFactor()));
+        const css_w: f32 = @as(f32, @floatFromInt(texture.getWidth())) / scale;
+        const css_h: f32 = @as(f32, @floatFromInt(texture.getHeight())) / scale;
+        snap.appendTexture(texture, &.{
+            .f_origin = .{ .f_x = 0, .f_y = 0 },
+            .f_size = .{ .f_width = css_w, .f_height = css_h },
+        });
+    }
+};
+
+const MemoryHolder = struct {
+    alloc: std.mem.Allocator,
+    pixels: []u8,
+};
+
+/// Wrap a top-down, tightly packed premultiplied RGBA frame in a GdkTexture.
+/// Takes ownership of pixels on success. The caller owns the texture reference.
+pub fn memoryTexture(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8) !*gdk.Texture {
+    if (width <= 0 or height <= 0) return error.InvalidFrameSize;
+    const stride = try std.math.mul(usize, @intCast(width), 4);
+    if (pixels.len != try std.math.mul(usize, stride, @intCast(height))) return error.InvalidFrameSize;
+    const holder = try alloc.create(MemoryHolder);
+    holder.* = .{ .alloc = alloc, .pixels = pixels };
+
+    // GdkMemoryTexture retains the GBytes, which frees pixels at last unref.
+    const bytes = glib.Bytes.newWithFreeFunc(pixels.ptr, pixels.len, &memoryDestroy, holder);
+    defer bytes.unref();
+    return gdk.MemoryTexture.new(width, height, .r8g8b8a8_premultiplied, bytes, stride).as(gdk.Texture);
+}
+
+fn memoryDestroy(data: ?*anyopaque) callconv(.c) void {
+    const holder: *MemoryHolder = @ptrCast(@alignCast(data orelse return));
+    const alloc = holder.alloc;
+    alloc.free(holder.pixels);
+    alloc.destroy(holder);
+}
+
+test "memory texture owns its frame storage" {
+    const alloc = std.testing.allocator;
+    const pixels = try alloc.dupe(u8, &.{ 0xff, 0, 0, 0xff, 0, 0, 0xff, 0xff });
+    const texture = memoryTexture(alloc, 2, 1, pixels) catch |err| {
+        alloc.free(pixels);
+        return err;
+    };
+    defer texture.as(gobject.Object).unref();
+    try std.testing.expectEqual(@as(c_int, 2), texture.getWidth());
+    try std.testing.expectEqual(@as(c_int, 1), texture.getHeight());
+}
+
+test "invalid frame does not consume pixels" {
+    const alloc = std.testing.allocator;
+    const pixels = try alloc.alloc(u8, 4);
+    defer alloc.free(pixels);
+    try std.testing.expectError(error.InvalidFrameSize, memoryTexture(alloc, 2, 1, pixels));
+}
+
+test "register render surface and compile GTK callbacks" {
+    try std.testing.expect(RenderSurface.getGObjectType() != 0);
+    std.testing.refAllDecls(RenderSurface);
+}

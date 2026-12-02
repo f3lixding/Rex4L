@@ -45,6 +45,7 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "pkg",
         // For example...
         //"LICENSE",
         //"README.md",
