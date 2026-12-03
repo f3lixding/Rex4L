@@ -48,6 +48,8 @@ blending: configpkg.Config.AlphaBlending,
 device: *const Device,
 
 egl_context: *gl.egl.Context,
+// GLAD dispatch belongs to this EGL context; panes share the GTK thread.
+dispatch: gl.glad.Context,
 
 pub fn init(
     alloc: Allocator,
@@ -80,12 +82,16 @@ pub fn init(
     // Release current so that the main thread
     // doesn't hold onto the GL context forever.
     defer display.releaseCurrent();
+    gl.glad.context = std.mem.zeroes(gl.glad.Context);
+    defer gl.glad.context = undefined;
+    try prepareContext(&gl.egl.getProcAddress);
 
     return .{
         .alloc = alloc,
         .blending = opts.config.blending,
         .device = device,
         .egl_context = context,
+        .dispatch = gl.glad.context,
     };
 }
 
@@ -170,7 +176,6 @@ fn prepareContext(getProcAddress: anytype) !void {
     const version = try gl.glad.load(getProcAddress);
     const major = gl.glad.versionMajor(@intCast(version));
     const minor = gl.glad.versionMinor(@intCast(version));
-    errdefer gl.glad.unload();
     log.info("loaded OpenGL {}.{}", .{ major, minor });
 
     // Need to check version before trying to enable it
@@ -205,8 +210,7 @@ pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
 
 pub fn enterContext(self: *OpenGL) !void {
     try self.device.display.makeCurrent(null, null, self.egl_context);
-    // Load our function pointers for this thread's threadlocal.
-    try prepareContext(&gl.egl.getProcAddress);
+    gl.glad.context = self.dispatch;
 }
 
 /// Callback called by renderer.Thread when it exits. Called on the render

@@ -1,4 +1,4 @@
-//! Headless smoke test: zig run src/rex/probe.zig -- /path/to/server.sock
+//! Headless smoke test: zig run pkg/rex4l/src/rex/probe.zig -- /path/to/server.sock
 const std = @import("std");
 const rex = @import("root.zig");
 const ServerVersion = rex.protocol.ServerVersion;
@@ -6,7 +6,7 @@ const ServerVersion = rex.protocol.ServerVersion;
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len != 2) {
-        std.debug.print("Usage: zig run src/rex/probe.zig -- /path/to/server.sock\n", .{});
+        std.debug.print("Usage: zig run pkg/rex4l/src/rex/probe.zig -- /path/to/server.sock\n", .{});
         return error.ExpectedSocketPath;
     }
     const alloc = init.gpa;

@@ -1,0 +1,7 @@
+.{
+    .name = .rex4l_app,
+    .fingerprint = 0x19b8a6b08fe59262,
+    .version = "0.0.0",
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

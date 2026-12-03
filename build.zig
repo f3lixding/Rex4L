@@ -40,25 +40,26 @@ pub fn build(b: *std.Build) void {
         .{ .target = target, .optimize = optimize },
     ) catch |err| std.debug.panic("could not register GTK tutorials: {s}", .{@errorName(err)});
 
-    const mod = b.addModule("Rex4L", .{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-    });
+    const app = b.dependency("rex4l_app", .{ .target = target, .optimize = optimize });
+    const mod = app.module("Rex4L");
+    // Preserve the workspace's public module for downstream consumers.
+    b.modules.put(b.allocator, "Rex4L", mod) catch @panic("OOM");
     addGTKToModule(mod, bindings);
     mod.addImport("ghostty-renderer", render_module);
     mod.addImport("ghostty-vt", vt);
 
+    const main = app.module("main");
+    // Dependency target arguments omit the workspace's custom ELF interpreter.
+    main.resolved_target = target;
+    if (b.graph.environ_map.get("REX4L_DYNAMIC_LINKER")) |loader| {
+        if (std.fs.path.dirname(loader)) |dir| main.addRPath(.{ .cwd_relative = dir });
+    }
+    main.addImport("ghostty-core", vt);
     const exe = b.addExecutable(.{
         .name = "Rex4L",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "Rex4L", .module = mod },
-                .{ .name = "ghostty-core", .module = vt },
-            },
-        }),
+        .root_module = main,
+        // Zig 0.17's LLVM backend segfaults compiling this executable in fast mode.
+        .use_llvm = if (optimize == .fast and target.result.cpu.arch == .x86_64) false else null,
     });
 
     b.installArtifact(exe);
@@ -111,7 +112,7 @@ fn registerTutorialTargets(
     opts: struct { optimize: std.builtin.Optimize, target: std.Build.ResolvedTarget },
 ) !?*std.Build.Step {
     const io = b.graph.io;
-    const tutorials_dir = "src/gtk_tutorials";
+    const tutorials_dir = "pkg/rex4l/src/gtk_tutorials";
     b.dependOnDirectoryContents(b.path(tutorials_dir));
     const dir = try b.root.openDir(io, tutorials_dir, .{ .iterate = true });
     defer dir.close(io);

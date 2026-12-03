@@ -32,6 +32,7 @@
     // Once all dependencies are fetched, `zig build` no longer requires
     // internet connectivity.
     .dependencies = .{
+        .rex4l_app = .{ .path = "pkg/rex4l" },
         .gobject = .{
             .url = "https://deps.files.ghostty.org/gobject-2026-10-02-38-1.tar.zst",
             .hash = "gobject-0.3.2-Skun7LuIogBbEh-6WrLeEzMaRCnOMB3eOf__RaPYSMCZ",
@@ -44,7 +45,6 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
-        "src",
         "pkg",
         // For example...
         //"LICENSE",
