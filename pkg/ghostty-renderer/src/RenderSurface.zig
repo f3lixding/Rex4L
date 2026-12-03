@@ -18,6 +18,8 @@ pub const RenderSurface = extern struct {
     pub const Parent = gtk.Widget;
     parent_instance: Parent,
     texture: ?*gdk.Texture,
+    trace_image_pending: u64,
+    trace_image: u64,
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -55,6 +57,8 @@ pub const RenderSurface = extern struct {
 
     fn instanceInit(self: *Self, _: *Class) callconv(.c) void {
         self.texture = null;
+        self.trace_image_pending = 0;
+        self.trace_image = 0;
         self.asWidget().setOverflow(.hidden);
     }
 
@@ -77,6 +81,7 @@ pub const RenderSurface = extern struct {
         defer snap.restore();
         snap.translate(&.{ .f_x = 0, .f_y = css_h });
         snap.scale(1, -1);
+        if (self.trace_image != 0) std.debug.print("snapshot-trace at_us={d} img={d}\n", .{ glib.getMonotonicTime(), self.trace_image });
         snap.appendTexture(texture, &.{
             .f_origin = .{ .f_x = 0, .f_y = 0 },
             .f_size = .{ .f_width = css_w, .f_height = css_h },

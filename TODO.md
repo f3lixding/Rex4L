@@ -11,6 +11,7 @@
 
 ## sidebar / tabs
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
+- [ ] Fix choppy GIF playback in live panes: schedule redraws from Ghostty’s `animationWake()` deadlines and use DMA-BUF presentation where supported to avoid full-pane GPU readback on the GTK thread. Verify that animations advance without new terminal output and that other panes stay responsive during playback.
 
 ## Terminal view
 - [ ] Fix choppy GIF playback in live panes: schedule redraws from Ghostty’s `animationWake()` deadlines and use DMA-BUF presentation where supported to avoid full-pane GPU readback on the GTK thread. Verify that animations advance without new terminal output and that other panes stay responsive during playback.

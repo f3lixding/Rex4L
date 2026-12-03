@@ -21,6 +21,7 @@ var views: usize = 0;
 
 surface: *renderer.RenderSurface,
 frame_source: c_uint = 0,
+trace_frames: bool,
 viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
 has_frame: bool = false,
@@ -45,6 +46,7 @@ pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, s
     if (gpu == null) gpu = try vt.Host.init(alloc);
     self.* = .{
         .surface = renderer.RenderSurface.new(),
+        .trace_frames = if (glib.getenv("REX4L_TRACE_FRAMES")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false,
         .emulator = emulator,
         .run_ctx = run_ctx,
         .session_id = session,
@@ -69,8 +71,19 @@ pub fn asWidget(self: *Self) *gtk.Widget {
 }
 
 pub fn feed(self: *Self, bytes: []const u8) !void {
+    if (self.trace_frames) std.debug.print("frame-trace pane={s} feed_us={d} bytes={d}\n", .{ self.block_id, glib.getMonotonicTime(), bytes.len });
     self.emulator.feed(bytes);
-    self.scheduleFrame();
+    if (self.trace_frames) {
+        const storage = &self.emulator.terminal.screens.active.kitty_images;
+        var keys = storage.placements.keyIterator();
+        var image: u64 = 0;
+        while (keys.next()) |k| if (storage.images.getPtr(k.image_id)) |img| {
+            image = @max(image, img.generation);
+        };
+        std.debug.print("image-trace pane={s} feed_end_us={d} img={d}\n", .{ self.block_id, glib.getMonotonicTime(), image });
+        self.surface.trace_image_pending = image;
+    }
+    self.scheduleFrame(.output);
 }
 
 pub fn resize(self: *Self, size: RunCtx.Size) !void {
@@ -82,21 +95,22 @@ pub fn resize(self: *Self, size: RunCtx.Size) !void {
         else
             null,
     });
-    self.scheduleFrame();
+    self.scheduleFrame(.resize);
 }
 
 pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void {
     const next = [3]c_int{ width, height, scale };
     if (std.meta.eql(self.viewport, next)) return;
     self.viewport = next;
-    self.scheduleFrame();
+    self.scheduleFrame(.viewport);
 }
 
 fn onFocusChanged(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
-    self.scheduleFrame();
+    self.scheduleFrame(.focus);
 }
 
-fn scheduleFrame(self: *Self) void {
+fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) void {
+    if (self.trace_frames) std.debug.print("frame-trace pane={s} request_us={d} reason={t} pending={} visible_size={}\n", .{ self.block_id, glib.getMonotonicTime(), reason, self.frame_source != 0, self.viewport[0] > 0 and self.viewport[1] > 0 });
     if (self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
     self.frame_source = glib.idleAdd(renderFrame, self);
 }
@@ -104,12 +118,18 @@ fn scheduleFrame(self: *Self) void {
 fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
     const self: *Self = @ptrCast(@alignCast(data orelse return 0));
     self.frame_source = 0;
+    const start = if (self.trace_frames) glib.getMonotonicTime() else 0;
     self.presentFrame() catch |err| {
         if (!self.render_failed) std.log.err("Ghostty shader frame failed: {t}", .{err});
         self.render_failed = true;
         return 0;
     };
     self.render_failed = false;
+    if (self.trace_frames) if (self.pane) |*pane| {
+        const end = glib.getMonotonicTime();
+        const wake = pane.renderer.animationWake();
+        std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
+    };
     return 0;
 }
 
@@ -145,6 +165,7 @@ fn presentFrame(self: *Self) !void {
     errdefer alloc.free(pixels);
     const texture = try renderer.memoryTexture(alloc, w, h, pixels);
     defer texture.as(gobject.Object).unref();
+    if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
     self.surface.setTexture(texture);
     if (!self.has_frame) {
         self.has_frame = true;

@@ -56,7 +56,7 @@ pub fn run(run_ctx: RunCtx, io: std.Io, alloc: std.mem.Allocator, updates: *Pane
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
     // Drain the local handoff queue on the GTK thread; network I/O stays on the worker.
-    const source = glib.timeoutAdd(16, drain, &ctx);
+    const source = glib.timeoutAdd(2, drain, &ctx);
     defer _ = glib.Source.remove(source);
 
     _ = app.as(gio.Application).run(0, null);
