@@ -7,6 +7,12 @@ const gdk = @import("gdk");
 const glib = @import("glib");
 const gobject = @import("gobject");
 
+pub const cursor = @import("cursor.zig");
+
+test {
+    _ = cursor;
+}
+
 pub const RenderSurface = extern struct {
     const Self = @This();
     pub const Parent = gtk.Widget;

@@ -15,7 +15,9 @@ pub fn build(b: *std.Build) void {
 
     const optimize = b.standardOptimizeOption(.{});
     const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
-    const render_module = ghostty_renderer.addModule(b, target, optimize, bindings);
+    const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize });
+    const vt = ghostty.module("ghostty-vt");
+    const render_module = ghostty_renderer.addModule(b, target, optimize, bindings, vt);
 
     const tutorial_run = registerTutorialTargets(
         b,
@@ -30,7 +32,7 @@ pub fn build(b: *std.Build) void {
     });
     addGTKToModule(mod, bindings);
     mod.addImport("ghostty-renderer", render_module);
-    addGhosttyToModule(b, mod, .{ .target = target, .optimize = optimize });
+    mod.addImport("ghostty-vt", vt);
 
     const exe = b.addExecutable(.{
         .name = "Rex4L",
@@ -85,15 +87,6 @@ fn addGTKToModule(mod: *std.Build.Module, gobject: *std.Build.Dependency) void {
         const name, const module = import;
         mod.addImport(name, gobject.module(module));
     }
-}
-
-fn addGhosttyToModule(b: *std.Build, mod: *std.Build.Module, opts: anytype) void {
-    const ghostty = b.dependency("ghostty", .{
-        .target = opts.target,
-        .optimize = opts.optimize,
-    });
-
-    mod.addImport("ghostty-vt", ghostty.module("ghostty-vt"));
 }
 
 fn registerTutorialTargets(
