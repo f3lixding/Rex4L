@@ -1,0 +1,49 @@
+const std = @import("std");
+const core = @import("ghostty-vt");
+
+pub fn main(init: std.process.Init) !void {
+    try core.globals.init(.{ .tool = init.minimal });
+    defer core.globals.deinit();
+    const alloc = init.gpa;
+    var host = try core.Host.init(alloc);
+    defer host.deinit();
+    var pane = try core.Pane.init(&host, 1);
+    defer pane.deinit();
+    var term = try core.Terminal.init(init.io, alloc, .{ .cols = 8, .rows = 3 });
+    defer term.deinit(alloc);
+    var stream: core.TerminalStream = .init(.{ .allocator = alloc, .handler = .init(&term) });
+    defer stream.deinit();
+    // True-color background at the upper left; colored, bold, wide and
+    // combining text on the next row, with the cursor hidden.
+    stream.nextSlice("\x1b[?25l\x1b[48;2;208;64;32m \x1b[0m\r\n\x1b[1;38;2;32;240;64mAe\u{301}界\x1b[0m");
+    const cell = pane.renderer.size.cell;
+    const w = cell.width * 8;
+    const h = cell.height * 3;
+    const pixels = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(pixels);
+    const upper_left = ((h - 1) * w) * 4;
+    try std.testing.expectEqualSlices(u8, &.{ 208, 64, 32, 255 }, pixels[upper_left..][0..4]);
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 4 } }) |span| {
+        const ink = find: for (cell.height..2 * cell.height) |y| {
+            for (span[0] * cell.width..span[1] * cell.width) |x| {
+                const p = pixels[(y * w + x) * 4 ..][0..4];
+                if (p[1] > 100 and p[0] < p[1] / 2) break :find true;
+            }
+        } else false;
+        try std.testing.expect(ink);
+    }
+    const atlas = &pane.renderer.font_grid.atlas_grayscale;
+    const version = atlas.modified.load(.monotonic);
+    const repeated = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(repeated);
+    try std.testing.expectEqualSlices(u8, pixels, repeated);
+    try std.testing.expectEqual(version, atlas.modified.load(.monotonic));
+    stream.nextSlice("\x1b[?25h\x1b[2 q");
+    const cursor = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(cursor);
+    try std.testing.expect(!std.mem.eql(u8, repeated, cursor));
+    const resized = try pane.frame(&term, w + cell.width, h, 0, 0, false);
+    defer alloc.free(resized);
+    try std.testing.expectEqual((w + cell.width) * h * 4, resized.len);
+    std.debug.print("Ghostty renderer: styled grapheme and wide cells, cursor, atlas reuse and resize verified\n", .{});
+}

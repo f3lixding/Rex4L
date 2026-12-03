@@ -72,6 +72,11 @@ pub const RenderSurface = extern struct {
         const scale: f32 = @floatFromInt(@max(1, widget.getScaleFactor()));
         const css_w: f32 = @as(f32, @floatFromInt(texture.getWidth())) / scale;
         const css_h: f32 = @as(f32, @floatFromInt(texture.getHeight())) / scale;
+        // Ghostty's OpenGL memory target has its origin at the bottom left.
+        snap.save();
+        defer snap.restore();
+        snap.translate(&.{ .f_x = 0, .f_y = css_h });
+        snap.scale(1, -1);
         snap.appendTexture(texture, &.{
             .f_origin = .{ .f_x = 0, .f_y = 0 },
             .f_size = .{ .f_width = css_w, .f_height = css_h },
@@ -84,7 +89,7 @@ const MemoryHolder = struct {
     pixels: []u8,
 };
 
-/// Wrap a top-down, tightly packed premultiplied RGBA frame in a GdkTexture.
+/// Wrap a tightly packed premultiplied RGBA frame in a GdkTexture.
 /// Takes ownership of pixels on success. The caller owns the texture reference.
 pub fn memoryTexture(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8) !*gdk.Texture {
     if (width <= 0 or height <= 0) return error.InvalidFrameSize;

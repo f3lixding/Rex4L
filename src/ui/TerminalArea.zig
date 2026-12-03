@@ -121,8 +121,9 @@ pub fn refresh(self: *Self) void {
 
 fn place(self: *Self, index: usize) void {
     const slot = &self.slots[index];
-    if (slot.view == null) return;
+    const view = slot.view orelse return;
     const r = pixels(slot.rect, self.width, self.height);
+    view.setViewport(r.width, r.height, self.scale);
     const visible = r.width > 0 and r.height > 0;
     if (slot.position == null or !std.meta.eql(slot.position.?, r)) {
         const widget = slot.container.as(gtk.Widget);
@@ -134,11 +135,12 @@ fn place(self: *Self, index: usize) void {
         slot.position = r;
     }
     if (!visible) return;
+    const cell = view.cellSize(self.scale) catch return;
     const size: RunCtx.Size = .{
-        .columns = count(r.width - 2 * TerminalView.padding_x, TerminalView.cell_width),
-        .rows = count(r.height - 2 * TerminalView.padding_y, TerminalView.cell_height),
-        .cell_width_px = count(TerminalView.cell_width *| self.scale, 1),
-        .cell_height_px = count(TerminalView.cell_height *| self.scale, 1),
+        .columns = count((r.width - 2 * TerminalView.padding_x) *| self.scale, cell[0]),
+        .rows = count((r.height - 2 * TerminalView.padding_y) *| self.scale, cell[1]),
+        .cell_width_px = @intCast(cell[0]),
+        .cell_height_px = @intCast(cell[1]),
     };
     if (slot.last_size) |old| if (std.meta.eql(old, size)) return;
     self.run_ctx.resizePane(self.generation, index, size) catch return;

@@ -53,8 +53,9 @@
           nativeBuildInputs = [
             zig
             pkgs.pkg-config
+            pkgs.makeWrapper
           ];
-          buildInputs = [ pkgs.gtk4 ];
+          buildInputs = [ pkgs.gtk4 pkgs.libglvnd pkgs.fontconfig pkgs.freetype pkgs.harfbuzz ];
           dontConfigure = true;
 
           preBuild = libcSetup + ''
@@ -73,6 +74,10 @@
           '';
 
           dontInstall = true;
+          postFixup = ''
+            wrapProgram "$out/bin/Rex4L" \
+              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath [ pkgs.libglvnd ]}
+          '';
           meta = {
             description = "Linux client for the Rex multiplexer";
             platforms = pkgs.lib.platforms.linux;
@@ -90,6 +95,10 @@
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
               gtk4
+              fontconfig
+              freetype
+              harfbuzz
+              libglvnd
             ];
 
           shellHook = libcSetup;

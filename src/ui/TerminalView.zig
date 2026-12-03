@@ -2,7 +2,9 @@
 //! An intersection between ghostty-vt and GTK
 
 const std = @import("std");
-const cairo = @import("cairo");
+const glib = @import("glib");
+const gobject = @import("gobject");
+const renderer = @import("ghostty-renderer");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
 const vt = @import("ghostty-vt");
@@ -10,14 +12,21 @@ const Emulator = @import("../terminal/root.zig").Emulator;
 const RunCtx = @import("RunCtx.zig");
 
 const Self = @This();
-pub const cell_width = 9;
-pub const cell_height = 18;
 pub const padding_x = 8;
 pub const padding_y = 4;
 
-area: *gtk.DrawingArea,
+// Panes share Ghostty's device and font grids, not their frame state.
+var gpu: ?vt.Host = null;
+var views: usize = 0;
+
+surface: *renderer.RenderSurface,
+frame_source: c_uint = 0,
+viewport: [3]c_int = .{ 0, 0, 1 },
+render_failed: bool = false,
+has_frame: bool = false,
 emulator: Emulator,
-render_state: vt.RenderState = .empty,
+pane: ?vt.Pane = null,
+pane_scale: c_int = 0,
 run_ctx: RunCtx,
 session_id: []const u8,
 block_id: []const u8,
@@ -33,23 +42,19 @@ pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, s
     var emulator = try Emulator.initFromSnapshot(io, alloc, snapshot);
     errdefer emulator.deinit();
 
-    var state: vt.RenderState = .empty;
-    errdefer state.deinit(alloc);
-
-    try emulator.updateRenderState(&state);
+    if (gpu == null) gpu = try vt.Host.init(alloc);
     self.* = .{
-        .area = gtk.DrawingArea.new(),
+        .surface = renderer.RenderSurface.new(),
         .emulator = emulator,
-        .render_state = state,
         .run_ctx = run_ctx,
         .session_id = session,
         .block_id = block,
     };
+    views += 1;
     self.asWidget().setFocusable(1);
 
-    // GTK owns this callback data once registered and passes it back to draw.
-    // The drawing area calls destroy when it releases the callback.
-    self.area.setDrawFunc(draw, self, destroy);
+    self.asWidget().as(gobject.Object).setDataFull("rex4l-terminal-view", self, destroy);
+    _ = gobject.Object.signals.notify.connect(self.asWidget(), *Self, onFocusChanged, self, .{ .detail = "has-focus" });
 
     // Key handling
     const keys = gtk.EventControllerKey.new();
@@ -60,13 +65,12 @@ pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, s
 }
 
 pub fn asWidget(self: *Self) *gtk.Widget {
-    return self.area.as(gtk.Widget);
+    return self.surface.asWidget();
 }
 
 pub fn feed(self: *Self, bytes: []const u8) !void {
     self.emulator.feed(bytes);
-    try self.emulator.updateRenderState(&self.render_state);
-    self.asWidget().queueDraw();
+    self.scheduleFrame();
 }
 
 pub fn resize(self: *Self, size: RunCtx.Size) !void {
@@ -78,42 +82,92 @@ pub fn resize(self: *Self, size: RunCtx.Size) !void {
         else
             null,
     });
-    try self.emulator.updateRenderState(&self.render_state);
-    self.asWidget().queueDraw();
+    self.scheduleFrame();
 }
 
-fn draw(_: *gtk.DrawingArea, cr: *cairo.Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
-    const self: *Self = @ptrCast(@alignCast(data orelse return));
+pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void {
+    const next = [3]c_int{ width, height, scale };
+    if (std.meta.eql(self.viewport, next)) return;
+    self.viewport = next;
+    self.scheduleFrame();
+}
 
-    cr.setSourceRgb(0.08, 0.08, 0.08);
-    cr.paint();
-    cr.setSourceRgb(0.90, 0.90, 0.90);
-    // TODO: make this configurable
-    cr.selectFontFace("monospace", .normal, .normal);
-    cr.setFontSize(14);
+fn onFocusChanged(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
+    self.scheduleFrame();
+}
 
-    const rows = self.render_state.row_data.items(.cells);
-    for (rows, 0..) |row, y| {
-        for (0..row.len) |x| {
-            const cp = row.get(x).raw.codepoint();
-            if (cp == 0 or cp == ' ') continue;
-            var text: [5]u8 = undefined;
-            const len = std.unicode.utf8Encode(cp, text[0..4]) catch continue;
-            text[len] = 0;
-            cr.moveTo(padding_x + cell_width * @as(f64, @floatFromInt(x)), padding_y + 14 + cell_height * @as(f64, @floatFromInt(y)));
-            cr.showText(text[0..len :0].ptr);
-        }
+fn scheduleFrame(self: *Self) void {
+    if (self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
+    self.frame_source = glib.idleAdd(renderFrame, self);
+}
+
+fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
+    const self: *Self = @ptrCast(@alignCast(data orelse return 0));
+    self.frame_source = 0;
+    self.presentFrame() catch |err| {
+        if (!self.render_failed) std.log.err("Ghostty shader frame failed: {t}", .{err});
+        self.render_failed = true;
+        return 0;
+    };
+    self.render_failed = false;
+    return 0;
+}
+
+fn releaseGtkContext() ?*gdk.GLContext {
+    const context = gdk.GLContext.getCurrent();
+    if (context != null) gdk.GLContext.clearCurrent();
+    return context;
+}
+
+pub fn cellSize(self: *Self, scale: c_int) ![2]c_int {
+    if (self.pane_scale != scale) {
+        const gtk_context = releaseGtkContext();
+        defer if (gtk_context) |ctx| ctx.makeCurrent();
+        const next = try vt.Pane.init(&gpu.?, @intCast(scale));
+        if (self.pane) |*old| old.deinit();
+        self.pane = next;
+        self.pane_scale = scale;
+    }
+    const cell = self.pane.?.renderer.size.cell;
+    return .{ @intCast(cell.width), @intCast(cell.height) };
+}
+
+fn presentFrame(self: *Self) !void {
+    const width, const height, const scale = self.viewport;
+    if (width <= 0 or height <= 0) return;
+    const w = try std.math.mul(c_int, width, scale);
+    const h = try std.math.mul(c_int, height, scale);
+    const alloc = self.emulator.alloc;
+    _ = try self.cellSize(scale);
+    const gtk_context = releaseGtkContext();
+    defer if (gtk_context) |ctx| ctx.makeCurrent();
+    const pixels = try self.pane.?.frame(self.emulator.terminal, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), self.asWidget().hasFocus() != 0);
+    errdefer alloc.free(pixels);
+    const texture = try renderer.memoryTexture(alloc, w, h, pixels);
+    defer texture.as(gobject.Object).unref();
+    self.surface.setTexture(texture);
+    if (!self.has_frame) {
+        self.has_frame = true;
+        std.log.debug("Presented first GPU terminal frame ({d}×{d})", .{ w, h });
     }
 }
 
 fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
     const alloc = self.emulator.alloc;
-    self.render_state.deinit(alloc);
+    if (self.frame_source != 0) _ = glib.Source.remove(self.frame_source);
+    const gtk_context = releaseGtkContext();
+    defer if (gtk_context) |ctx| ctx.makeCurrent();
+    if (self.pane) |*p| p.deinit();
     self.emulator.deinit();
     alloc.free(self.session_id);
     alloc.free(self.block_id);
     alloc.destroy(self);
+    views -= 1;
+    if (views == 0) {
+        if (gpu) |*instance| instance.deinit();
+        gpu = null;
+    }
 }
 
 fn onKeyPressed(

@@ -15,9 +15,23 @@ pub fn build(b: *std.Build) void {
 
     const optimize = b.standardOptimizeOption(.{});
     const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
-    const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize });
-    const vt = ghostty.module("ghostty-vt");
+    const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = false, .@"app-runtime" = .none, .@"emit-docs" = false, .simd = false });
+    const vt = @import("pkg/ghostty-renderer/core_build.zig").core(b, ghostty);
     const render_module = ghostty_renderer.addModule(b, target, optimize, bindings, vt);
+    const gpu_smoke = b.addExecutable(.{
+        .name = "ghostty-gpu-smoke",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("pkg/ghostty-renderer/gpu_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "ghostty-renderer", .module = render_module },
+                .{ .name = "ghostty-vt", .module = vt },
+                .{ .name = "gobject", .module = bindings.module("gobject2") },
+            },
+        }),
+    });
+    b.step("test-ghostty-gpu", "Render and validate a Ghostty background frame using EGL").dependOn(&b.addRunArtifact(gpu_smoke).step);
 
     const tutorial_run = registerTutorialTargets(
         b,
@@ -42,6 +56,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .imports = &.{
                 .{ .name = "Rex4L", .module = mod },
+                .{ .name = "ghostty-core", .module = vt },
             },
         }),
     });

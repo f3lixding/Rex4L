@@ -1,0 +1,79 @@
+//! Linux host for Ghostty's renderer; the terminal is borrowed from Rex.
+const std = @import("std");
+const r = @import("renderer.zig");
+const font = @import("font/main.zig");
+const Config = @import("config/Config.zig");
+const vt = @import("lib_vt.zig");
+pub const Terminal = vt.Terminal;
+pub const TerminalStream = vt.TerminalStream;
+pub const globals = @import("global.zig");
+pub const CursorStyle = vt.CursorStyle;
+pub const Style = vt.Style;
+pub const RenderState = vt.RenderState;
+pub const snapshot = vt.snapshot;
+pub const color = vt.color;
+pub const apc = vt.apc;
+
+pub const Host = struct {
+    grids: font.SharedGridSet,
+    device: *r.Device,
+    config: Config,
+    alloc: std.mem.Allocator,
+
+    pub fn init(alloc: std.mem.Allocator) !Host {
+        var grids = try font.SharedGridSet.init(alloc);
+        errdefer grids.deinit();
+        const device = try r.Device.init(alloc, .{});
+        errdefer device.deinit(alloc);
+        return .{ .alloc = alloc, .grids = grids, .device = device, .config = try Config.default(alloc) };
+    }
+    pub fn deinit(self: *Host) void {
+        self.config.deinit();
+        self.device.deinit(self.alloc);
+        self.grids.deinit();
+    }
+};
+
+pub const Pane = struct {
+    host: *Host,
+    key: font.SharedGridSet.Key,
+    renderer: r.Renderer,
+    mutex: std.Io.Mutex = .init,
+    pub fn init(host: *Host, scale: u16) !Pane {
+        var fc = try font.SharedGridSet.DerivedConfig.init(host.alloc, &host.config);
+        defer fc.deinit();
+        const key, const grid = try host.grids.ref(&fc, .{ .points = 11, .xdpi = scale * 96, .ydpi = scale * 96 });
+        errdefer host.grids.deref(key);
+        var config = try r.Renderer.DerivedConfig.init(host.alloc, &host.config);
+        errdefer config.deinit();
+        const renderer = try r.Renderer.init(host.alloc, .{ .config = config, .device = host.device, .font_grid = grid, .size = .{ .screen = .{ .width = 1, .height = 1 }, .cell = .{ .width = grid.metrics.cell_width, .height = grid.metrics.cell_height }, .padding = .{} } });
+        return .{ .host = host, .key = key, .renderer = renderer };
+    }
+    pub fn deinit(self: *Pane) void {
+        self.renderer.api.enterContext() catch unreachable;
+        self.renderer.threadExit();
+        self.renderer.deinit();
+        self.host.grids.deref(self.key);
+    }
+    pub fn frame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
+        try self.renderer.api.enterContext();
+        defer self.renderer.api.threadExit();
+        var size = self.renderer.size;
+        size.screen = .{ .width = width, .height = height };
+        size.padding = .{ .left = pad_x, .right = pad_x, .top = pad_y, .bottom = pad_y };
+        self.renderer.setScreenSize(size);
+        if (self.renderer.focused != focused) try self.renderer.setFocus(focused);
+        var state: r.State = .{ .mutex = &self.mutex, .terminal = terminal };
+        try self.renderer.updateFrame(&state, true);
+        self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
+        try self.renderer.drawFrame(true);
+        const output = self.renderer.takeFrame() orelse return error.NoCompletedFrame;
+        return switch (output) {
+            .memory => |m| m.pixels,
+            .dmabuf => {
+                output.deinit();
+                return error.UnexpectedFrameFormat;
+            },
+        };
+    }
+};
