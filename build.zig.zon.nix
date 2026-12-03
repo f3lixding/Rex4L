@@ -37,4 +37,324 @@ linkFarm name [
       hash = "sha256-AXD80fuxqY1Iy4ye+9SVL9MtH7laNpEJb+RmTQddjV8=";
     };
   }
+  {
+    name = "ghostty-1.4.1-dev-5UdBCxbdqAWvTbEDu8LHIX61u3JHpYit3s8zjCphO4mh.tar.gz";
+    path = fetchZig {
+      name = "ghostty";
+      url = "git+https://github.com/ghostty-org/ghostty.git?ref=vt-1.0.2#573c4a21e02311ae87844af26b6a7a179f82858e";
+      hash = "sha256-wB85eumlosXlQaEUFx4q8QvXTFszF2TvPMimxDhrELM=";
+    };
+  }
+  {
+    name = "translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5.tar.gz";
+    path = fetchZig {
+      name = "translate_c";
+      url = "https://deps.files.ghostty.org/translate_c-02ff0c523fb92a38939b04d0145c4a9602a74d56.tar.gz";
+      hash = "sha256-9UtKtMpMSPQuy6hrpVKVe0nAMnBb8WUvS/xN3CVMmyw=";
+    };
+  }
+  {
+    name = "aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa.tar.gz";
+    path = fetchZig {
+      name = "aro";
+      url = "git+https://codeberg.org/ziglang/arocc#d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b";
+      hash = "sha256-y+cDh/3se6m9rqTCjx6koJp3HuwD/YFlv/H5rp9gTao=";
+    };
+  }
+  {
+    name = "libxev-0.0.0-86vtc8QQFACz0sVc7U-VDiDIgH-XfBuEY5JpABLjHNpn.tar.gz";
+    path = fetchZig {
+      name = "libxev";
+      url = "https://deps.files.ghostty.org/libxev-819ffa180ca20e31c7eded74e2e1aceb1eab557f.tar.gz";
+      hash = "sha256-1Dr98twKE5E5it1wVXktkCsp7ViU/JxNixS1qAPtvaA=";
+    };
+  }
+  {
+    name = "vaxis-0.6.0-BWNV_LoTDQCQSGhvBbu_-fOf3I2P3TIiGaUzCDniO12E.tar.gz";
+    path = fetchZig {
+      name = "vaxis";
+      url = "https://deps.files.ghostty.org/vaxis-0620b34e091deaa6f64608922be3814147128dfb.tar.gz";
+      hash = "sha256-cJJUVhtvJzzpdutxtsrtpi4HT/7MS9L+Kzk/fx+xXDo=";
+    };
+  }
+  {
+    name = "zigimg-0.1.0-8_eo2sBLGACBebrhQZUwRliZNSUyDn6szp99eip_6-Rw.tar.gz";
+    path = fetchZig {
+      name = "zigimg";
+      url = "git+https://github.com/zigimg/zigimg#734fa919fb15b7917d4eb124f53600348f4ffa30";
+      hash = "sha256-Ssws8BApJEFY13bcF3boT1AhF6OSOQXCdCEV4OU/e6A=";
+    };
+  }
+  {
+    name = "uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv.tar.gz";
+    path = fetchZig {
+      name = "uucode";
+      url = "git+https://github.com/jacobsandlund/uucode#1fb73433bba5d93366c57f23ff2e9d7939746500";
+      hash = "sha256-QWYZ8Tq+iceGt+kzmsfyUDVAIFsUm83Xn94VPGYCPs0=";
+    };
+  }
+  {
+    name = "z2d-0.13.2-j5P_HkkVFAAtOSQPRTS7wbZLbYs7oETRn7nUKSUwDjM_.tar.gz";
+    path = fetchZig {
+      name = "z2d";
+      url = "https://deps.files.ghostty.org/z2d-8787d71bac42d9aab00428ccb37a4fd453418761.tar.gz";
+      hash = "sha256-BlRx9ZvOfgzKVDe+fGTQPgrgFrHmlgh6GwBNODWsnTs=";
+    };
+  }
+  {
+    name = "zig_objc-0.0.0-Ir_Sp_4tAQDXtPi51nW_jD9LOEzBvU9lofwO9Pzi6IB4.tar.gz";
+    path = fetchZig {
+      name = "zig_objc";
+      url = "https://deps.files.ghostty.org/zig_objc-3352c12a868f8787ab71bf2ca6eab9fcfb635c52.tar.gz";
+      hash = "sha256-JGL+tj6kcvsei11GkrCV/dIzOjX5WwMU4u2ZwWgvjQk=";
+    };
+  }
+  {
+    name = "zig_js-0.0.0-rjCAV7-GAADvMTBL7lPMuvDk7xgS9PCMIZWiOUXLZSlj.tar.gz";
+    path = fetchZig {
+      name = "zig_js";
+      url = "https://deps.files.ghostty.org/zig_js-3c23860e47fdcdc5af805efb7fd0bdac5fd3e9bc.tar.gz";
+      hash = "sha256-DBTT47lYbDZMwgogNVzq00ZTygZUJ5L/aaKqIGI/8wg=";
+    };
+  }
+  {
+    name = "wayland-0.7.0-dev-lQa1klz9AQB87V0pMKMdm8JvyOx32XR9FxcWnw9wh6XZ.tar.gz";
+    path = fetchZig {
+      name = "zig_wayland";
+      url = "https://deps.files.ghostty.org/zig_wayland-27dda01712ddf3cb46ebd93380d88b01a7c828f8.tar.gz";
+      hash = "sha256-E+XLYlUpGh6ib3/4yLkd1Asd/KLvpvac778LlcK5Klc=";
+    };
+  }
+  {
+    name = "zf-0.11.0-OIRy8XCRAAB6FiMwIrtD6FqlagnFwpI6YyOu7bXeYH5J.tar.gz";
+    path = fetchZig {
+      name = "zf";
+      url = "https://deps.files.ghostty.org/zf-87153bb86b75d21fbac897b738f316d449f5d0c9.tar.gz";
+      hash = "sha256-Lp87fNaFtANrFdq9y1kqwN3dd31SJpzmclUr6/mSSwY=";
+    };
+  }
+  {
+    name = "vaxis-0.6.0-BWNV_MafDAAEzkVUvrW9NFUqnnMUoeHqrs2mecnD6D7w.tar.gz";
+    path = fetchZig {
+      name = "vaxis";
+      url = "git+https://github.com/rockorager/libvaxis.git#6fd944a27fb3d6f596e981076381a3131f2448b4";
+      hash = "sha256-XbuN6AFdP4pTOXJMvhR1FT8Y0Kz59Wuu6QzJeKYSgyI=";
+    };
+  }
+  {
+    name = "zigimg-0.1.0-8_eo2ri_FwBqF5UYiggLz4IGjHJO_n9-B6gT9Ayqg8G4.tar.gz";
+    path = fetchZig {
+      name = "zigimg";
+      url = "git+https://github.com/sergot/zigimg#c701c9f99779d7ddf594dcc6da8f858fd277d61f";
+      hash = "sha256-XkJwma4vGlJZLJRxF7Gr4lpuF6JteMJg4huG/fRrQY8=";
+    };
+  }
+  {
+    name = "uucode-0.2.0-ZZjBPoGFVgCiflJNFc6Io8xzC67B6PA5bUkk4LT0kCxg.tar.gz";
+    path = fetchZig {
+      name = "uucode";
+      url = "git+https://github.com/jacobsandlund/uucode#ea62149739404a73c202b48a33bf6dd2af4bd9b0";
+      hash = "sha256-P5zQ3fBd4gB4Ha/StckPiqtT20wp8SCnz4c2s80n5Q0=";
+    };
+  }
+  {
+    name = "N-V-__8AANT61wB--nJ95Gj_ctmzAtcjloZ__hRqNw5lC1Kr.tar.gz";
+    path = fetchZig {
+      name = "bindings";
+      url = "https://deps.files.ghostty.org/DearBindings_v0.17_ImGui_v1.92.5-docking.tar.gz";
+      hash = "sha256-705mLCA6VGFJESCN7rMYLslP0ZYdjlbWrjnPuvS++Z4=";
+    };
+  }
+  {
+    name = "N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI.tar.gz";
+    path = fetchZig {
+      name = "imgui";
+      url = "https://deps.files.ghostty.org/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI.tar.gz";
+      hash = "sha256-5kRUscXxcJLuDMA227QrrSZe1mRQLULOrtmnQsenEUc=";
+    };
+  }
+  {
+    name = "N-V-__8AAKLKpwC4H27Ps_0iL3bPkQb-z6ZVSrB-x_3EEkub.tar.gz";
+    path = fetchZig {
+      name = "freetype";
+      url = "https://deps.files.ghostty.org/freetype-1220b81f6ecfb3fd222f76cf9106fecfa6554ab07ec7fdc4124b9bb063ae2adf969d.tar.gz";
+      hash = "sha256-7r98TYhdPcvfV1k5Mvx6XQ7mB4zq2xF9MkV6102g/ZI=";
+    };
+  }
+  {
+    name = "N-V-__8AAJrvXQCqAT8Mg9o_tk6m0yf5Fz-gCNEOKLyTSerD.tar.gz";
+    path = fetchZig {
+      name = "libpng";
+      url = "https://deps.files.ghostty.org/libpng-1220aa013f0c83da3fb64ea6d327f9173fa008d10e28bc9349eac3463457723b1c66.tar.gz";
+      hash = "sha256-HDQ+TZMzUuGs23yHOmsQOPwXwtsf7V6uWdJva/V9WH8=";
+    };
+  }
+  {
+    name = "N-V-__8AAB0eQwD-0MdOEBmz7intriBReIsIDNlukNVoNu6o.tar.gz";
+    path = fetchZig {
+      name = "zlib";
+      url = "https://deps.files.ghostty.org/zlib-1220fed0c74e1019b3ee29edae2051788b080cd96e90d56836eea857b0b966742efb.tar.gz";
+      hash = "sha256-r+38IdpUhv5xJKjejPSW+RLa+43nQ8ndkhmB0IR0gek=";
+    };
+  }
+  {
+    name = "N-V-__8AAOgqbADacob-q2_DMQlmgaG4xKHRuW-6PJ4oJzMZ.tar.gz";
+    path = fetchZig {
+      name = "fontconfig";
+      url = "https://deps.files.ghostty.org/N-V-__8AAOgqbADacob-q2_DMQlmgaG4xKHRuW-6PJ4oJzMZ.tar.xz";
+      hash = "sha256-xGcw2P3I1CYs3RPQWsY2cjB61EXM0PclMTzc3HaVoH4=";
+    };
+  }
+  {
+    name = "N-V-__8AAG3RoQEyRC2Vw7Qoro5SYBf62IHn3HjqtNVY6aWK.tar.gz";
+    path = fetchZig {
+      name = "libxml2";
+      url = "https://deps.files.ghostty.org/libxml2-2.11.5.tar.gz";
+      hash = "sha256-ZoICyP0i3sbZPWnQEVAE7GGWTKbARCGe6g82yup4Kzg=";
+    };
+  }
+  {
+    name = "N-V-__8AALiNBAA-_0gprYr92CjrMj1I5bqNu0TSJOnjFNSr.tar.gz";
+    path = fetchZig {
+      name = "gtk4_layer_shell";
+      url = "https://deps.files.ghostty.org/gtk4-layer-shell-1.1.0.tar.gz";
+      hash = "sha256-dfebKrwOyKyEElfpjkex46THEHoVq+9BzPXMfCXPZ3s=";
+    };
+  }
+  {
+    name = "N-V-__8AAKw-DAAaV8bOAAGqA0-oD7o-HNIlPFYKRXSPT03S.tar.gz";
+    path = fetchZig {
+      name = "wayland_protocols";
+      url = "https://deps.files.ghostty.org/wayland-protocols-258d8f88f2c8c25a830c6316f87d23ce1a0f12d9.tar.gz";
+      hash = "sha256-Mb9ZX6AbebELleRK9LL2CorcAlSZLJi/6dB3gFEUHxo=";
+    };
+  }
+  {
+    name = "N-V-__8AAG02ugUcWec-Ndp-i7JTsJ0dgF8nnJRUInkGLG7G.tar.gz";
+    path = fetchZig {
+      name = "harfbuzz";
+      url = "https://deps.files.ghostty.org/harfbuzz-11.0.0.tar.xz";
+      hash = "sha256-X25Jfbxbo7Es3TQ2oZhCsjU8o6qPk754Uda37iNP9BM=";
+    };
+  }
+  {
+    name = "N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE.tar.gz";
+    path = fetchZig {
+      name = "highway";
+      url = "https://deps.files.ghostty.org/highway-66486a10623fa0d72fe91260f96c892e41aceb06.tar.gz";
+      hash = "sha256-zw9opCdeWSgjg/RiidoBcWbqTLvO0ErSrxt58+7ePMI=";
+    };
+  }
+  {
+    name = "N-V-__8AADcZkgn4cMhTUpIz6mShCKyqqB-NBtf_S2bHaTC-.tar.gz";
+    path = fetchZig {
+      name = "gettext";
+      url = "https://deps.files.ghostty.org/gettext-0.24.tar.gz";
+      hash = "sha256-z/GjEbhywR4x4OICEn7/mqduDCY8sv96d1KpdPGEwAg=";
+    };
+  }
+  {
+    name = "N-V-__8AAHjwMQDBXnLq3Q2QhaivE0kE2aD138vtX2Bq1g7c.tar.gz";
+    path = fetchZig {
+      name = "oniguruma";
+      url = "https://deps.files.ghostty.org/oniguruma-1220c15e72eadd0d9085a8af134904d9a0f5dfcbed5f606ad60edc60ebeccd9706bb.tar.gz";
+      hash = "sha256-krjZuojD9VPac7uqZD5w0xY9elf5hxW416C3OyKkouU=";
+    };
+  }
+  {
+    name = "N-V-__8AAPlZGwBEa-gxrcypGBZ2R8Bse4JYSfo_ul8i2jlG.tar.gz";
+    path = fetchZig {
+      name = "sentry";
+      url = "https://deps.files.ghostty.org/sentry-1220446be831adcca918167647c06c7b825849fa3fba5f22da394667974537a9c77e.tar.gz";
+      hash = "sha256-9ZkBUaAkjmgpV+zVMxPEnGWBq+d8wnepdO9IcRVYeGk=";
+    };
+  }
+  {
+    name = "N-V-__8AALw2uwF_03u4JRkZwRLc3Y9hakkYV7NKRR9-RIZJ.tar.gz";
+    path = fetchZig {
+      name = "breakpad";
+      url = "https://deps.files.ghostty.org/breakpad-b99f444ba5f6b98cac261cbb391d8766b34a5918.tar.gz";
+      hash = "sha256-xLTrdwDuhV7g7/eHK+uZibTJKCKwFnV9XjgiZifC8Ps=";
+    };
+  }
+  {
+    name = "N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI.tar.gz";
+    path = fetchZig {
+      name = "wuffs";
+      url = "https://deps.files.ghostty.org/wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930.tar.gz";
+      hash = "sha256-F4d9NG95iGUdbGLkWy47BchoCaZELF40YSN0sqlxmhw=";
+    };
+  }
+  {
+    name = "N-V-__8AADYiAAB_80AWnH1AxXC0tql9thT-R-DYO1gBqTLc.tar.gz";
+    path = fetchZig {
+      name = "pixels";
+      url = "https://deps.files.ghostty.org/pixels-12207ff340169c7d40c570b4b6a97db614fe47e0d83b5801a932dcd44917424c8806.tar.gz";
+      hash = "sha256-R/IXom6BUia8BFQJcn09eK96rZvXo/U8+kj9CFV15ws=";
+    };
+  }
+  {
+    name = "N-V-__8AABzkUgISeKGgXAzgtutgJsZc0-kkeqBBscJgMkvy.tar.gz";
+    path = fetchZig {
+      name = "glslang";
+      url = "https://deps.files.ghostty.org/glslang-12201278a1a05c0ce0b6eb6026c65cd3e9247aa041b1c260324bf29cee559dd23ba1.tar.gz";
+      hash = "sha256-m645PbZxsaC9fQFli/03D8ZO7ttyDE5pT2WXfoKeBeo=";
+    };
+  }
+  {
+    name = "N-V-__8AANb6pwD7O1WG6L5nvD_rNMvnSc9Cpg1ijSlTYywv.tar.gz";
+    path = fetchZig {
+      name = "spirv_cross";
+      url = "https://deps.files.ghostty.org/spirv_cross-1220fb3b5586e8be67bc3feb34cbe749cf42a60d628d2953632c2f8141302748c8da.tar.gz";
+      hash = "sha256-5wmtB8lKfNgKoYU411U4PBQ+rLtoXyS/d990zmJ/kwQ=";
+    };
+  }
+  {
+    name = "N-V-__8AAKrHGAAs2shYq8UkE6bGcR1QJtLTyOE_lcosMn6t.tar.gz";
+    path = fetchZig {
+      name = "wayland";
+      url = "https://deps.files.ghostty.org/wayland-9cb3d7aa9dc995ffafdbdef7ab86a949d0fb0e7d.tar.gz";
+      hash = "sha256-Dj/LxjF2lNqUk3WPme0t+8q463SrqbTZYXgFj800+UE=";
+    };
+  }
+  {
+    name = "N-V-__8AAFdWDwA0ktbNUi9pFBHCRN4weXIgIfCrVjfGxqgA.tar.gz";
+    path = fetchZig {
+      name = "wayland_protocols";
+      url = "https://deps.files.ghostty.org/N-V-__8AAFdWDwA0ktbNUi9pFBHCRN4weXIgIfCrVjfGxqgA.tar.gz";
+      hash = "sha256-seVA9TxtLOsN8rxrZHhNm0hnjckrwpd2WaJsnAFuA1g=";
+    };
+  }
+  {
+    name = "N-V-__8AAKYZBAB-CFHBKs3u4JkeiT4BMvyHu3Y5aaWF3Bbs.tar.gz";
+    path = fetchZig {
+      name = "plasma_wayland_protocols";
+      url = "https://deps.files.ghostty.org/plasma_wayland_protocols-12207e0851c12acdeee0991e893e0132fc87bb763969a585dc16ecca33e88334c566.tar.gz";
+      hash = "sha256-5F0+YC+3QeiYjAYR/fHxA/LLlBwOpEGPt4qqRbmwM8M=";
+    };
+  }
+  {
+    name = "N-V-__8AAIC5lwAVPJJzxnCAahSvZTIlG-HhtOvnM1uh-66x.tar.gz";
+    path = fetchZig {
+      name = "jetbrains_mono";
+      url = "https://deps.files.ghostty.org/JetBrainsMono-2.304.tar.gz";
+      hash = "sha256-kJt9VTVqKWjqXqKJpVBRWqoR3OWqkg0CxhbvAtXamCo=";
+    };
+  }
+  {
+    name = "N-V-__8AAMVLTABmYkLqhZPLXnMl-KyN38R8UVYqGrxqO26s.tar.gz";
+    path = fetchZig {
+      name = "nerd_fonts_symbols_only";
+      url = "https://deps.files.ghostty.org/NerdFontsSymbolsOnly-3.4.0.tar.gz";
+      hash = "sha256-8IMPtO+BbyeJZ8RwJCHb3lGviwvP+Xbwd+c0sLwhioo=";
+    };
+  }
+  {
+    name = "N-V-__8AAOKfBgBcBqShv-jh_C8RXUqrDNKgVeJTe4ZiQROr.tar.gz";
+    path = fetchZig {
+      name = "iterm2_themes";
+      url = "https://deps.files.ghostty.org/ghostty-themes-release-20261116-150709-494b809.tgz";
+      hash = "sha256-sxz5MfV+cflAvvDXVaWvc5wxBhDzUdWkOlIMV+Aqj8I=";
+    };
+  }
 ]

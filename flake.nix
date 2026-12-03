@@ -39,7 +39,11 @@
         };
 
         libc = pkgs.lib.getLib pkgs.stdenv.cc.libc;
+        zigLibc = pkgs.runCommandCC "rex4l-zig-libc.txt" { nativeBuildInputs = [ zig ]; } ''
+          ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-cache" zig libc > "$out"
+        '';
         libcSetup = ''
+          export ZIG_LIBC="${zigLibc}"
           export REX4L_DYNAMIC_LINKER="${libc}/lib/ld-linux-x86-64.so.2"
           export LD_LIBRARY_PATH="${libc}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         '';

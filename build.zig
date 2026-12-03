@@ -7,7 +7,13 @@ pub fn build(b: *std.Build) void {
     var default_target: std.Target.Query = .{};
     // See flake for this ENV
     if (b.graph.environ_map.get("REX4L_DYNAMIC_LINKER")) |loader_path| {
+        // A Nix sandbox has no system loader for Zig to inspect. Specify
+        // glibc for native dependencies and for host tools such as framegen.
         default_target.dynamic_linker = .init(loader_path);
+        if (b.graph.environ_map.get("ZIG_LIBC") != null) {
+            default_target.abi = .gnu;
+            b.graph.host = b.resolveTargetQuery(default_target);
+        }
     }
     const target = b.standardTargetOptions(.{
         .default_target = default_target,
