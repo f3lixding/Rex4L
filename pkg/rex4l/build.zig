@@ -1,17 +1,147 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    const run_target = b.option([]const u8, "run-target", "target to run");
+
+    var default_target: std.Target.Query = .{};
+    // See flake for this ENV
+    if (b.graph.environ_map.get("REX4L_DYNAMIC_LINKER")) |loader_path| {
+        // A Nix sandbox has no system loader for Zig to inspect. Specify
+        // glibc for native dependencies and for host tools such as framegen.
+        default_target.dynamic_linker = .init(loader_path);
+        if (b.graph.environ_map.get("ZIG_LIBC") != null) {
+            default_target.abi = .gnu;
+            b.graph.host = b.resolveTargetQuery(default_target);
+        }
+    }
+    const target = b.standardTargetOptions(.{
+        .default_target = default_target,
+    });
+
     const optimize = b.standardOptimizeOption(.{});
-    const app = b.addModule("Rex4L", .{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
+    const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
+    const renderer = if (target.query.dynamic_linker) |linker|
+        b.dependency("ghostty_renderer", .{ .target = target, .optimize = optimize, .@"dynamic-linker" = linker.get().? })
+    else
+        b.dependency("ghostty_renderer", .{ .target = target, .optimize = optimize });
+    const vt = renderer.module("ghostty-core");
+    const gpu_test = renderer.builder.top_level_steps.get("test-ghostty-gpu").?;
+    b.step("test-ghostty-gpu", gpu_test.description).dependOn(&gpu_test.step);
+
+    const tutorial_run = registerTutorialTargets(
+        b,
+        run_target,
+        bindings,
+        .{ .target = target, .optimize = optimize },
+    ) catch |err| std.debug.panic("could not register GTK tutorials: {s}", .{@errorName(err)});
+
+    const mod = b.addModule("Rex4L", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
+    addGTKToModule(mod, bindings);
+    mod.addImport("ghostty-renderer", renderer.module("ghostty-renderer"));
+    mod.addImport("ghostty-vt", vt);
+
+    const main = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize });
+    main.addImport("Rex4L", mod);
+    if (b.graph.environ_map.get("REX4L_DYNAMIC_LINKER")) |loader| {
+        if (std.fs.path.dirname(loader)) |dir| main.addRPath(.{ .cwd_relative = dir });
+    }
+    main.addImport("ghostty-core", vt);
+    const exe = b.addExecutable(.{
+        .name = "Rex4L",
+        .root_module = main,
+        // Zig 0.17's LLVM backend segfaults compiling this executable in fast mode.
+        .use_llvm = if (optimize == .fast and target.result.cpu.arch == .x86_64) false else null,
     });
-    _ = b.addModule("main", .{
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "Rex4L", .module = app }},
+
+    b.installArtifact(exe);
+    b.getInstallStep().dependOn(&b.addInstallFile(renderer.path("LICENSE"), "share/licenses/Rex4L/Ghostty-LICENSE").step);
+
+    const run_step = b.step("run", "Run the app or the selected GTK tutorial");
+    if (tutorial_run) |step| {
+        run_step.dependOn(step);
+    } else {
+        const run_cmd = b.addRunArtifact(exe);
+        run_step.dependOn(&run_cmd.step);
+        run_cmd.step.dependOn(b.getInstallStep());
+        run_cmd.addPassthruArgs();
+    }
+
+    const mod_tests = b.addTest(.{
+        // The x86_64 debug backend faults on VT vector stores in the emulator test.
+        .use_llvm = if (optimize == .debug and target.result.cpu.arch == .x86_64) true else null,
+        .root_module = mod,
     });
+    const run_mod_tests = b.addRunArtifact(mod_tests);
+    const exe_tests = b.addTest(.{
+        .root_module = exe.root_module,
+    });
+
+    const run_exe_tests = b.addRunArtifact(exe_tests);
+    const test_step = b.step("test", "Run tests");
+    test_step.dependOn(&run_mod_tests.step);
+    test_step.dependOn(&run_exe_tests.step);
+    test_step.dependOn(&renderer.builder.top_level_steps.get("test").?.step);
+}
+
+fn addGTKToModule(mod: *std.Build.Module, gobject: *std.Build.Dependency) void {
+    const gtk_imports = .{
+        .{ "gtk", "gtk4" },
+        .{ "cairo", "cairo1" },
+        .{ "gdk", "gdk4" },
+        .{ "glib", "glib2" },
+        .{ "gio", "gio2" },
+        .{ "gobject", "gobject2" },
+    };
+    inline for (gtk_imports) |import| {
+        const name, const module = import;
+        mod.addImport(name, gobject.module(module));
+    }
+}
+
+fn registerTutorialTargets(
+    b: *std.Build,
+    run_target: ?[]const u8,
+    bindings: *std.Build.Dependency,
+    opts: struct { optimize: std.builtin.Optimize, target: std.Build.ResolvedTarget },
+) !?*std.Build.Step {
+    const io = b.graph.io;
+    const tutorials_dir = "src/gtk_tutorials";
+    b.dependOnDirectoryContents(b.path(tutorials_dir));
+    const dir = try b.root.openDir(io, tutorials_dir, .{ .iterate = true });
+    defer dir.close(io);
+
+    var walker = try dir.walk(b.allocator);
+    defer walker.deinit();
+
+    var selected: ?*std.Build.Step = null;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind == .directory) {
+            b.dependOnDirectoryContents(b.path(b.pathJoin(&.{ tutorials_dir, entry.path })));
+            continue;
+        }
+        if (entry.kind != .file) continue;
+        if (!std.mem.endsWith(u8, entry.basename, ".zig")) continue;
+
+        const name = b.dupe(std.fs.path.stem(entry.basename));
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.pathJoin(&.{ tutorials_dir, entry.path })),
+                .target = opts.target,
+                .optimize = opts.optimize,
+            }),
+        });
+        addGTKToModule(exe.root_module, bindings);
+
+        const run_cmd = b.addRunArtifact(exe);
+        run_cmd.addPassthruArgs();
+        const step = b.step(b.fmt("run-{s}", .{name}), b.fmt("Run the {s} GTK tutorial", .{name}));
+        step.dependOn(&run_cmd.step);
+
+        if (run_target) |requested| {
+            if (std.mem.eql(u8, requested, name)) selected = step;
+        }
+    }
+
+    return selected;
 }

@@ -1,0 +1,17 @@
+.{
+    .name = .ghostty_renderer,
+    .fingerprint = 0x227859acc541cbb0,
+    .version = "0.0.0",
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .gobject = .{
+            .url = "https://deps.files.ghostty.org/gobject-2026-10-02-38-1.tar.zst",
+            .hash = "gobject-0.3.2-Skun7LuIogBbEh-6WrLeEzMaRCnOMB3eOf__RaPYSMCZ",
+        },
+        .ghostty = .{
+            .url = "git+https://github.com/ghostty-org/ghostty.git?ref=vt-1.0.2#573c4a21e02311ae87844af26b6a7a179f82858e",
+            .hash = "ghostty-1.4.1-dev-5UdBCxbdqAWvTbEDu8LHIX61u3JHpYit3s8zjCphO4mh",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "core_build.zig", "PaneRenderer.zig", "root.zig", "gpu_smoke.zig", "src", "upstream", "LICENSE" },
+}

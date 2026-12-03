@@ -1,6 +1,7 @@
 # TODO: Connect Rex4L to one Rex terminal
+- [ ] Root workspace build.zig
 - [ ] Go through rex4l changes for integrating ghostty renderer
-- [ ] GO through explanation as to why kitty animation is choppy
+- [ ] Go through explanation as to why kitty animation is choppy
 
 ## Ingress 
 - [ ] Implement a work stealing system for ingress workers
@@ -11,10 +12,8 @@
 
 ## sidebar / tabs
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
-- [ ] Fix choppy GIF playback in live panes: schedule redraws from Ghostty’s `animationWake()` deadlines and use DMA-BUF presentation where supported to avoid full-pane GPU readback on the GTK thread. Verify that animations advance without new terminal output and that other panes stay responsive during playback.
 
 ## Terminal view
-- [ ] Fix choppy GIF playback in live panes: schedule redraws from Ghostty’s `animationWake()` deadlines and use DMA-BUF presentation where supported to avoid full-pane GPU readback on the GTK thread. Verify that animations advance without new terminal output and that other panes stay responsive during playback.
 - [ ] Replace the 16 ms update-queue poll with a GTK wakeup when updates arrive. Keep at most one drain pending, process bounded batches in order, and request one redraw per changed pane. If updates remain, schedule another drain without waiting for a timer.
 - [ ] Refactor App such that it queries the UI for window size before requesting for resize
 
@@ -27,6 +26,7 @@
 - [ ] Auto filtering
 
 # DONE
+- [x] Fix choppy GIF playback in live panes: schedule redraws from Ghostty’s `animationWake()` deadlines and use DMA-BUF presentation where supported to avoid full-pane GPU readback on the GTK thread. Verify that animations advance without new terminal output and that other panes stay responsive during playback.
 - [x] List sessions and windows
 - [x] Add a click listener for TerminalView
 - [x] Change one thread per pane to multi pane per thread (but like how many panes per thread?)

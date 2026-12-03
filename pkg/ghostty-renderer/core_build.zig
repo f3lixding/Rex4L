@@ -20,8 +20,8 @@ pub fn core(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {
     const tree = b.addWriteFiles();
     _ = tree.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = &.{ "renderer/generic.zig", "renderer/OpenGL.zig", "renderer/Options.zig", "renderer/opengl/Frame.zig" } });
     inline for (.{ "renderer/generic.zig", "renderer/OpenGL.zig", "renderer/Options.zig", "renderer/opengl/Frame.zig" }) |path| {
-        _ = tree.addCopyFile(b.path("pkg/ghostty-renderer/upstream/" ++ path), path);
+        _ = tree.addCopyFile(b.path("upstream/" ++ path), path);
     }
-    module.root_source_file = tree.addCopyFile(b.path("pkg/ghostty-renderer/PaneRenderer.zig"), "PaneRenderer.zig");
+    module.root_source_file = tree.addCopyFile(b.path("PaneRenderer.zig"), "PaneRenderer.zig");
     return module;
 }
