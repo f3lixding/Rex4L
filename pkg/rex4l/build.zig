@@ -49,8 +49,11 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{
         .name = "Rex4L",
         .root_module = main,
-        // Zig 0.17's LLVM backend segfaults compiling this executable in fast mode.
-        .use_llvm = if (optimize == .fast and target.result.cpu.arch == .x86_64) false else null,
+        .use_llvm = if (target.result.cpu.arch == .x86_64) switch (optimize) {
+            .debug => true, // Avoid misaligned vector stores in the VT rendering path.
+            .fast => false, // Zig 0.17's LLVM backend crashes compiling this executable.
+            else => null,
+        } else null,
     });
 
     b.installArtifact(exe);

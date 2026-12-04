@@ -118,18 +118,21 @@ fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) 
 fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
     const self: *Self = @ptrCast(@alignCast(data orelse return 0));
     self.frame_source = 0;
+
     const start = if (self.trace_frames) glib.getMonotonicTime() else 0;
     self.presentFrame() catch |err| {
         if (!self.render_failed) std.log.err("Ghostty shader frame failed: {t}", .{err});
         self.render_failed = true;
         return 0;
     };
+
     self.render_failed = false;
     if (self.trace_frames) if (self.pane) |*pane| {
         const end = glib.getMonotonicTime();
         const wake = pane.renderer.animationWake();
         std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
     };
+
     return 0;
 }
 
@@ -176,15 +179,19 @@ fn presentFrame(self: *Self) !void {
 fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
     const alloc = self.emulator.alloc;
+
     if (self.frame_source != 0) _ = glib.Source.remove(self.frame_source);
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
+
     if (self.pane) |*p| p.deinit();
+
     self.emulator.deinit();
     alloc.free(self.session_id);
     alloc.free(self.block_id);
     alloc.destroy(self);
     views -= 1;
+
     if (views == 0) {
         if (gpu) |*instance| instance.deinit();
         gpu = null;
