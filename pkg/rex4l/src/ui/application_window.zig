@@ -19,6 +19,7 @@ pub const MainWindow = extern struct {
     active_window: ?*const SessionSidebar.WindowRow,
     terminal_area: ?*TerminalArea,
     generation: u64,
+    windows: ?*SessionSidebar.WindowRow,
     context: ?*Context,
 
     const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx };
@@ -42,6 +43,7 @@ pub const MainWindow = extern struct {
 
         self.terminal_area = null;
         self.generation = 0;
+        self.windows = null;
         self.context = null;
         self.sidebar = null;
         self.active_window = null;
@@ -73,6 +75,7 @@ pub const MainWindow = extern struct {
         if (self.sidebar) |old| self.layout.remove(old);
         self.layout.prepend(sidebar.widget);
         self.sidebar = sidebar.widget;
+        self.windows = sidebar.windows;
         self.setActiveWindow(sidebar.initial_window);
         self.status.as(gtk.Widget).setVisible(0);
         if (sidebar.initial_window) |row| try self.openWindow(row, false);
@@ -96,7 +99,7 @@ pub const MainWindow = extern struct {
         if (row) |active| active.setActive(true);
     }
 
-    fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
+    fn request(self: *Self, row: *const SessionSidebar.WindowRow, generation: u64, mode: RunCtx.OpenMode) !void {
         const ctx = self.context orelse return;
 
         const ids = try ctx.alloc.alloc([]const u8, row.panes.len);
@@ -104,22 +107,56 @@ pub const MainWindow = extern struct {
 
         for (ids, row.panes) |*id, pane| id.* = pane.id;
 
-        const generation = self.generation + 1;
+        try ctx.run_ctx.openWindow(generation, row.session_id, ids, mode);
+    }
+
+    fn subscribe(self: *Self, row: *const SessionSidebar.WindowRow) !void {
+        if (row.attachment != 0) return;
+        const id = self.generation + 1;
+        try self.request(row, id, .subscribe);
+        @constCast(row).attachment = id;
+        self.generation = id;
+    }
+
+    pub fn subscribeNext(self: *Self) void {
+        var cursor = self.windows;
+        while (cursor) |row| : (cursor = row.next) {
+            if (row.attachment != 0) continue;
+            self.subscribe(row) catch |err| {
+                if (err != error.QueueFull) self.showError(err);
+            };
+            break;
+        }
+    }
+
+    fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
+        const ctx = self.context orelse return;
+        try self.subscribe(row);
+        const generation = row.attachment;
         const area = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes, row.focus_index);
         const widget = area.asWidget();
         const object = widget.as(gobject.Object);
         _ = object.refSink();
         defer object.unref();
 
-        try ctx.run_ctx.openWindow(generation, row.session_id, ids, take);
+        try self.request(row, generation, if (take) .take else .request);
         if (self.terminal_area) |old| self.content.remove(old.asWidget());
 
         self.content.append(widget);
         self.terminal_area = area;
-        self.generation = generation;
         self.setActiveWindow(row);
-        self.status.setText(if (ids.len == 0) "No terminals in this window" else "Loading terminals…");
+        self.status.setText(if (row.panes.len == 0) "No terminals in this window" else "Loading terminals…");
         self.status.as(gtk.Widget).setVisible(1);
+        for (row.replicas, 0..) |rep, i| if (rep) |r| {
+            area.install(i, try TerminalView.new(ctx.alloc, ctx.run_ctx, r, row.session_id, row.panes[i].id));
+            self.status.as(gtk.Widget).setVisible(0);
+        };
+    }
+
+    fn attached(self: *Self, generation: u64) ?*const SessionSidebar.WindowRow {
+        var cursor = self.windows;
+        while (cursor) |row| : (cursor = row.next) if (row.attachment == generation) return row;
+        return null;
     }
 
     fn slot(row: *const SessionSidebar.WindowRow, session: []const u8, block: []const u8) ?usize {
@@ -130,20 +167,19 @@ pub const MainWindow = extern struct {
 
     const Target = struct { replica: *@import("Replica.zig"), view: ?*TerminalView };
     pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?Target {
-        const area = self.terminal_area orelse return null;
-        if (key.generation != area.generation) return null;
-        const index = slot(self.active_window orelse return null, key.session(), key.block()) orelse return null;
-        return .{ .replica = self.active_window.?.replicas[index] orelse return null, .view = area.slots[index].view };
+        const row = self.attached(key.generation) orelse return null;
+        const index = slot(row, key.session(), key.block()) orelse return null;
+        return .{ .replica = row.replicas[index] orelse return null, .view = if (self.active_window == row and self.terminal_area != null) self.terminal_area.?.slots[index].view else null };
     }
 
     pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
-        const area = self.terminal_area orelse return;
-        const index = slot(self.active_window orelse return, session_id, block_id) orelse return;
-        if (generation != area.generation or area.slots[index].view != null) return;
+        const row = self.attached(generation) orelse return;
+        const index = slot(row, session_id, block_id) orelse return;
+        if (row.replicas[index] != null) return;
         const rep = try @import("Replica.zig").new(io, alloc, snapshot);
-        const entry = &self.active_window.?.replicas[index];
-        if (entry.*) |old| old.unref();
-        entry.* = rep;
+        row.replicas[index] = rep;
+        if (row != self.active_window) return;
+        const area = self.terminal_area orelse return;
         const view = try TerminalView.new(alloc, run_ctx, rep, session_id, block_id);
         area.install(index, view);
         self.status.as(gtk.Widget).setVisible(0);

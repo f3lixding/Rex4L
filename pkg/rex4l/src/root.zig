@@ -11,7 +11,7 @@ const WindowRequest = struct {
     generation: u64,
     session_id: []const u8,
     blocks: []const []const u8,
-    take: bool,
+    mode: ui.RunCtx.OpenMode,
 };
 
 const Command = union(enum) {
@@ -66,7 +66,7 @@ const QueuedKey = struct {
 const App = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
-    client: *rex.Client,
+    clients: std.StringHashMapUnmanaged(*rex.Client) = .empty,
     socket_path: []const u8,
     // initialized in run before GTK can enqueue keys this is because otherwise
     // the backing memory would need to initialized as a field or on the heap
@@ -79,18 +79,31 @@ const App = struct {
     };
 
     pub fn init(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !App {
-        const client = try rex.Client.init(alloc);
-
         return .{
             .io = io,
             .alloc = alloc,
-            .client = client,
             .socket_path = socket_path,
         };
     }
 
-    pub fn deinit(self: App) void {
-        self.client.deinit();
+    pub fn deinit(self: *App) void {
+        var it = self.clients.iterator();
+        while (it.next()) |e| {
+            self.alloc.free(e.key_ptr.*);
+            e.value_ptr.*.deinit();
+        }
+        self.clients.deinit(self.alloc);
+    }
+
+    fn sessionClient(self: *App, id: []const u8) !*rex.Client {
+        if (self.clients.get(id)) |c| return c;
+        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        errdefer client.deinit();
+        try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = id });
+        const owned = try self.alloc.dupe(u8, id);
+        errdefer self.alloc.free(owned);
+        try self.clients.put(self.alloc, owned, client);
+        return client;
     }
 
     /// This is the entry point of the app. It does the following:
@@ -189,7 +202,7 @@ const App = struct {
     fn paneTicket(self: *App, session_id: []const u8, block_id: []const u8) !std.json.Parsed(rex.protocol.DataConnect.Result) {
         const protocol = rex.protocol;
 
-        const data_reply = try self.client.call(protocol.DataConnect, .{ .session_id = session_id, .block_id = block_id });
+        const data_reply = try (try self.sessionClient(session_id)).call(protocol.DataConnect, .{ .session_id = session_id, .block_id = block_id });
         defer data_reply.deinit();
 
         // parseResult can borrow the reply's string storage.
@@ -206,7 +219,7 @@ const App = struct {
         try updates.putOne(io, .{ .pane_failed = .{ .generation = generation, .err = err } });
     }
 
-    fn enqueueWindow(ctx: *anyopaque, generation: u64, session_id: []const u8, blocks: []const []const u8, take: bool) ui.RunCtx.RunCtxError!void {
+    fn enqueueWindow(ctx: *anyopaque, generation: u64, session_id: []const u8, blocks: []const []const u8, mode: ui.RunCtx.OpenMode) ui.RunCtx.RunCtxError!void {
         const self: *App = @ptrCast(@alignCast(ctx));
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         errdefer arena.deinit();
@@ -214,7 +227,7 @@ const App = struct {
         const session = try a.dupe(u8, session_id);
         const ids = try a.alloc([]const u8, blocks.len);
         for (ids, blocks) |*id, block| id.* = try a.dupe(u8, block);
-        return self.enqueue(.{ .open = .{ .arena = arena, .generation = generation, .session_id = session, .blocks = ids, .take = take } });
+        return self.enqueue(.{ .open = .{ .arena = arena, .generation = generation, .session_id = session, .blocks = ids, .mode = mode } });
     }
 
     fn enqueueResize(ctx: *anyopaque, generation: u64, index: usize, size: ui.RunCtx.Size) ui.RunCtx.RunCtxError!void {
@@ -236,7 +249,6 @@ const App = struct {
 
     fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
         defer self.commands.close(self.io);
-        var connected = false;
         var active: ?WindowRequest = null;
         defer if (active) |*window| window.arena.deinit();
         defer inbox.close(self.io);
@@ -246,28 +258,24 @@ const App = struct {
             var moved = false;
             defer if (!moved) command.deinit();
 
-            if (!connected) {
-                self.client.open(self.io, self.socket_path) catch |err| {
-                    reportFailure(self.io, updates, err);
-                    return;
-                };
-                connected = true;
-            }
-
             const protocol = rex.protocol;
             switch (command) {
                 .open => |window| {
-                    inbox.putOne(self.io, .clear) catch return;
-                    if (active) |*old| {
-                        defer old.arena.deinit();
-                        self.callChecked(protocol.SessionDetach, .{ .session_id = old.session_id }) catch |err| {
-                            if (err != error.RexRejectedRequest) return reportFailure(self.io, updates, err);
+                    if (window.mode == .subscribe) {
+                        self.openReaders(updates, inbox, window) catch |err| {
+                            postPaneFailure(self.io, updates, window.generation, err) catch return;
                         };
+                        continue;
                     }
+                    if (active) |*old| old.arena.deinit();
                     active = window;
                     moved = true;
                     if (window.blocks.len == 0) continue;
-                    self.openReaders(updates, inbox, window) catch |err| {
+                    const client = self.sessionClient(window.session_id) catch |err| {
+                        postPaneFailure(self.io, updates, window.generation, err) catch return;
+                        continue;
+                    };
+                    callChecked(client, protocol.SessionOwnBlock, .{ .session_id = window.session_id, .block_ids = window.blocks, .mode = if (window.mode == .take) .take else .request }) catch |err| {
                         postPaneFailure(self.io, updates, window.generation, err) catch return;
                         if (err != error.RexRejectedRequest) return;
                     };
@@ -275,7 +283,7 @@ const App = struct {
                 .resize => |r| {
                     const window = active orelse continue;
                     if (r.generation != window.generation or r.index >= window.blocks.len) continue;
-                    self.callChecked(protocol.TerminalResize, .{
+                    callChecked(self.clients.get(window.session_id) orelse continue, protocol.TerminalResize, .{
                         .session_id = window.session_id,
                         .block_id = window.blocks[r.index],
                         .args = .{ .columns = r.size.columns, .rows = r.size.rows, .cell_width_px = r.size.cell_width_px, .cell_height_px = r.size.cell_height_px },
@@ -289,7 +297,7 @@ const App = struct {
                     if (!std.mem.eql(u8, window.session_id, queued.params.session_id)) continue;
                     for (window.blocks) |id| {
                         if (std.mem.eql(u8, id, queued.params.block_id orelse break)) {
-                            self.callChecked(protocol.ClientKey, queued.params) catch |err| {
+                            callChecked(self.clients.get(window.session_id) orelse continue, protocol.ClientKey, queued.params) catch |err| {
                                 postPaneFailure(self.io, updates, window.generation, err) catch return;
                                 if (err != error.RexRejectedRequest) return;
                             };
@@ -302,15 +310,6 @@ const App = struct {
     }
 
     fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, window: WindowRequest) !void {
-        const protocol = rex.protocol;
-
-        try self.callChecked(protocol.SessionAttach, .{ .session_id = window.session_id });
-        try self.callChecked(protocol.SessionOwnBlock, .{
-            .session_id = window.session_id,
-            .block_ids = window.blocks,
-            .mode = if (window.take) .take else .request,
-        });
-
         for (window.blocks, 0..) |block_id, index| {
             const ticket = self.paneTicket(window.session_id, block_id) catch |err| {
                 try postPaneFailure(self.io, updates, window.generation, err);
@@ -330,8 +329,8 @@ const App = struct {
         }
     }
 
-    fn callChecked(self: *App, comptime Method: type, params: Method.Params) !void {
-        const reply = try self.client.call(Method, params);
+    fn callChecked(client: *rex.Client, comptime Method: type, params: Method.Params) !void {
+        const reply = try client.call(Method, params);
         defer reply.deinit();
         if (reply.value.@"error") |failure| {
             std.log.warn("Rex {s}: {s}", .{ Method.name, failure.code });

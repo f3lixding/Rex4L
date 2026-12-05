@@ -100,11 +100,12 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
                 t.replica.resize(r.size) catch |err| window.showError(err);
                 if (t.view) |view| view.didResize();
             },
-            .pane_failed => |failure| if (window.generation == failure.generation) window.showError(failure.err),
+            .pane_failed => |failure| if (window.active_window != null and window.active_window.?.attachment == failure.generation) window.showError(failure.err),
             .failed => |err| window.showError(err),
         }
     }
 
+    window.subscribeNext();
     if (window.terminal_area) |area| area.refresh();
     return 1;
 }

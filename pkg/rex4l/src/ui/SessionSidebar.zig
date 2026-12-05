@@ -9,6 +9,7 @@ const View = @import("../rex/root.zig").protocol.View;
 
 widget: *gtk.Widget,
 initial_window: ?*const WindowRow = null,
+windows: ?*WindowRow,
 
 pub const Activate = struct {
     context: *anyopaque,
@@ -18,6 +19,8 @@ pub const Activate = struct {
 pub const WindowRow = struct {
     session_id: []const u8,
     window_id: []const u8,
+    next: ?*WindowRow = null,
+    attachment: u64 = 0,
     replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
     focus_index: usize,
@@ -53,6 +56,7 @@ pub fn new(alloc: std.mem.Allocator, model: SessionModel, activate: Activate, pr
     scroll.setChild(group_widget);
 
     if (model.entries.items.len == 0) appendMessage(groups, "No sessions on this Rex server.");
+    var windows: ?*WindowRow = null;
     var first: ?*const WindowRow = null;
     var server_active: ?*const WindowRow = null;
     var preserved: ?*const WindowRow = null;
@@ -72,6 +76,8 @@ pub fn new(alloc: std.mem.Allocator, model: SessionModel, activate: Activate, pr
                 for (view.windows orelse &.{}) |window| {
                     const id = window.window_id orelse continue;
                     const row = try appendWindow(alloc, rows, entry.session.session_id, id, window, activate);
+                    row.next = windows;
+                    windows = row;
                     has_windows = true;
                     if (first == null) first = row;
                     if (server_active == null) {
@@ -89,7 +95,7 @@ pub fn new(alloc: std.mem.Allocator, model: SessionModel, activate: Activate, pr
         }
     }
 
-    return .{ .widget = widget, .initial_window = preserved orelse server_active orelse first };
+    return .{ .windows = windows, .widget = widget, .initial_window = preserved orelse server_active orelse first };
 }
 
 fn appendMessage(box: *gtk.Box, text: [*:0]const u8) void {
