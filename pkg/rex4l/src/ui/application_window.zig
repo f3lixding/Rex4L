@@ -147,6 +147,12 @@ pub const MainWindow = extern struct {
             self.displayed = area;
         }
         if (self.displayed) |old| old.asWidget().setCanTarget(@intFromBool(old == area));
+        if (self.terminal_area) |previous| for (previous.slots) |s| {
+            if (s.view) |v| v.setSelected(false);
+        };
+        for (area.slots) |s| {
+            if (s.view) |v| v.setSelected(true);
+        }
         self.terminal_area = area;
         self.setActiveWindow(row);
         self.status.setText(if (row.panes.len == 0) "No terminals in this window" else "Loading terminals…");

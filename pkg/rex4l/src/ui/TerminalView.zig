@@ -25,6 +25,7 @@ trace_frames: bool,
 viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
 has_frame: bool = false,
+selected: bool = true,
 replica: *Replica,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
@@ -97,9 +98,19 @@ fn onFocusChanged(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.
     self.scheduleFrame(.focus);
 }
 
+pub fn setSelected(self: *Self, selected: bool) void {
+    self.selected = selected;
+    if (selected) {
+        self.scheduleFrame(.viewport);
+    } else if (self.frame_source != 0) {
+        _ = glib.Source.remove(self.frame_source);
+        self.frame_source = 0;
+    }
+}
+
 fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) void {
     if (self.trace_frames) std.debug.print("frame-trace pane={s} request_us={d} reason={t} pending={} visible_size={}\n", .{ self.block_id, glib.getMonotonicTime(), reason, self.frame_source != 0, self.viewport[0] > 0 and self.viewport[1] > 0 });
-    if (self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
+    if (!self.selected or self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
     self.frame_source = glib.idleAdd(renderFrame, self);
 }
 
@@ -194,6 +205,7 @@ fn onKeyPressed(
     self: *Self,
 ) callconv(.c) c_int {
     _ = keycode;
+    if (!self.selected) return 0;
     if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
 
     if (modifiers.control_mask) {
