@@ -85,6 +85,7 @@ pub const MainWindow = extern struct {
 
     fn activateWindow(ctx: *anyopaque, row: *const SessionSidebar.WindowRow) void {
         const self: *Self = @ptrCast(@alignCast(ctx));
+        if (self.active_window == row) return;
         self.openWindow(row, true) catch |err| self.showError(err);
     }
 
@@ -97,17 +98,22 @@ pub const MainWindow = extern struct {
 
     fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
         const ctx = self.context orelse return;
+
         const ids = try ctx.alloc.alloc([]const u8, row.panes.len);
         defer ctx.alloc.free(ids);
+
         for (ids, row.panes) |*id, pane| id.* = pane.id;
+
         const generation = self.generation + 1;
         const area = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes, row.focus_index);
         const widget = area.asWidget();
         const object = widget.as(gobject.Object);
         _ = object.refSink();
         defer object.unref();
+
         try ctx.run_ctx.openWindow(generation, row.session_id, ids, take);
         if (self.terminal_area) |old| self.content.remove(old.asWidget());
+
         self.content.append(widget);
         self.terminal_area = area;
         self.generation = generation;
