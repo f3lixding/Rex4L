@@ -23,7 +23,7 @@ pub const MainWindow = extern struct {
     windows: ?*SessionSidebar.WindowRow,
     context: ?*Context,
 
-    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx };
+    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx, retired: std.ArrayList(u64) = .empty };
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -73,6 +73,32 @@ pub const MainWindow = extern struct {
         }, self.active_window);
         defer sidebar.widget.as(gobject.Object).unref();
 
+        // Rows own the cached areas. Move unchanged entries before releasing the old sidebar.
+        const ctx = self.context.?;
+        var old_cursor = self.windows;
+        var count: usize = 0;
+        while (old_cursor) |row| : (old_cursor = row.next) count += 1;
+        try ctx.retired.ensureUnusedCapacity(alloc, count);
+        old_cursor = self.windows;
+        while (old_cursor) |old| : (old_cursor = old.next) {
+            var cursor = sidebar.windows;
+            while (cursor) |row| : (cursor = row.next) {
+                if (!sameLayout(old, row)) continue;
+                row.attachment = old.attachment;
+                row.area = old.area;
+                old.area = null;
+                @memcpy(row.replicas, old.replicas);
+                @memset(old.replicas, null);
+                break;
+            } else if (old.attachment != 0) ctx.retired.appendAssumeCapacity(old.attachment);
+        }
+        const same = if (sidebar.initial_window) |row| row.area != null and row.area == self.terminal_area else false;
+        if (!same) {
+            if (self.terminal_area) |area| for (area.slots) |s| {
+                if (s.view) |v| v.setSelected(false);
+            };
+            self.terminal_area = null;
+        }
         self.active_window = null;
         if (self.sidebar) |old| self.layout.remove(old);
         self.layout.prepend(sidebar.widget);
@@ -80,11 +106,23 @@ pub const MainWindow = extern struct {
         self.windows = sidebar.windows;
         self.setActiveWindow(sidebar.initial_window);
         self.status.as(gtk.Widget).setVisible(0);
-        if (sidebar.initial_window) |row| try self.openWindow(row, false);
+        if (sidebar.initial_window) |row| {
+            if (!same) try self.openWindow(row, false);
+        } else if (self.displayed) |area| {
+            self.content.remove(area.asWidget());
+            self.displayed = null;
+        }
+    }
+
+    fn sameLayout(a: *const SessionSidebar.WindowRow, b: *const SessionSidebar.WindowRow) bool {
+        if (!std.mem.eql(u8, a.session_id, b.session_id) or !std.mem.eql(u8, a.window_id, b.window_id) or a.panes.len != b.panes.len) return false;
+        for (a.panes, b.panes) |x, y| if (!std.mem.eql(u8, x.id, y.id) or !std.meta.eql(x.rect, y.rect)) return false;
+        return true;
     }
 
     fn destroyContext(data: ?*anyopaque) callconv(.c) void {
         const ctx: *Context = @ptrCast(@alignCast(data orelse return));
+        ctx.retired.deinit(ctx.alloc);
         ctx.alloc.destroy(ctx);
     }
 
@@ -121,6 +159,11 @@ pub const MainWindow = extern struct {
     }
 
     pub fn subscribeNext(self: *Self) void {
+        const ctx = self.context orelse return;
+        while (ctx.retired.getLastOrNull()) |id| {
+            ctx.run_ctx.openWindow(id, "", &.{}, .retire) catch return;
+            _ = ctx.retired.pop();
+        }
         var cursor = self.windows;
         while (cursor) |row| : (cursor = row.next) {
             if (row.attachment != 0) continue;

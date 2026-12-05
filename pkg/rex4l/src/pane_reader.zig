@@ -7,7 +7,7 @@ const Stream = rex.TerminalStream;
 const Allocator = std.mem.Allocator;
 
 pub const Command = union(enum) {
-    clear,
+    retire: u64,
     add: *Pane,
 };
 
@@ -216,9 +216,12 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
                 break;
             }
             switch (item[0]) {
-                .clear => {
-                    for (panes.items) |pane| pane.destroy();
-                    panes.clearRetainingCapacity();
+                .retire => |id| {
+                    var i = panes.items.len;
+                    while (i > 0) {
+                        i -= 1;
+                        if (panes.items[i].generation == id) panes.swapRemove(i).destroy();
+                    }
                 },
                 .add => |pane| {
                     errdefer pane.destroy();

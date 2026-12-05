@@ -139,6 +139,12 @@ const App = struct {
             } else |_| {}
         }
 
+        var discovery = try self.io.concurrent(watchSessions, .{ self, &updates });
+        defer {
+            updates.close(self.io);
+            discovery.cancel(self.io);
+        }
+
         var ingress_fut = try self.io.concurrent(ingress, .{ self, &reader_inbox, &updates });
         defer {
             reader_inbox.close(self.io);
@@ -159,11 +165,6 @@ const App = struct {
     fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
         defer inbox.close(self.io);
 
-        self.discoverSessions(updates) catch |err| {
-            if (err == error.Canceled or err == error.Closed) return;
-            reportFailure(self.io, updates, err);
-        };
-
         // Currently this is one thread handling all of the ingress for every pane
         // TODO: implement a work stealing thread pool for this
         // This likely means we are going have a meta construct that owns each pane
@@ -175,10 +176,18 @@ const App = struct {
         updates.putOne(io, .{ .failed = err }) catch {};
     }
 
-    fn discoverSessions(self: *App, updates: *ui.PaneQueue) !void {
-        const protocol = rex.protocol;
-        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+    fn watchSessions(self: *App, updates: *ui.PaneQueue) void {
+        const client = rex.Client.connect(self.io, self.alloc, self.socket_path) catch |err| return reportFailure(self.io, updates, err);
         defer client.deinit();
+        var previous: ?u64 = null;
+        while (true) {
+            self.discoverSessions(client, updates, &previous) catch |err| return reportFailure(self.io, updates, err);
+            self.io.sleep(.fromSeconds(5), .awake) catch return;
+        }
+    }
+
+    fn discoverSessions(self: *App, client: *rex.Client, updates: *ui.PaneQueue, previous: *?u64) !void {
+        const protocol = rex.protocol;
 
         // Listing alone does not authorize session.view. This grants access
         // on this connection without joining any individual session.
@@ -195,7 +204,16 @@ const App = struct {
             errdefer reply.deinit();
             try overview.append(session, reply);
         }
+        var text: std.Io.Writer.Allocating = .init(self.alloc);
+        defer text.deinit();
+        try overview.writeText(&text.writer);
+        const fingerprint = std.hash.Wyhash.hash(0, text.written());
+        if (previous.* == fingerprint) {
+            overview.deinit();
+            return;
+        }
         try updates.putOne(self.io, .{ .sessions = overview });
+        previous.* = fingerprint;
     }
 
     /// Rex server requires credentials to be connected
@@ -261,6 +279,14 @@ const App = struct {
             const protocol = rex.protocol;
             switch (command) {
                 .open => |window| {
+                    if (window.mode == .retire) {
+                        inbox.putOne(self.io, .{ .retire = window.generation }) catch return;
+                        if (active) |*old| if (old.generation == window.generation) {
+                            old.arena.deinit();
+                            active = null;
+                        };
+                        continue;
+                    }
                     if (window.mode == .subscribe) {
                         self.openReaders(updates, inbox, window) catch |err| {
                             postPaneFailure(self.io, updates, window.generation, err) catch return;
