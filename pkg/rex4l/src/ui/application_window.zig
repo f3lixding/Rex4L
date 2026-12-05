@@ -271,3 +271,45 @@ pub const MainWindow = extern struct {
         gobject.ext.as(gtk.Window, self).present();
     }
 };
+
+test "hidden pane receives ordered output and resize; stale attachment cannot mutate replacement" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    const vt = @import("ghostty-vt");
+    const Replica = @import("Replica.zig");
+    var source = try @import("../terminal/Emulator.zig").initPreview(io, alloc, .{ .cols = 12, .rows = 3 });
+    defer source.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(alloc);
+    defer bytes.deinit();
+    try vt.snapshot.encode(alloc, &bytes.writer, source.terminal, .{ .continuation = .ground });
+    var cached = [_]?*Replica{null};
+    defer if (cached[0]) |rep| rep.unref();
+    var row: SessionSidebar.WindowRow = undefined;
+    row.attachment = 7;
+    row.next = null;
+    row.session_id = "s";
+    row.panes = &.{.{ .id = "p", .rect = .{ 0, 0, 1, 1 } }};
+    row.visible_count = 1;
+    row.replicas = &cached;
+    var window: MainWindow = undefined;
+    window.windows = &row;
+    window.active_window = null;
+    window.terminal_area = null;
+    try window.showTerminal(io, alloc, undefined, 7, bytes.written(), "s", "p");
+    const key = try @import("PaneKey.zig").init(alloc, "sp", 1, 7);
+    defer key.deinit(alloc);
+    const t = window.terminal(key).?;
+    try std.testing.expect(t.view == null);
+    t.replica.emulator.feed("A");
+    try t.replica.resize(.{ .columns = 20, .rows = 4, .cell_width_px = 0, .cell_height_px = 0 });
+    t.replica.emulator.feed("B");
+    var state: vt.RenderState = .empty;
+    defer state.deinit(alloc);
+    try t.replica.emulator.updateRenderState(&state);
+    const cells = state.row_data.items(.cells)[0];
+    try std.testing.expectEqual(@as(u21, 'A'), cells.get(0).raw.codepoint());
+    try std.testing.expectEqual(@as(u21, 'B'), cells.get(1).raw.codepoint());
+    try std.testing.expectEqual(@as(u16, 20), t.replica.emulator.terminal.cols);
+    row.attachment = 8;
+    try std.testing.expect(window.terminal(key) == null);
+}
