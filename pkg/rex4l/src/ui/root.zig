@@ -106,6 +106,6 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
     }
 
     window.subscribeNext();
-    if (window.terminal_area) |area| area.refresh();
+    window.updatePresentation();
     return 1;
 }

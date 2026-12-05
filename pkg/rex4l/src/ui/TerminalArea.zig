@@ -114,6 +114,24 @@ fn onScale(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void
     self.refresh();
 }
 
+pub fn stage(self: *Self, other: *Self) void {
+    self.width = other.width;
+    self.height = other.height;
+    self.scale = other.scale;
+    for (0..self.slots.len) |i| self.place(i);
+}
+
+pub fn ready(self: *Self) bool {
+    if (self.width <= 0 or self.height <= 0) return false;
+    for (self.slots) |slot| {
+        const r = pixels(slot.rect, self.width, self.height);
+        if (r.width <= 0 or r.height <= 0) continue;
+        const view = slot.view orelse return false;
+        if (!view.has_frame) return false;
+    }
+    return true;
+}
+
 pub fn refresh(self: *Self) void {
     self.scale = @max(1, self.asWidget().getScaleFactor());
     for (0..self.slots.len) |i| self.place(i);

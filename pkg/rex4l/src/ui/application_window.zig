@@ -18,6 +18,7 @@ pub const MainWindow = extern struct {
     sidebar: ?*gtk.Widget,
     active_window: ?*const SessionSidebar.WindowRow,
     terminal_area: ?*TerminalArea,
+    displayed: ?*TerminalArea,
     generation: u64,
     windows: ?*SessionSidebar.WindowRow,
     context: ?*Context,
@@ -42,6 +43,7 @@ pub const MainWindow = extern struct {
         window.setDefaultSize(800, 600);
 
         self.terminal_area = null;
+        self.displayed = null;
         self.generation = 0;
         self.windows = null;
         self.context = null;
@@ -133,23 +135,45 @@ pub const MainWindow = extern struct {
         const ctx = self.context orelse return;
         try self.subscribe(row);
         const generation = row.attachment;
-        const area = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes, row.focus_index);
-        const widget = area.asWidget();
-        const object = widget.as(gobject.Object);
-        _ = object.refSink();
-        defer object.unref();
-
+        const area = row.area orelse blk: {
+            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes, row.focus_index);
+            _ = a.asWidget().as(gobject.Object).refSink();
+            @constCast(row).area = a;
+            break :blk a;
+        };
         try self.request(row, generation, if (take) .take else .request);
-        if (self.terminal_area) |old| self.content.remove(old.asWidget());
-
-        self.content.append(widget);
+        if (self.displayed == null) {
+            self.content.append(area.asWidget());
+            self.displayed = area;
+        }
+        if (self.displayed) |old| old.asWidget().setCanTarget(@intFromBool(old == area));
         self.terminal_area = area;
         self.setActiveWindow(row);
         self.status.setText(if (row.panes.len == 0) "No terminals in this window" else "Loading terminals…");
-        self.status.as(gtk.Widget).setVisible(1);
+        self.status.as(gtk.Widget).setVisible(@intFromBool(row.panes.len == 0 and self.displayed == area));
         for (row.replicas, 0..) |rep, i| if (rep) |r| {
+            if (area.slots[i].view != null) continue;
             area.install(i, try TerminalView.new(ctx.alloc, ctx.run_ctx, r, row.session_id, row.panes[i].id));
             self.status.as(gtk.Widget).setVisible(0);
+        };
+    }
+
+    pub fn updatePresentation(self: *Self) void {
+        const target = self.terminal_area orelse return;
+        const old = self.displayed orelse return;
+        if (old == target) {
+            target.refresh();
+            return;
+        }
+        target.stage(old);
+        if (!target.ready()) return;
+        self.content.remove(old.asWidget());
+        self.content.append(target.asWidget());
+        target.asWidget().setCanTarget(1);
+        self.displayed = target;
+        self.status.as(gtk.Widget).setVisible(@intFromBool(target.slots.len == 0));
+        if (target.focus_index < target.slots.len) if (target.slots[target.focus_index].view) |v| {
+            _ = v.asWidget().grabFocus();
         };
     }
 

@@ -21,6 +21,7 @@ pub const WindowRow = struct {
     window_id: []const u8,
     next: ?*WindowRow = null,
     attachment: u64 = 0,
+    area: ?*@import("TerminalArea.zig") = null,
     replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
     focus_index: usize,
@@ -166,6 +167,7 @@ fn clicked(_: *gtk.Button, row: *WindowRow) callconv(.c) void {
 
 fn destroyRow(data: ?*anyopaque) callconv(.c) void {
     const row: *WindowRow = @ptrCast(@alignCast(data orelse return));
+    if (row.area) |area| area.asWidget().as(gobject.Object).unref();
     for (row.replicas) |rep| if (rep) |r| r.unref();
     var arena = row.arena;
     arena.deinit();
