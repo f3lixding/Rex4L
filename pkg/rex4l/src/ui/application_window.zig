@@ -115,7 +115,7 @@ pub const MainWindow = extern struct {
     }
 
     fn sameLayout(a: *const SessionSidebar.WindowRow, b: *const SessionSidebar.WindowRow) bool {
-        if (!std.mem.eql(u8, a.session_id, b.session_id) or !std.mem.eql(u8, a.window_id, b.window_id) or a.panes.len != b.panes.len) return false;
+        if (!std.mem.eql(u8, a.session_id, b.session_id) or !std.mem.eql(u8, a.window_id, b.window_id) or a.visible_count != b.visible_count or a.panes.len != b.panes.len) return false;
         for (a.panes, b.panes) |x, y| if (!std.mem.eql(u8, x.id, y.id) or !std.meta.eql(x.rect, y.rect)) return false;
         return true;
     }
@@ -142,10 +142,11 @@ pub const MainWindow = extern struct {
     fn request(self: *Self, row: *const SessionSidebar.WindowRow, generation: u64, mode: RunCtx.OpenMode) !void {
         const ctx = self.context orelse return;
 
-        const ids = try ctx.alloc.alloc([]const u8, row.panes.len);
+        const panes = if (mode == .subscribe) row.panes else row.panes[0..row.visible_count];
+        const ids = try ctx.alloc.alloc([]const u8, panes.len);
         defer ctx.alloc.free(ids);
 
-        for (ids, row.panes) |*id, pane| id.* = pane.id;
+        for (ids, panes) |*id, pane| id.* = pane.id;
 
         try ctx.run_ctx.openWindow(generation, row.session_id, ids, mode);
     }
@@ -179,7 +180,7 @@ pub const MainWindow = extern struct {
         try self.subscribe(row);
         const generation = row.attachment;
         const area = row.area orelse blk: {
-            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes, row.focus_index);
+            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes[0..row.visible_count], row.focus_index);
             _ = a.asWidget().as(gobject.Object).refSink();
             @constCast(row).area = a;
             break :blk a;
@@ -198,9 +199,9 @@ pub const MainWindow = extern struct {
         }
         self.terminal_area = area;
         self.setActiveWindow(row);
-        self.status.setText(if (row.panes.len == 0) "No terminals in this window" else "Loading terminals…");
-        self.status.as(gtk.Widget).setVisible(@intFromBool(row.panes.len == 0 and self.displayed == area));
-        for (row.replicas, 0..) |rep, i| if (rep) |r| {
+        self.status.setText(if (row.visible_count == 0) "No terminals in this window" else "Loading terminals…");
+        self.status.as(gtk.Widget).setVisible(@intFromBool(row.visible_count == 0 and self.displayed == area));
+        for (row.replicas[0..row.visible_count], 0..) |rep, i| if (rep) |r| {
             if (area.slots[i].view != null) continue;
             area.install(i, try TerminalView.new(ctx.alloc, ctx.run_ctx, r, row.session_id, row.panes[i].id));
             self.status.as(gtk.Widget).setVisible(0);
@@ -242,7 +243,7 @@ pub const MainWindow = extern struct {
     pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?Target {
         const row = self.attached(key.generation) orelse return null;
         const index = slot(row, key.session(), key.block()) orelse return null;
-        return .{ .replica = row.replicas[index] orelse return null, .view = if (self.active_window == row and self.terminal_area != null) self.terminal_area.?.slots[index].view else null };
+        return .{ .replica = row.replicas[index] orelse return null, .view = if (index < row.visible_count and self.active_window == row and self.terminal_area != null) self.terminal_area.?.slots[index].view else null };
     }
 
     pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
@@ -251,7 +252,7 @@ pub const MainWindow = extern struct {
         if (row.replicas[index] != null) return;
         const rep = try @import("Replica.zig").new(io, alloc, snapshot);
         row.replicas[index] = rep;
-        if (row != self.active_window) return;
+        if (row != self.active_window or index >= row.visible_count) return;
         const area = self.terminal_area orelse return;
         const view = try TerminalView.new(alloc, run_ctx, rep, session_id, block_id);
         area.install(index, view);

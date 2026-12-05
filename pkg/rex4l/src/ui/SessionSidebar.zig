@@ -24,6 +24,7 @@ pub const WindowRow = struct {
     area: ?*@import("TerminalArea.zig") = null,
     replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
+    visible_count: usize,
     focus_index: usize,
     button: *gtk.Button,
     activate: Activate,
@@ -120,8 +121,16 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
         if (std.mem.eql(u8, layer.state orelse "", "minimized")) continue;
         if (layer.layout) |node| try collectPanes(a, &panes, node, layer.bounds orelse .{ 0, 0, 1, 1 }, layer.blocks orelse &.{}, view.zoomed_block_id);
     }
+    const visible_count = panes.items.len;
+    for (view.layers orelse &.{}) |layer| for (layer.blocks orelse &.{}) |block| {
+        const id = block.block_id orelse continue;
+        if (!std.mem.eql(u8, block.creator_name, "com.superlogical.terminal")) continue;
+        for (panes.items) |p| {
+            if (std.mem.eql(u8, p.id, id)) break;
+        } else try panes.append(a, .{ .id = try a.dupe(u8, id), .rect = .{ 0, 0, 0, 0 } });
+    };
     var focus_index: usize = 0;
-    for (panes.items, 0..) |pane, i| {
+    for (panes.items[0..visible_count], 0..) |pane, i| {
         if (std.mem.eql(u8, pane.id, view.focused_block_id orelse "")) focus_index = i;
     }
     const button = gtk.Button.new();
@@ -131,7 +140,7 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     button.setChild(label.as(gtk.Widget));
     const replicas = try a.alloc(?*@import("Replica.zig"), panes.items.len);
     @memset(replicas, null);
-    row.* = .{ .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    row.* = .{ .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));
