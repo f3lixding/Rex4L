@@ -16,17 +16,17 @@ const UiContext = struct {
     updates: *PaneQueue,
 };
 
+pub const PaneKey = @import("PaneKey.zig");
 pub const PaneUpdate = union(enum) {
     sessions: SessionOverview,
     snapshot: Snapshot,
-    output: struct { generation: u64, index: usize, bytes: []u8 },
-    resize: struct { generation: u64, index: usize, size: RunCtx.Size },
+    output: struct { key: PaneKey, bytes: []u8 },
+    resize: struct { key: PaneKey, size: RunCtx.Size },
     pane_failed: struct { generation: u64, err: anyerror },
     failed: anyerror,
 
     pub const Snapshot = struct {
         generation: u64,
-        index: usize,
         storage: []u8,
         bytes: []const u8,
         session_id: []const u8,
@@ -40,8 +40,12 @@ pub const PaneUpdate = union(enum) {
                 var owned = overview;
                 owned.deinit();
             },
-            .output => |output| alloc.free(output.bytes),
-            .failed, .resize, .pane_failed => {},
+            .output => |output| {
+                output.key.deinit(alloc);
+                alloc.free(output.bytes);
+            },
+            .resize => |r| r.key.deinit(alloc),
+            .failed, .pane_failed => {},
         }
     }
 };
@@ -87,9 +91,9 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
 
         switch (update) {
             .sessions => |overview| window.showSessions(ctx.alloc, ctx.run_ctx, overview) catch |err| window.showError(err),
-            .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.generation, s.index, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
-            .output => |out| if (window.terminal(out.generation, out.index)) |view| view.feed(out.bytes) catch |err| window.showError(err),
-            .resize => |r| if (window.terminal(r.generation, r.index)) |view| view.resize(r.size) catch |err| window.showError(err),
+            .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.generation, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
+            .output => |out| if (window.terminal(out.key)) |view| view.feed(out.bytes) catch |err| window.showError(err),
+            .resize => |r| if (window.terminal(r.key)) |view| view.resize(r.size) catch |err| window.showError(err),
             .pane_failed => |failure| if (window.generation == failure.generation) window.showError(failure.err),
             .failed => |err| window.showError(err),
         }

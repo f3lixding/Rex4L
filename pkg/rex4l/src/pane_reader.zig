@@ -143,7 +143,6 @@ pub const Pane = struct {
         const storage = try std.mem.concat(self.alloc, u8, &.{ snapshot[0..end], self.ids });
         self.pending.append(self.alloc, .{ .snapshot = .{
             .generation = self.generation,
-            .index = self.index,
             .storage = storage,
             .bytes = storage[0..end],
             .session_id = storage[end..][0..self.session_len],
@@ -160,7 +159,9 @@ pub const Pane = struct {
     pub fn output(self: *Pane, bytes: []const u8) !void {
         const owned = try self.alloc.dupe(u8, bytes);
         errdefer self.alloc.free(owned);
-        try self.pending.append(self.alloc, .{ .output = .{ .generation = self.generation, .index = self.index, .bytes = owned } });
+        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len, self.generation);
+        errdefer key.deinit(self.alloc);
+        try self.pending.append(self.alloc, .{ .output = .{ .key = key, .bytes = owned } });
     }
 
     pub fn metadata(self: *Pane, bytes: []const u8) !void {
@@ -177,9 +178,10 @@ pub const Pane = struct {
         const cols = data.cols orelse return;
         const rows = data.rows orelse return;
         if (cols == 0 or rows == 0) return;
+        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len, self.generation);
+        errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .resize = .{
-            .generation = self.generation,
-            .index = self.index,
+            .key = key,
             .size = .{ .columns = cols, .rows = rows, .cell_width_px = data.cell_width_px, .cell_height_px = data.cell_height_px },
         } });
     }
@@ -327,6 +329,7 @@ test "pane keeps output and resize updates in order under backpressure" {
     try std.testing.expectEqualStrings("before", before.output.bytes);
     try std.testing.expect(!try pane.flushUpdates(io, &updates));
     const resize = try updates.getOne(io);
+    defer resize.deinit(alloc);
     try std.testing.expectEqual(@as(u16, 80), resize.resize.size.columns);
     try std.testing.expect(try pane.flushUpdates(io, &updates));
     const after = try updates.getOne(io);

@@ -122,15 +122,23 @@ pub const MainWindow = extern struct {
         self.status.as(gtk.Widget).setVisible(1);
     }
 
-    pub fn terminal(self: *Self, generation: u64, index: usize) ?*TerminalView {
+    fn slot(row: *const SessionSidebar.WindowRow, session: []const u8, block: []const u8) ?usize {
+        if (!std.mem.eql(u8, session, row.session_id)) return null;
+        for (row.panes, 0..) |pane, i| if (std.mem.eql(u8, pane.id, block)) return i;
+        return null;
+    }
+
+    pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?*TerminalView {
         const area = self.terminal_area orelse return null;
-        if (generation != area.generation or index >= area.slots.len) return null;
+        if (key.generation != area.generation) return null;
+        const index = slot(self.active_window orelse return null, key.session(), key.block()) orelse return null;
         return area.slots[index].view;
     }
 
-    pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, index: usize, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
+    pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
         const area = self.terminal_area orelse return;
-        if (generation != area.generation or index >= area.slots.len or area.slots[index].view != null) return;
+        const index = slot(self.active_window orelse return, session_id, block_id) orelse return;
+        if (generation != area.generation or area.slots[index].view != null) return;
         const view = try TerminalView.initFromSnapshot(io, alloc, run_ctx, snapshot, session_id, block_id);
         area.install(index, view);
         self.status.as(gtk.Widget).setVisible(0);
