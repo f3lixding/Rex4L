@@ -128,18 +128,23 @@ pub const MainWindow = extern struct {
         return null;
     }
 
-    pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?*TerminalView {
+    const Target = struct { replica: *@import("Replica.zig"), view: ?*TerminalView };
+    pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?Target {
         const area = self.terminal_area orelse return null;
         if (key.generation != area.generation) return null;
         const index = slot(self.active_window orelse return null, key.session(), key.block()) orelse return null;
-        return area.slots[index].view;
+        return .{ .replica = self.active_window.?.replicas[index] orelse return null, .view = area.slots[index].view };
     }
 
     pub fn showTerminal(self: *Self, io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !void {
         const area = self.terminal_area orelse return;
         const index = slot(self.active_window orelse return, session_id, block_id) orelse return;
         if (generation != area.generation or area.slots[index].view != null) return;
-        const view = try TerminalView.initFromSnapshot(io, alloc, run_ctx, snapshot, session_id, block_id);
+        const rep = try @import("Replica.zig").new(io, alloc, snapshot);
+        const entry = &self.active_window.?.replicas[index];
+        if (entry.*) |old| old.unref();
+        entry.* = rep;
+        const view = try TerminalView.new(alloc, run_ctx, rep, session_id, block_id);
         area.install(index, view);
         self.status.as(gtk.Widget).setVisible(0);
     }

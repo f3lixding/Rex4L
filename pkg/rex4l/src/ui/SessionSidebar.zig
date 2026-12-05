@@ -18,6 +18,7 @@ pub const Activate = struct {
 pub const WindowRow = struct {
     session_id: []const u8,
     window_id: []const u8,
+    replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
     focus_index: usize,
     button: *gtk.Button,
@@ -121,7 +122,9 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     label.setXalign(0);
     label.setEllipsize(.end);
     button.setChild(label.as(gtk.Widget));
-    row.* = .{ .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    const replicas = try a.alloc(?*@import("Replica.zig"), panes.items.len);
+    @memset(replicas, null);
+    row.* = .{ .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));
@@ -157,6 +160,7 @@ fn clicked(_: *gtk.Button, row: *WindowRow) callconv(.c) void {
 
 fn destroyRow(data: ?*anyopaque) callconv(.c) void {
     const row: *WindowRow = @ptrCast(@alignCast(data orelse return));
+    for (row.replicas) |rep| if (rep) |r| r.unref();
     var arena = row.arena;
     arena.deinit();
 }

@@ -8,7 +8,7 @@ const renderer = @import("ghostty-renderer");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
 const vt = @import("ghostty-vt");
-const Emulator = @import("../terminal/root.zig").Emulator;
+const Replica = @import("Replica.zig");
 const RunCtx = @import("RunCtx.zig");
 
 const Self = @This();
@@ -25,14 +25,14 @@ trace_frames: bool,
 viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
 has_frame: bool = false,
-emulator: Emulator,
+replica: *Replica,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
 run_ctx: RunCtx,
 session_id: []const u8,
 block_id: []const u8,
 
-pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, snapshot: []const u8, session_id: []const u8, block_id: []const u8) !*Self {
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, replica: *Replica, session_id: []const u8, block_id: []const u8) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const session = try alloc.dupe(u8, session_id);
@@ -40,14 +40,11 @@ pub fn initFromSnapshot(io: std.Io, alloc: std.mem.Allocator, run_ctx: RunCtx, s
     const block = try alloc.dupe(u8, block_id);
     errdefer alloc.free(block);
 
-    var emulator = try Emulator.initFromSnapshot(io, alloc, snapshot);
-    errdefer emulator.deinit();
-
     if (gpu == null) gpu = try vt.Host.init(alloc);
     self.* = .{
         .surface = renderer.RenderSurface.new(),
         .trace_frames = if (glib.getenv("REX4L_TRACE_FRAMES")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false,
-        .emulator = emulator,
+        .replica = replica.ref(),
         .run_ctx = run_ctx,
         .session_id = session,
         .block_id = block,
@@ -70,11 +67,10 @@ pub fn asWidget(self: *Self) *gtk.Widget {
     return self.surface.asWidget();
 }
 
-pub fn feed(self: *Self, bytes: []const u8) !void {
+pub fn didFeed(self: *Self, bytes: []const u8) void {
     if (self.trace_frames) std.debug.print("frame-trace pane={s} feed_us={d} bytes={d}\n", .{ self.block_id, glib.getMonotonicTime(), bytes.len });
-    self.emulator.feed(bytes);
     if (self.trace_frames) {
-        const storage = &self.emulator.terminal.screens.active.kitty_images;
+        const storage = &self.replica.emulator.terminal.screens.active.kitty_images;
         var keys = storage.placements.keyIterator();
         var image: u64 = 0;
         while (keys.next()) |k| if (storage.images.getPtr(k.image_id)) |img| {
@@ -86,15 +82,7 @@ pub fn feed(self: *Self, bytes: []const u8) !void {
     self.scheduleFrame(.output);
 }
 
-pub fn resize(self: *Self, size: RunCtx.Size) !void {
-    try self.emulator.terminal.resize(self.emulator.alloc, .{
-        .cols = size.columns,
-        .rows = size.rows,
-        .cell_size_px = if (size.cell_width_px > 0 and size.cell_height_px > 0)
-            .{ .width = size.cell_width_px, .height = size.cell_height_px }
-        else
-            null,
-    });
+pub fn didResize(self: *Self) void {
     self.scheduleFrame(.resize);
 }
 
@@ -160,11 +148,11 @@ fn presentFrame(self: *Self) !void {
     if (width <= 0 or height <= 0) return;
     const w = try std.math.mul(c_int, width, scale);
     const h = try std.math.mul(c_int, height, scale);
-    const alloc = self.emulator.alloc;
+    const alloc = self.replica.emulator.alloc;
     _ = try self.cellSize(scale);
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
-    const pixels = try self.pane.?.frame(self.emulator.terminal, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), self.asWidget().hasFocus() != 0);
+    const pixels = try self.pane.?.frame(self.replica.emulator.terminal, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), self.asWidget().hasFocus() != 0);
     errdefer alloc.free(pixels);
     const texture = try renderer.memoryTexture(alloc, w, h, pixels);
     defer texture.as(gobject.Object).unref();
@@ -178,7 +166,7 @@ fn presentFrame(self: *Self) !void {
 
 fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
-    const alloc = self.emulator.alloc;
+    const alloc = self.replica.emulator.alloc;
 
     if (self.frame_source != 0) _ = glib.Source.remove(self.frame_source);
     const gtk_context = releaseGtkContext();
@@ -186,7 +174,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
 
     if (self.pane) |*p| p.deinit();
 
-    self.emulator.deinit();
+    self.replica.unref();
     alloc.free(self.session_id);
     alloc.free(self.block_id);
     alloc.destroy(self);
