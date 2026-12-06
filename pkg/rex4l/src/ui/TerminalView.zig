@@ -26,6 +26,7 @@ viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
 has_frame: bool = false,
 selected: bool = true,
+closed: bool = false,
 replica: *Replica,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
@@ -205,7 +206,7 @@ fn onKeyPressed(
     self: *Self,
 ) callconv(.c) c_int {
     _ = keycode;
-    if (!self.selected) return 0;
+    if (!self.selected or self.closed) return 0;
     if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
 
     if (modifiers.control_mask) {

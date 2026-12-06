@@ -179,24 +179,43 @@ const App = struct {
     }
 
     fn watchSessions(self: *App, updates: *ui.PaneQueue) void {
-        const client = rex.Client.connect(self.io, self.alloc, self.socket_path) catch |err| return reportFailure(self.io, updates, err);
+        self.followSessions(updates) catch |err| reportFailure(self.io, updates, err);
+    }
+
+    fn followSessions(self: *App, updates: *ui.PaneQueue) !void {
+        const protocol = rex.protocol;
+        // Subscribe before querying the initial view. Keep RPC replies on a
+        // different socket: Client.call discards interleaved unsolicited events.
+        const events = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        defer events.deinit();
+        try callChecked(events, protocol.SessionAttachAll, .{ .event_scope = .all });
+        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
+        try callChecked(client, protocol.SessionAttachAll, .{ .event_scope = .session });
         var previous: ?u64 = null;
+        try self.discoverSessions(client, updates, &previous);
         while (true) {
-            self.discoverSessions(client, updates, &previous) catch |err| return reportFailure(self.io, updates, err);
-            self.io.sleep(.fromSeconds(5), .awake) catch return;
+            const message = try events.receive();
+            defer message.deinit();
+            if (message.value != .event) continue;
+            switch (protocol.LayoutEvent.classify(message.value.event)) {
+                .ignore => {},
+                .refresh => try self.discoverSessions(client, updates, &previous),
+                .closed => |c| {
+                    const key = try ui.PaneKey.fromParts(self.alloc, c.session, c.block);
+                    errdefer key.deinit(self.alloc);
+                    try updates.putOne(self.io, .{ .block_closed = key });
+                },
+            }
         }
     }
 
     fn discoverSessions(self: *App, client: *rex.Client, updates: *ui.PaneQueue, previous: *?u64) !void {
         const protocol = rex.protocol;
 
-        // Listing alone does not authorize session.view. This grants access
-        // on this connection without joining any individual session.
-        const attach_reply = try client.call(protocol.SessionAttachAll, .{ .event_scope = .session });
-        defer attach_reply.deinit();
-
-        const sessions = try attach_reply.value.parseResult(protocol.SessionAttachAll, self.alloc);
+        const list = try client.call(protocol.SessionList, .{});
+        defer list.deinit();
+        const sessions = try list.value.parseResult(protocol.SessionList, self.alloc);
         defer sessions.deinit();
 
         var overview: rex.SessionOverview = .{ .alloc = self.alloc };
@@ -232,6 +251,19 @@ const App = struct {
         ticket.value.ticket = try ticket.arena.allocator().dupe(u8, ticket.value.ticket);
 
         return ticket;
+    }
+
+    fn hasBlock(self: *App, session: []const u8, block: []const u8) !bool {
+        const client = self.clients.get(session) orelse return error.NotConnected;
+        const reply = try client.call(rex.protocol.SessionView, .{ .session_id = session });
+        defer reply.deinit();
+        if (reply.value.@"error") |failure| if (std.mem.eql(u8, failure.code, "not_found")) return false;
+        const view = try reply.value.parseResult(rex.protocol.SessionView, self.alloc);
+        defer view.deinit();
+        for (view.value.windows orelse &.{}) |w| for (w.layers orelse &.{}) |layer| for (layer.blocks orelse &.{}) |b| {
+            if (std.mem.eql(u8, b.block_id orelse continue, block)) return true;
+        };
+        return false;
     }
 
     fn postPaneFailure(self: *App, updates: *ui.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
@@ -285,6 +317,16 @@ const App = struct {
             const protocol = rex.protocol;
             switch (command) {
                 .open => |window| {
+                    if (window.mode == .verify_stream_close) {
+                        for (window.blocks) |block| {
+                            const exists = self.hasBlock(window.session_id, block) catch |err| {
+                                self.postPaneFailure(updates, window.session_id, block, err) catch return;
+                                continue;
+                            };
+                            if (exists) self.postPaneFailure(updates, window.session_id, block, error.WebSocketClosed) catch return;
+                        }
+                        continue;
+                    }
                     if (window.mode == .retire) {
                         for (window.blocks) |block| {
                             const key = ui.PaneKey.fromParts(self.alloc, window.session_id, block) catch return;

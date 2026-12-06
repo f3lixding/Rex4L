@@ -19,6 +19,8 @@ const UiContext = struct {
 pub const PaneKey = @import("PaneKey.zig");
 pub const PaneUpdate = union(enum) {
     sessions: SessionOverview,
+    block_closed: PaneKey,
+    stream_closed: PaneKey,
     snapshot: Snapshot,
     output: struct { key: PaneKey, bytes: []u8 },
     resize: struct { key: PaneKey, size: RunCtx.Size },
@@ -34,6 +36,7 @@ pub const PaneUpdate = union(enum) {
 
     pub fn deinit(self: PaneUpdate, alloc: std.mem.Allocator) void {
         switch (self) {
+            .block_closed, .stream_closed => |key| key.deinit(alloc),
             .snapshot => |snapshot| alloc.free(snapshot.storage),
             .sessions => |overview| {
                 var owned = overview;
@@ -90,6 +93,10 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         defer update.deinit(ctx.alloc);
 
         switch (update) {
+            .block_closed => |key| window.blockClosed(key),
+            // The data socket can close before block_closed arrives on control.
+            // Don't turn an intentional removal into a transport error.
+            .stream_closed => |key| if (window.isActivePane(key)) ctx.run_ctx.openWindow(key.session(), &.{key.block()}, .verify_stream_close) catch |err| window.showError(err),
             .sessions => |overview| window.showSessions(ctx.alloc, ctx.run_ctx, overview) catch |err| window.showError(err),
             .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
             .output => |out| if (window.terminal(out.key)) |t| {

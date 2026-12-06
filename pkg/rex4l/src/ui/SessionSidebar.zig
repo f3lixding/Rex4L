@@ -22,6 +22,7 @@ pub const WindowRow = struct {
     next: ?*WindowRow = null,
     area: ?*@import("TerminalArea.zig") = null,
     subscribed: []bool,
+    closed: []bool,
     replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
     visible_count: usize,
@@ -142,7 +143,9 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     @memset(replicas, null);
     const subscribed = try a.alloc(bool, panes.items.len);
     @memset(subscribed, false);
-    row.* = .{ .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    const closed = try a.alloc(bool, panes.items.len);
+    @memset(closed, false);
+    row.* = .{ .closed = closed, .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));

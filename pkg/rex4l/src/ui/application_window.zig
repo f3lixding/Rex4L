@@ -153,15 +153,19 @@ pub const MainWindow = extern struct {
         const ids = try ctx.alloc.alloc([]const u8, panes.len);
         defer ctx.alloc.free(ids);
 
-        for (ids, panes) |*id, pane| id.* = pane.id;
-
-        try ctx.run_ctx.openWindow(row.session_id, ids, mode);
+        var n: usize = 0;
+        for (panes, 0..) |pane, i| {
+            if (row.closed[i]) continue;
+            ids[n] = pane.id;
+            n += 1;
+        }
+        try ctx.run_ctx.openWindow(row.session_id, ids[0..n], mode);
     }
 
     fn subscribe(self: *Self, row: *const SessionSidebar.WindowRow) !void {
         const ctx = self.context orelse return;
-        for (row.panes, row.subscribed) |p, *subscribed| {
-            if (subscribed.*) continue;
+        for (row.panes, row.subscribed, row.closed) |p, *subscribed, closed| {
+            if (subscribed.* or closed) continue;
             try ctx.run_ctx.openWindow(row.session_id, &.{p.id}, .subscribe);
             subscribed.* = true;
         }
@@ -175,7 +179,9 @@ pub const MainWindow = extern struct {
         }
         var cursor = self.windows;
         while (cursor) |row| : (cursor = row.next) {
-            if (std.mem.indexOfScalar(bool, row.subscribed, false) == null) continue;
+            for (row.subscribed, row.closed) |sub, closed| {
+                if (!sub and !closed) break;
+            } else continue;
             self.subscribe(row) catch |err| {
                 if (err != error.QueueFull) self.showError(err);
             };
@@ -209,7 +215,7 @@ pub const MainWindow = extern struct {
         self.status.setText(if (row.visible_count == 0) "No terminals in this window" else "Loading terminals…");
         self.status.as(gtk.Widget).setVisible(@intFromBool(row.visible_count == 0 and self.displayed == area));
         for (row.replicas[0..row.visible_count], 0..) |rep, i| if (rep) |r| {
-            if (area.slots[i].view != null) continue;
+            if (row.closed[i] or area.slots[i].view != null) continue;
             area.install(i, try TerminalView.new(ctx.alloc, ctx.run_ctx, r, row.session_id, row.panes[i].id));
             self.status.as(gtk.Widget).setVisible(0);
         };
@@ -244,14 +250,24 @@ pub const MainWindow = extern struct {
     fn preservePanes(old: *SessionSidebar.WindowRow, rows: ?*SessionSidebar.WindowRow) void {
         for (old.panes, 0..) |pane, i| {
             const dest = findPane(rows, old.session_id, pane.id) orelse continue;
+            dest.row.closed[dest.index] = old.closed[i];
             dest.row.subscribed[dest.index] = old.subscribed[i];
             dest.row.replicas[dest.index] = old.replicas[i];
             old.replicas[i] = null;
         }
     }
 
+    pub fn blockClosed(self: *Self, key: @import("PaneKey.zig")) void {
+        const loc = findPane(self.windows, key.session(), key.block()) orelse return;
+        loc.row.closed[loc.index] = true;
+        if (loc.index < loc.row.visible_count) if (loc.row.area) |area| if (area.slots[loc.index].view) |view| {
+            view.closed = true;
+        };
+    }
+
     pub fn isActivePane(self: *Self, key: @import("PaneKey.zig")) bool {
-        return slot(self.active_window orelse return false, key.session(), key.block()) != null;
+        const row = self.active_window orelse return false;
+        return !row.closed[slot(row, key.session(), key.block()) orelse return false];
     }
 
     fn slot(row: *const SessionSidebar.WindowRow, session: []const u8, block: []const u8) ?usize {
@@ -284,7 +300,7 @@ pub const MainWindow = extern struct {
         const dest = findPane(self.windows, session_id, block_id) orelse return;
         const row = dest.row;
         const index = dest.index;
-        if (row.replicas[index] != null) return;
+        if (row.closed[index] or row.replicas[index] != null) return;
 
         const rep = try @import("Replica.zig").new(io, alloc, snapshot);
         row.replicas[index] = rep;
@@ -325,6 +341,8 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     var row: SessionSidebar.WindowRow = undefined;
     var subscribed = [_]bool{true};
     row.subscribed = &subscribed;
+    var closed = [_]bool{false};
+    row.closed = &closed;
     row.next = null;
     row.session_id = "s";
     row.panes = &.{.{ .id = "p", .rect = .{ 0, 0, 1, 1 } }};
@@ -355,6 +373,8 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     var replicas = [_]?*Replica{ null, null };
     split.replicas = &replicas;
     split.subscribed = &flags;
+    var closed_split = [_]bool{ false, false };
+    split.closed = &closed_split;
     MainWindow.preservePanes(&row, &split);
     defer replicas[1].?.unref();
     window.windows = &split;

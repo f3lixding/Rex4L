@@ -186,7 +186,7 @@ pub const Pane = struct {
         self.reply = null;
         const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
-        try self.pending.append(self.alloc, .{ .pane_failed = .{ .key = key, .err = err } });
+        try self.pending.append(self.alloc, if (err == error.WebSocketClosed) .{ .stream_closed = key } else .{ .pane_failed = .{ .key = key, .err = err } });
     }
 };
 

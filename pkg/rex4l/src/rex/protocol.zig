@@ -72,6 +72,47 @@ pub const Event = struct {
     },
 };
 
+pub const LayoutEvent = union(enum) {
+    ignore,
+    refresh,
+    closed: struct { session: []const u8, block: []const u8 },
+
+    pub fn classify(event: Event) LayoutEvent {
+        const outer = event.payload;
+        var name = outer.type;
+        var payload = outer.payload;
+        var session = outer.session_id;
+        if (std.mem.eql(u8, name, "session_event")) {
+            const wrapper = payload orelse return .ignore;
+            session = stringField(wrapper, "session_id") orelse return .ignore;
+            const inner = wrapper.object.get("event") orelse return .ignore;
+            name = stringField(inner, "type") orelse return .ignore;
+            payload = inner.object.get("payload");
+        }
+        if (std.mem.eql(u8, name, "block_closed")) return .{ .closed = .{ .session = session orelse return .refresh, .block = stringField(payload orelse return .refresh, "block_id") orelse return .refresh } };
+        if (std.mem.startsWith(u8, name, "session_")) return .refresh;
+        return .ignore;
+    }
+    fn stringField(value: std.json.Value, field: []const u8) ?[]const u8 {
+        if (value != .object) return null;
+        const item = value.object.get(field) orelse return null;
+        return if (item == .string) item.string else null;
+    }
+};
+
+test "layout listener handles wrapped block_closed without refreshing for terminal activity" {
+    const alloc = std.testing.allocator;
+    const closed = try decodeIncoming(alloc,
+        \\{"type":"event","seq":1,"payload":{"type":"session_event","payload":{"session_id":"s","event":{"type":"block_closed","payload":{"block_id":"b"}}}}}
+    );
+    defer closed.deinit();
+    const key = LayoutEvent.classify(closed.value.event).closed;
+    try std.testing.expectEqualStrings("s", key.session);
+    try std.testing.expectEqualStrings("b", key.block);
+    try std.testing.expect(LayoutEvent.classify(.{ .seq = 2, .payload = .{ .type = "session_view_changed" } }) == .refresh);
+    try std.testing.expect(LayoutEvent.classify(.{ .seq = 3, .payload = .{ .type = "block_event" } }) == .ignore);
+}
+
 pub const Incoming = union(enum) {
     welcome: Welcome,
     response: Response,

@@ -159,6 +159,7 @@ fn place(self: *Self, index: usize) void {
         .cell_height_px = @intCast(cell[1]),
     };
     if (slot.last_size) |old| if (std.meta.eql(old, size)) return;
+    if (view.closed) return;
     self.run_ctx.resizePane(view.session_id, view.block_id, size) catch return;
     slot.last_size = size;
 }

@@ -10,7 +10,7 @@ pub const RunCtxError = error{ OutOfMemory, QueueFull, ShuttingDown, NotReady };
 ptr: *anyopaque,
 vtable: *const VTable,
 
-pub const OpenMode = enum { subscribe, retire, request, take };
+pub const OpenMode = enum { subscribe, retire, verify_stream_close, request, take };
 pub const VTable = struct {
     open_window: *const fn (*anyopaque, []const u8, []const []const u8, OpenMode) RunCtxError!void,
     resize_pane: *const fn (*anyopaque, []const u8, []const u8, Size) RunCtxError!void,
