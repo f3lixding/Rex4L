@@ -13,19 +13,18 @@
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 - [ ] Cosmetic changes
 
-## Terminal view
-- [ ] Refactor App such that it queries the UI for window size before requesting for resize
-
 ## Displays
-- [ ] Add to Emulator such that it is on par with a normal Emulator in terms of display capabilities
-- [ ] Emulate cursor
 - [ ] Floating, LODs, position-adjustable canvas for windows
+- [ ] cursor shaders (take ghostty's config?)
 
 ## Command Palette
 - [ ] Get a list of support commands
 - [ ] Auto filtering
 
 # DONE
+- [x] Emulate cursor
+- [x] Add to Emulator such that it is on par with a normal Emulator in terms of display capabilities
+- [x] Caching of each window state (and getting rid of generation id for UI to discern display state)
 - [x] Go through explanation as to why kitty animation is choppy
 - [x] Replace the 16 ms update-queue poll with a GTK wakeup when updates arrive. Keep at most one drain pending, process bounded batches in order, and request one redraw per changed pane. If updates remain, schedule another drain without waiting for a timer.
 - [x] Root workspace build.zig
