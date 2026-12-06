@@ -19,11 +19,10 @@ pub const MainWindow = extern struct {
     active_window: ?*const SessionSidebar.WindowRow,
     terminal_area: ?*TerminalArea,
     displayed: ?*TerminalArea,
-    generation: u64,
     windows: ?*SessionSidebar.WindowRow,
     context: ?*Context,
 
-    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx, retired: std.ArrayList(u64) = .empty };
+    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx, retired: std.ArrayList(@import("PaneKey.zig")) = .empty };
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -44,7 +43,6 @@ pub const MainWindow = extern struct {
 
         self.terminal_area = null;
         self.displayed = null;
-        self.generation = 0;
         self.windows = null;
         self.context = null;
         self.sidebar = null;
@@ -76,21 +74,29 @@ pub const MainWindow = extern struct {
         // Rows own the cached areas. Move unchanged entries before releasing the old sidebar.
         const ctx = self.context.?;
         var old_cursor = self.windows;
-        var count: usize = 0;
-        while (old_cursor) |row| : (old_cursor = row.next) count += 1;
-        try ctx.retired.ensureUnusedCapacity(alloc, count);
+        // Plan removals before transferring any state (allocation may fail).
+        const start = ctx.retired.items.len;
+        {
+            errdefer {
+                for (ctx.retired.items[start..]) |k| k.deinit(alloc);
+                ctx.retired.shrinkRetainingCapacity(start);
+            }
+            while (old_cursor) |old| : (old_cursor = old.next) for (old.panes, old.subscribed) |pane, subscribed| {
+                if (!subscribed or findPane(sidebar.windows, old.session_id, pane.id) != null) continue;
+                try ctx.retired.ensureUnusedCapacity(alloc, 1);
+                ctx.retired.appendAssumeCapacity(try @import("PaneKey.zig").fromParts(alloc, old.session_id, pane.id));
+            };
+        }
         old_cursor = self.windows;
         while (old_cursor) |old| : (old_cursor = old.next) {
+            preservePanes(old, sidebar.windows);
             var cursor = sidebar.windows;
             while (cursor) |row| : (cursor = row.next) {
                 if (!sameLayout(old, row)) continue;
-                row.attachment = old.attachment;
                 row.area = old.area;
                 old.area = null;
-                @memcpy(row.replicas, old.replicas);
-                @memset(old.replicas, null);
                 break;
-            } else if (old.attachment != 0) ctx.retired.appendAssumeCapacity(old.attachment);
+            }
         }
         const same = if (sidebar.initial_window) |row| row.area != null and row.area == self.terminal_area else false;
         if (!same) {
@@ -122,6 +128,7 @@ pub const MainWindow = extern struct {
 
     fn destroyContext(data: ?*anyopaque) callconv(.c) void {
         const ctx: *Context = @ptrCast(@alignCast(data orelse return));
+        for (ctx.retired.items) |key| key.deinit(ctx.alloc);
         ctx.retired.deinit(ctx.alloc);
         ctx.alloc.destroy(ctx);
     }
@@ -139,35 +146,36 @@ pub const MainWindow = extern struct {
         if (row) |active| active.setActive(true);
     }
 
-    fn request(self: *Self, row: *const SessionSidebar.WindowRow, generation: u64, mode: RunCtx.OpenMode) !void {
+    fn request(self: *Self, row: *const SessionSidebar.WindowRow, mode: RunCtx.OpenMode) !void {
         const ctx = self.context orelse return;
 
-        const panes = if (mode == .subscribe) row.panes else row.panes[0..row.visible_count];
+        const panes = row.panes[0..row.visible_count];
         const ids = try ctx.alloc.alloc([]const u8, panes.len);
         defer ctx.alloc.free(ids);
 
         for (ids, panes) |*id, pane| id.* = pane.id;
 
-        try ctx.run_ctx.openWindow(generation, row.session_id, ids, mode);
+        try ctx.run_ctx.openWindow(row.session_id, ids, mode);
     }
 
     fn subscribe(self: *Self, row: *const SessionSidebar.WindowRow) !void {
-        if (row.attachment != 0) return;
-        const id = self.generation + 1;
-        try self.request(row, id, .subscribe);
-        @constCast(row).attachment = id;
-        self.generation = id;
+        const ctx = self.context orelse return;
+        for (row.panes, row.subscribed) |p, *subscribed| {
+            if (subscribed.*) continue;
+            try ctx.run_ctx.openWindow(row.session_id, &.{p.id}, .subscribe);
+            subscribed.* = true;
+        }
     }
 
     pub fn subscribeNext(self: *Self) void {
         const ctx = self.context orelse return;
         while (ctx.retired.getLastOrNull()) |id| {
-            ctx.run_ctx.openWindow(id, "", &.{}, .retire) catch return;
-            _ = ctx.retired.pop();
+            ctx.run_ctx.openWindow(id.session(), &.{id.block()}, .retire) catch return;
+            ctx.retired.pop().?.deinit(ctx.alloc);
         }
         var cursor = self.windows;
         while (cursor) |row| : (cursor = row.next) {
-            if (row.attachment != 0) continue;
+            if (std.mem.indexOfScalar(bool, row.subscribed, false) == null) continue;
             self.subscribe(row) catch |err| {
                 if (err != error.QueueFull) self.showError(err);
             };
@@ -178,14 +186,13 @@ pub const MainWindow = extern struct {
     fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
         const ctx = self.context orelse return;
         try self.subscribe(row);
-        const generation = row.attachment;
         const area = row.area orelse blk: {
-            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, generation, row.panes[0..row.visible_count], row.focus_index);
+            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, row.panes[0..row.visible_count], row.focus_index);
             _ = a.asWidget().as(gobject.Object).refSink();
             @constCast(row).area = a;
             break :blk a;
         };
-        try self.request(row, generation, if (take) .take else .request);
+        try self.request(row, if (take) .take else .request);
         if (self.displayed == null) {
             self.content.append(area.asWidget());
             self.displayed = area;
@@ -227,10 +234,24 @@ pub const MainWindow = extern struct {
         };
     }
 
-    fn attached(self: *Self, generation: u64) ?*const SessionSidebar.WindowRow {
-        var cursor = self.windows;
-        while (cursor) |row| : (cursor = row.next) if (row.attachment == generation) return row;
+    const Location = struct { row: *SessionSidebar.WindowRow, index: usize };
+    fn findPane(rows: ?*SessionSidebar.WindowRow, session: []const u8, block: []const u8) ?Location {
+        var cursor = rows;
+        while (cursor) |row| : (cursor = row.next) if (slot(row, session, block)) |i| return .{ .row = row, .index = i };
         return null;
+    }
+
+    fn preservePanes(old: *SessionSidebar.WindowRow, rows: ?*SessionSidebar.WindowRow) void {
+        for (old.panes, 0..) |pane, i| {
+            const dest = findPane(rows, old.session_id, pane.id) orelse continue;
+            dest.row.subscribed[dest.index] = old.subscribed[i];
+            dest.row.replicas[dest.index] = old.replicas[i];
+            old.replicas[i] = null;
+        }
+    }
+
+    pub fn isActivePane(self: *Self, key: @import("PaneKey.zig")) bool {
+        return slot(self.active_window orelse return false, key.session(), key.block()) != null;
     }
 
     fn slot(row: *const SessionSidebar.WindowRow, session: []const u8, block: []const u8) ?usize {
@@ -241,8 +262,9 @@ pub const MainWindow = extern struct {
 
     const Target = struct { replica: *@import("Replica.zig"), view: ?*TerminalView };
     pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?Target {
-        const row = self.attached(key.generation) orelse return null;
-        const index = slot(row, key.session(), key.block()) orelse return null;
+        const dest = findPane(self.windows, key.session(), key.block()) orelse return null;
+        const row = dest.row;
+        const index = dest.index;
 
         return .{
             .replica = row.replicas[index] orelse return null,
@@ -255,13 +277,13 @@ pub const MainWindow = extern struct {
         io: std.Io,
         alloc: std.mem.Allocator,
         run_ctx: RunCtx,
-        generation: u64,
         snapshot: []const u8,
         session_id: []const u8,
         block_id: []const u8,
     ) !void {
-        const row = self.attached(generation) orelse return;
-        const index = slot(row, session_id, block_id) orelse return;
+        const dest = findPane(self.windows, session_id, block_id) orelse return;
+        const row = dest.row;
+        const index = dest.index;
         if (row.replicas[index] != null) return;
 
         const rep = try @import("Replica.zig").new(io, alloc, snapshot);
@@ -288,7 +310,7 @@ pub const MainWindow = extern struct {
     }
 };
 
-test "hidden pane receives ordered output and resize; stale attachment cannot mutate replacement" {
+test "adding a sibling preserves a hidden pane's subscription, replica, and queued output destination" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;
     const vt = @import("ghostty-vt");
@@ -301,7 +323,8 @@ test "hidden pane receives ordered output and resize; stale attachment cannot mu
     var cached = [_]?*Replica{null};
     defer if (cached[0]) |rep| rep.unref();
     var row: SessionSidebar.WindowRow = undefined;
-    row.attachment = 7;
+    var subscribed = [_]bool{true};
+    row.subscribed = &subscribed;
     row.next = null;
     row.session_id = "s";
     row.panes = &.{.{ .id = "p", .rect = .{ 0, 0, 1, 1 } }};
@@ -311,8 +334,8 @@ test "hidden pane receives ordered output and resize; stale attachment cannot mu
     window.windows = &row;
     window.active_window = null;
     window.terminal_area = null;
-    try window.showTerminal(io, alloc, undefined, 7, bytes.written(), "s", "p");
-    const key = try @import("PaneKey.zig").init(alloc, "sp", 1, 7);
+    try window.showTerminal(io, alloc, undefined, bytes.written(), "s", "p");
+    const key = try @import("PaneKey.zig").init(alloc, "sp", 1);
     defer key.deinit(alloc);
     const t = window.terminal(key).?;
     try std.testing.expect(t.view == null);
@@ -326,6 +349,16 @@ test "hidden pane receives ordered output and resize; stale attachment cannot mu
     try std.testing.expectEqual(@as(u21, 'A'), cells.get(0).raw.codepoint());
     try std.testing.expectEqual(@as(u21, 'B'), cells.get(1).raw.codepoint());
     try std.testing.expectEqual(@as(u16, 20), t.replica.emulator.terminal.cols);
-    row.attachment = 8;
-    try std.testing.expect(window.terminal(key) == null);
+    var split = row;
+    split.panes = &.{ .{ .id = "sibling", .rect = .{ 0, 0, 0.5, 1 } }, .{ .id = "p", .rect = .{ 0.5, 0, 0.5, 1 } } };
+    var flags = [_]bool{ false, false };
+    var replicas = [_]?*Replica{ null, null };
+    split.replicas = &replicas;
+    split.subscribed = &flags;
+    MainWindow.preservePanes(&row, &split);
+    defer replicas[1].?.unref();
+    window.windows = &split;
+    try std.testing.expect(!flags[0] and flags[1]);
+    try std.testing.expect(window.terminal(key).?.replica == t.replica);
+    try std.testing.expect(cached[0] == null);
 }

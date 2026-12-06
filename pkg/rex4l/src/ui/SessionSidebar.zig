@@ -20,8 +20,8 @@ pub const WindowRow = struct {
     session_id: []const u8,
     window_id: []const u8,
     next: ?*WindowRow = null,
-    attachment: u64 = 0,
     area: ?*@import("TerminalArea.zig") = null,
+    subscribed: []bool,
     replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
     visible_count: usize,
@@ -140,7 +140,9 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     button.setChild(label.as(gtk.Widget));
     const replicas = try a.alloc(?*@import("Replica.zig"), panes.items.len);
     @memset(replicas, null);
-    row.* = .{ .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    const subscribed = try a.alloc(bool, panes.items.len);
+    @memset(subscribed, false);
+    row.* = .{ .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));

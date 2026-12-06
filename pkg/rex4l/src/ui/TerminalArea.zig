@@ -25,7 +25,6 @@ alloc: std.mem.Allocator,
 widget: *gtk.Overlay,
 fixed: *gtk.Fixed,
 run_ctx: RunCtx,
-generation: u64,
 slots: []Slot,
 width: c_int = 0,
 height: c_int = 0,
@@ -40,7 +39,7 @@ const Slot = struct {
     last_size: ?RunCtx.Size = null,
 };
 
-pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, panes: []const Pane, focus_index: usize) !*Self {
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, panes: []const Pane, focus_index: usize) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const slots = try alloc.alloc(Slot, panes.len);
@@ -50,7 +49,6 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, generation: u64, panes: []
         .widget = gtk.Overlay.new(),
         .fixed = gtk.Fixed.new(),
         .run_ctx = run_ctx,
-        .generation = generation,
         .slots = slots,
         .focus_index = focus_index,
     };
@@ -161,7 +159,7 @@ fn place(self: *Self, index: usize) void {
         .cell_height_px = @intCast(cell[1]),
     };
     if (slot.last_size) |old| if (std.meta.eql(old, size)) return;
-    self.run_ctx.resizePane(self.generation, index, size) catch return;
+    self.run_ctx.resizePane(view.session_id, view.block_id, size) catch return;
     slot.last_size = size;
 }
 

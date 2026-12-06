@@ -7,7 +7,7 @@ const Stream = rex.TerminalStream;
 const Allocator = std.mem.Allocator;
 
 pub const Command = union(enum) {
-    retire: u64,
+    retire: ui.PaneKey,
     add: *Pane,
 };
 
@@ -53,8 +53,6 @@ pub const Inbox = struct {
 
 pub const Pane = struct {
     alloc: Allocator,
-    generation: u64,
-    index: usize,
     ids: []u8,
     session_len: usize,
     stream: Stream,
@@ -71,7 +69,7 @@ pub const Pane = struct {
 
     // Connection setup still blocks, so this runs on the control worker
     // before it transfers ownership to ingress. The stream never moves.
-    pub fn open(io: std.Io, alloc: Allocator, path: []const u8, generation: u64, index: usize, session_id: []const u8, block_id: []const u8, ticket: []const u8) !*Pane {
+    pub fn open(io: std.Io, alloc: Allocator, path: []const u8, session_id: []const u8, block_id: []const u8, ticket: []const u8) !*Pane {
         const self = try alloc.create(Pane);
         errdefer alloc.destroy(self);
 
@@ -80,8 +78,6 @@ pub const Pane = struct {
 
         self.* = .{
             .alloc = alloc,
-            .generation = generation,
-            .index = index,
             .ids = ids,
             .session_len = session_id.len,
             .stream = undefined,
@@ -142,7 +138,6 @@ pub const Pane = struct {
         const snapshot = self.snapshot.bytes.items;
         const storage = try std.mem.concat(self.alloc, u8, &.{ snapshot[0..end], self.ids });
         self.pending.append(self.alloc, .{ .snapshot = .{
-            .generation = self.generation,
             .storage = storage,
             .bytes = storage[0..end],
             .session_id = storage[end..][0..self.session_len],
@@ -159,7 +154,7 @@ pub const Pane = struct {
     pub fn output(self: *Pane, bytes: []const u8) !void {
         const owned = try self.alloc.dupe(u8, bytes);
         errdefer self.alloc.free(owned);
-        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len, self.generation);
+        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .output = .{ .key = key, .bytes = owned } });
     }
@@ -178,7 +173,7 @@ pub const Pane = struct {
         const cols = data.cols orelse return;
         const rows = data.rows orelse return;
         if (cols == 0 or rows == 0) return;
-        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len, self.generation);
+        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .resize = .{
             .key = key,
@@ -189,7 +184,9 @@ pub const Pane = struct {
     fn fail(self: *Pane, err: anyerror) !void {
         self.ended = true;
         self.reply = null;
-        try self.pending.append(self.alloc, .{ .pane_failed = .{ .generation = self.generation, .err = err } });
+        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
+        errdefer key.deinit(self.alloc);
+        try self.pending.append(self.alloc, .{ .pane_failed = .{ .key = key, .err = err } });
     }
 };
 
@@ -217,10 +214,11 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
             }
             switch (item[0]) {
                 .retire => |id| {
+                    defer id.deinit(alloc);
                     var i = panes.items.len;
                     while (i > 0) {
                         i -= 1;
-                        if (panes.items[i].generation == id) panes.swapRemove(i).destroy();
+                        if (panes.items[i].session_len == id.split and std.mem.eql(u8, panes.items[i].ids, id.storage)) panes.swapRemove(i).destroy();
                     }
                 },
                 .add => |pane| {
@@ -309,8 +307,6 @@ test "pane keeps output and resize updates in order under backpressure" {
     }
     var pane: Pane = .{
         .alloc = alloc,
-        .generation = 3,
-        .index = 2,
         .ids = &.{},
         .session_len = 0,
         .stream = undefined,

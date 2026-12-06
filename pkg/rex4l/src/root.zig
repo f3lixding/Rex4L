@@ -8,7 +8,6 @@ const KeyParams = rex.protocol.ClientKey.Params;
 
 const WindowRequest = struct {
     arena: std.heap.ArenaAllocator,
-    generation: u64,
     session_id: []const u8,
     blocks: []const []const u8,
     mode: ui.RunCtx.OpenMode,
@@ -17,13 +16,13 @@ const WindowRequest = struct {
 const Command = union(enum) {
     key: QueuedKey,
     open: WindowRequest,
-    resize: struct { generation: u64, index: usize, size: ui.RunCtx.Size },
+    resize: struct { key: ui.PaneKey, alloc: std.mem.Allocator, size: ui.RunCtx.Size },
 
     fn deinit(self: *Command) void {
         switch (self.*) {
             .key => |*key| key.arena.deinit(),
             .open => |*window| window.arena.deinit(),
-            .resize => {},
+            .resize => |r| r.key.deinit(r.alloc),
         }
     }
 };
@@ -135,7 +134,10 @@ const App = struct {
         defer {
             reader_inbox.close(self.io);
             while (reader_inbox.queue.getOneUncancelable(self.io)) |command| {
-                if (command == .add) command.add.destroy();
+                switch (command) {
+                    .add => |p| p.destroy(),
+                    .retire => |k| k.deinit(self.alloc),
+                }
             } else |_| {}
         }
 
@@ -232,12 +234,14 @@ const App = struct {
         return ticket;
     }
 
-    fn postPaneFailure(io: std.Io, updates: *ui.PaneQueue, generation: u64, err: anyerror) (std.Io.Cancelable || std.Io.QueueClosedError)!void {
+    fn postPaneFailure(self: *App, updates: *ui.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
         if (err == error.Canceled or err == error.Closed) return;
-        try updates.putOne(io, .{ .pane_failed = .{ .generation = generation, .err = err } });
+        const key = try ui.PaneKey.fromParts(self.alloc, session, block);
+        errdefer key.deinit(self.alloc);
+        try updates.putOne(self.io, .{ .pane_failed = .{ .key = key, .err = err } });
     }
 
-    fn enqueueWindow(ctx: *anyopaque, generation: u64, session_id: []const u8, blocks: []const []const u8, mode: ui.RunCtx.OpenMode) ui.RunCtx.RunCtxError!void {
+    fn enqueueWindow(ctx: *anyopaque, session_id: []const u8, blocks: []const []const u8, mode: ui.RunCtx.OpenMode) ui.RunCtx.RunCtxError!void {
         const self: *App = @ptrCast(@alignCast(ctx));
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         errdefer arena.deinit();
@@ -245,12 +249,14 @@ const App = struct {
         const session = try a.dupe(u8, session_id);
         const ids = try a.alloc([]const u8, blocks.len);
         for (ids, blocks) |*id, block| id.* = try a.dupe(u8, block);
-        return self.enqueue(.{ .open = .{ .arena = arena, .generation = generation, .session_id = session, .blocks = ids, .mode = mode } });
+        return self.enqueue(.{ .open = .{ .arena = arena, .session_id = session, .blocks = ids, .mode = mode } });
     }
 
-    fn enqueueResize(ctx: *anyopaque, generation: u64, index: usize, size: ui.RunCtx.Size) ui.RunCtx.RunCtxError!void {
+    fn enqueueResize(ctx: *anyopaque, session: []const u8, block: []const u8, size: ui.RunCtx.Size) ui.RunCtx.RunCtxError!void {
         const self: *App = @ptrCast(@alignCast(ctx));
-        return self.enqueue(.{ .resize = .{ .generation = generation, .index = index, .size = size } });
+        const key = try ui.PaneKey.fromParts(self.alloc, session, block);
+        errdefer key.deinit(self.alloc);
+        return self.enqueue(.{ .resize = .{ .key = key, .alloc = self.alloc, .size = size } });
     }
 
     fn enqueueKey(ctx: *anyopaque, session_id: []const u8, block_id: []const u8, key: rex.protocol.KeyEvent) ui.RunCtx.RunCtxError!void {
@@ -280,17 +286,17 @@ const App = struct {
             switch (command) {
                 .open => |window| {
                     if (window.mode == .retire) {
-                        inbox.putOne(self.io, .{ .retire = window.generation }) catch return;
-                        if (active) |*old| if (old.generation == window.generation) {
-                            old.arena.deinit();
-                            active = null;
-                        };
+                        for (window.blocks) |block| {
+                            const key = ui.PaneKey.fromParts(self.alloc, window.session_id, block) catch return;
+                            inbox.putOne(self.io, .{ .retire = key }) catch {
+                                key.deinit(self.alloc);
+                                return;
+                            };
+                        }
                         continue;
                     }
                     if (window.mode == .subscribe) {
-                        self.openReaders(updates, inbox, window) catch |err| {
-                            postPaneFailure(self.io, updates, window.generation, err) catch return;
-                        };
+                        self.openReaders(updates, inbox, window) catch |err| reportFailure(self.io, updates, err);
                         continue;
                     }
                     if (active) |*old| old.arena.deinit();
@@ -298,23 +304,26 @@ const App = struct {
                     moved = true;
                     if (window.blocks.len == 0) continue;
                     const client = self.sessionClient(window.session_id) catch |err| {
-                        postPaneFailure(self.io, updates, window.generation, err) catch return;
+                        self.postPaneFailure(updates, window.session_id, window.blocks[0], err) catch return;
                         continue;
                     };
                     callChecked(client, protocol.SessionOwnBlock, .{ .session_id = window.session_id, .block_ids = window.blocks, .mode = if (window.mode == .take) .take else .request }) catch |err| {
-                        postPaneFailure(self.io, updates, window.generation, err) catch return;
+                        self.postPaneFailure(updates, window.session_id, window.blocks[0], err) catch return;
                         if (err != error.RexRejectedRequest) return;
                     };
                 },
                 .resize => |r| {
                     const window = active orelse continue;
-                    if (r.generation != window.generation or r.index >= window.blocks.len) continue;
+                    if (!std.mem.eql(u8, window.session_id, r.key.session())) continue;
+                    for (window.blocks) |block| {
+                        if (std.mem.eql(u8, block, r.key.block())) break;
+                    } else continue;
                     callChecked(self.clients.get(window.session_id) orelse continue, protocol.TerminalResize, .{
                         .session_id = window.session_id,
-                        .block_id = window.blocks[r.index],
+                        .block_id = r.key.block(),
                         .args = .{ .columns = r.size.columns, .rows = r.size.rows, .cell_width_px = r.size.cell_width_px, .cell_height_px = r.size.cell_height_px },
                     }) catch |err| {
-                        postPaneFailure(self.io, updates, r.generation, err) catch return;
+                        self.postPaneFailure(updates, window.session_id, r.key.block(), err) catch return;
                         if (err != error.RexRejectedRequest) return;
                     };
                 },
@@ -324,7 +333,7 @@ const App = struct {
                     for (window.blocks) |id| {
                         if (std.mem.eql(u8, id, queued.params.block_id orelse break)) {
                             callChecked(self.clients.get(window.session_id) orelse continue, protocol.ClientKey, queued.params) catch |err| {
-                                postPaneFailure(self.io, updates, window.generation, err) catch return;
+                                self.postPaneFailure(updates, window.session_id, id, err) catch return;
                                 if (err != error.RexRejectedRequest) return;
                             };
                             break;
@@ -336,17 +345,17 @@ const App = struct {
     }
 
     fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, window: WindowRequest) !void {
-        for (window.blocks, 0..) |block_id, index| {
+        for (window.blocks) |block_id| {
             const ticket = self.paneTicket(window.session_id, block_id) catch |err| {
-                try postPaneFailure(self.io, updates, window.generation, err);
-                if (err == error.RexRejectedRequest) continue;
-                return err;
+                if (err == error.Canceled) return err;
+                try self.postPaneFailure(updates, window.session_id, block_id, err);
+                continue;
             };
             defer ticket.deinit();
 
-            const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, window.generation, index, window.session_id, block_id, ticket.value.ticket) catch |err| {
+            const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, window.session_id, block_id, ticket.value.ticket) catch |err| {
                 if (err == error.Canceled) return err;
-                try postPaneFailure(self.io, updates, window.generation, err);
+                try self.postPaneFailure(updates, window.session_id, block_id, err);
                 continue;
             };
             errdefer pane.destroy();

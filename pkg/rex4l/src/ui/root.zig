@@ -22,11 +22,10 @@ pub const PaneUpdate = union(enum) {
     snapshot: Snapshot,
     output: struct { key: PaneKey, bytes: []u8 },
     resize: struct { key: PaneKey, size: RunCtx.Size },
-    pane_failed: struct { generation: u64, err: anyerror },
+    pane_failed: struct { key: PaneKey, err: anyerror },
     failed: anyerror,
 
     pub const Snapshot = struct {
-        generation: u64,
         storage: []u8,
         bytes: []const u8,
         session_id: []const u8,
@@ -45,7 +44,8 @@ pub const PaneUpdate = union(enum) {
                 alloc.free(output.bytes);
             },
             .resize => |r| r.key.deinit(alloc),
-            .failed, .pane_failed => {},
+            .pane_failed => |f| f.key.deinit(alloc),
+            .failed => {},
         }
     }
 };
@@ -91,7 +91,7 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
 
         switch (update) {
             .sessions => |overview| window.showSessions(ctx.alloc, ctx.run_ctx, overview) catch |err| window.showError(err),
-            .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.generation, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
+            .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
             .output => |out| if (window.terminal(out.key)) |t| {
                 t.replica.emulator.feed(out.bytes);
                 if (t.view) |view| view.didFeed(out.bytes);
@@ -100,7 +100,7 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
                 t.replica.resize(r.size) catch |err| window.showError(err);
                 if (t.view) |view| view.didResize();
             },
-            .pane_failed => |failure| if (window.active_window != null and window.active_window.?.attachment == failure.generation) window.showError(failure.err),
+            .pane_failed => |failure| if (window.isActivePane(failure.key)) window.showError(failure.err),
             .failed => |err| window.showError(err),
         }
     }
