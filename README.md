@@ -1,6 +1,6 @@
 # Rex4L
 
-Linux client for the Rex multiplexer, built with Zig and GTK4.
+Linux and macOS client for the Rex multiplexer, built with Zig and GTK4.
 
 ## Development
 
@@ -9,6 +9,19 @@ nix develop
 zig build
 zig build run
 ```
+
+## Native macOS development
+
+Install the Xcode command line tools (`xcode-select --install`), Zig 0.17.0, and the Homebrew dependencies:
+
+```sh
+brew install gtk4 pkgconf
+zig build
+zig build test
+zig build run
+```
+
+Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
 ## Nix package
 

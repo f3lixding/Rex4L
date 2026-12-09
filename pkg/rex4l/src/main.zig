@@ -2,11 +2,20 @@ const std = @import("std");
 const Rex4L = @import("Rex4L");
 
 pub fn main(init: std.process.Init) !void {
-    const runtime_dir = init.environ_map.get("XDG_RUNTIME_DIR") orelse return error.MissingXdgRuntimeDir;
-    const socket_path = try std.fs.path.join(init.arena.allocator(), &.{ runtime_dir, "rex", "server.sock" });
+    const socket_path = init.environ_map.get("REX4L_SOCKET") orelse blk: {
+        const alloc = init.arena.allocator();
+        if (init.environ_map.get("XDG_RUNTIME_DIR")) |runtime_dir|
+            break :blk try std.fs.path.join(alloc, &.{ runtime_dir, "rex", "server.sock" });
+        if (@import("builtin").os.tag == .macos) {
+            if (init.environ_map.get("HOME")) |home|
+                break :blk try std.fs.path.join(alloc, &.{ home, "Library", "Application Support", "rex", "server.sock" });
+        }
+        std.log.err("Set REX4L_SOCKET to the Rex server's Unix socket path", .{});
+        return error.MissingRexSocketPath;
+    };
 
-    const globals = @import("ghostty-core").globals;
-    try globals.init(.{ .tool = init.minimal });
-    defer globals.deinit();
+    const use_globals = @import("builtin").os.tag != .macos;
+    if (use_globals) try @import("ghostty-core").globals.init(.{ .tool = init.minimal });
+    defer if (use_globals) @import("ghostty-core").globals.deinit();
     try Rex4L.run(init.io, init.gpa, socket_path);
 }

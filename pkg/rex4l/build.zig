@@ -25,8 +25,8 @@ pub fn build(b: *std.Build) void {
     else
         b.dependency("ghostty_renderer", .{ .target = target, .optimize = optimize });
     const vt = renderer.module("ghostty-core");
-    const gpu_test = renderer.builder.top_level_steps.get("test-ghostty-gpu").?;
-    b.step("test-ghostty-gpu", gpu_test.description).dependOn(&gpu_test.step);
+    if (renderer.builder.top_level_steps.get("test-ghostty-gpu")) |gpu_test|
+        b.step("test-ghostty-gpu", gpu_test.description).dependOn(&gpu_test.step);
 
     const tutorial_run = registerTutorialTargets(
         b,
@@ -36,6 +36,7 @@ pub fn build(b: *std.Build) void {
     ) catch |err| std.debug.panic("could not register GTK tutorials: {s}", .{@errorName(err)});
 
     const mod = b.addModule("Rex4L", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
+    mod.link_libc = true;
     addGTKToModule(mod, bindings);
     mod.addImport("ghostty-renderer", renderer.module("ghostty-renderer"));
     mod.addImport("ghostty-vt", vt);

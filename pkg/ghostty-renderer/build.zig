@@ -4,8 +4,13 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
-    const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = false, .@"app-runtime" = .none, .@"emit-docs" = false, .simd = false });
-    const core = @import("core_build.zig").core(b, ghostty);
+    const macos = target.result.os.tag == .macos;
+    if (macos) {
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        for ([_][]const u8{ "gtk4", "cairo1" }) |name| normalizeMacLibraries(b, bindings.module(name), &seen);
+    }
+    const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = macos, .@"app-runtime" = .none, .@"emit-docs" = false, .simd = false });
+    const core = if (macos) ghostty.module("ghostty-vt") else @import("core_build.zig").core(b, ghostty);
 
     b.modules.put(b.allocator, "ghostty-core", core) catch @panic("OOM");
 
@@ -22,6 +27,9 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presentation })).step);
+    if (macos) return;
+
     const smoke = b.addExecutable(.{
         .name = "ghostty-gpu-smoke",
         .root_module = b.createModule(.{
@@ -33,5 +41,24 @@ pub fn build(b: *std.Build) void {
     });
 
     b.step("test-ghostty-gpu", "Validate Ghostty rendering using EGL").dependOn(&b.addRunArtifact(smoke).step);
-    b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presentation })).step);
+}
+
+// Zig 0.17's Mach-O linker emits duplicate load commands when multiple
+// pkg-config packages expand to the same -l flag. Resolve the flags first so
+// Zig can deduplicate the system library names across the module graph.
+fn normalizeMacLibraries(b: *std.Build, module: *std.Build.Module, seen: *std.AutoHashMapUnmanaged(*std.Build.Module, void)) void {
+    if ((seen.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) return;
+    const items = b.allocator.dupe(std.Build.Module.LinkObject, module.link_objects.items) catch @panic("OOM");
+    module.link_objects.clearRetainingCapacity();
+    for (items) |item| {
+        if (item == .system_lib and item.system_lib.use_pkg_config != .no) {
+            const flags = b.run(&.{ "pkg-config", "--libs-only-L", "--libs-only-l", item.system_lib.name });
+            var it = std.mem.tokenizeAny(u8, flags, " \t\r\n");
+            while (it.next()) |flag| {
+                if (std.mem.startsWith(u8, flag, "-L")) module.addLibraryPath(.{ .cwd_relative = flag[2..] });
+                if (std.mem.startsWith(u8, flag, "-l")) module.linkSystemLibrary(flag[2..], .{ .use_pkg_config = .no });
+            }
+        } else module.link_objects.append(b.allocator, item) catch @panic("OOM");
+    }
+    for (module.import_table.values()) |dep| normalizeMacLibraries(b, dep, seen);
 }

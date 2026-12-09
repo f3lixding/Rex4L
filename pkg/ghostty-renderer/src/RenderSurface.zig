@@ -18,8 +18,11 @@ pub const RenderSurface = extern struct {
     pub const Parent = gtk.Widget;
     parent_instance: Parent,
     texture: ?*gdk.Texture,
+    origin: Origin,
     trace_image_pending: u64,
     trace_image: u64,
+
+    pub const Origin = enum(c_int) { top_left, bottom_left };
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -43,10 +46,11 @@ pub const RenderSurface = extern struct {
     }
 
     /// Main thread only. The surface retains its own reference to the frame.
-    pub fn setTexture(self: *Self, texture: *gdk.Texture) void {
+    pub fn setTexture(self: *Self, texture: *gdk.Texture, origin: Origin) void {
         _ = texture.as(gobject.Object).ref();
         if (self.texture) |old| old.as(gobject.Object).unref();
         self.texture = texture;
+        self.origin = origin;
         self.asWidget().queueDraw();
     }
 
@@ -57,6 +61,7 @@ pub const RenderSurface = extern struct {
 
     fn instanceInit(self: *Self, _: *Class) callconv(.c) void {
         self.texture = null;
+        self.origin = .top_left;
         self.trace_image_pending = 0;
         self.trace_image = 0;
         self.asWidget().setOverflow(.hidden);
@@ -76,11 +81,13 @@ pub const RenderSurface = extern struct {
         const scale: f32 = @floatFromInt(@max(1, widget.getScaleFactor()));
         const css_w: f32 = @as(f32, @floatFromInt(texture.getWidth())) / scale;
         const css_h: f32 = @as(f32, @floatFromInt(texture.getHeight())) / scale;
-        // Ghostty's OpenGL memory target has its origin at the bottom left.
-        snap.save();
-        defer snap.restore();
-        snap.translate(&.{ .f_x = 0, .f_y = css_h });
-        snap.scale(1, -1);
+        const flip = self.origin == .bottom_left;
+        if (flip) {
+            snap.save();
+            snap.translate(&.{ .f_x = 0, .f_y = css_h });
+            snap.scale(1, -1);
+        }
+        defer if (flip) snap.restore();
         if (self.trace_image != 0) std.debug.print("snapshot-trace at_us={d} img={d}\n", .{ glib.getMonotonicTime(), self.trace_image });
         snap.appendTexture(texture, &.{
             .f_origin = .{ .f_x = 0, .f_y = 0 },

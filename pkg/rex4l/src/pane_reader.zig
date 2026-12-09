@@ -1,6 +1,6 @@
 //! Multiplex the open pane data sockets on one ingress worker.
 const std = @import("std");
-const linux = std.os.linux;
+const posix = std.c;
 const rex = @import("rex/root.zig");
 const ui = @import("ui/root.zig");
 const Stream = rex.TerminalStream;
@@ -17,17 +17,33 @@ pub const Inbox = struct {
     /// The channel used to communicate
     queue: std.Io.Queue(Command),
     /// The fd is used to wake the ingress worker currently polling
-    fd: linux.fd_t,
+    fd: posix.fd_t,
+    write_fd: posix.fd_t,
 
     pub fn init(storage: []Command) !Inbox {
-        const result = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
-        const err = linux.errno(result);
+        var fds: [2]posix.fd_t = undefined;
+        try check(posix.pipe(&fds));
+        errdefer for (fds) |fd| {
+            _ = posix.close(fd);
+        };
+        for (fds) |fd| {
+            try check(posix.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC)));
+            const flags = posix.fcntl(fd, posix.F.GETFL);
+            try check(flags);
+            const nonblock: c_int = @bitCast(@as(posix.O, .{ .NONBLOCK = true }));
+            try check(posix.fcntl(fd, posix.F.SETFL, flags | nonblock));
+        }
+        return .{ .queue = .init(storage), .fd = fds[0], .write_fd = fds[1] };
+    }
+
+    fn check(result: c_int) !void {
+        const err = posix.errno(result);
         if (err != .SUCCESS) return std.posix.unexpectedErrno(err);
-        return .{ .queue = .init(storage), .fd = @intCast(result) };
     }
 
     pub fn deinit(self: *Inbox) void {
-        _ = linux.close(self.fd);
+        _ = posix.close(self.write_fd);
+        _ = posix.close(self.fd);
     }
 
     pub fn close(self: *Inbox, io: std.Io) void {
@@ -41,13 +57,13 @@ pub const Inbox = struct {
     }
 
     fn wake(self: *Inbox) void {
-        const one: u64 = 1;
-        while (linux.errno(linux.write(self.fd, std.mem.asBytes(&one), @sizeOf(u64))) == .INTR) {}
+        // If the pipe is full, its existing bytes already wake the poller.
+        while (posix.errno(posix.write(self.write_fd, "\x01", 1)) == .INTR) {}
     }
 
     fn acknowledge(self: *Inbox) void {
-        var count: u64 = undefined;
-        while (linux.errno(linux.read(self.fd, std.mem.asBytes(&count), @sizeOf(u64))) == .INTR) {}
+        var bytes: [256]u8 = undefined;
+        while (posix.errno(posix.read(self.fd, &bytes, bytes.len)) == .INTR) {}
     }
 };
 
@@ -197,7 +213,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
         panes.deinit(alloc);
     }
 
-    var fds: std.ArrayList(linux.pollfd) = .empty;
+    var fds: std.ArrayList(posix.pollfd) = .empty;
     defer fds.deinit(alloc);
 
     while (true) {
@@ -233,7 +249,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
         var backpressure = false;
         fds.clearRetainingCapacity();
 
-        try fds.append(alloc, .{ .fd = inbox.fd, .events = linux.POLL.IN, .revents = 0 });
+        try fds.append(alloc, .{ .fd = inbox.fd, .events = posix.POLL.IN, .revents = 0 });
 
         while (index < panes.items.len) {
             const pane = panes.items[index];
@@ -257,19 +273,19 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
             }
             try fds.append(alloc, .{
                 .fd = if (pane.ended or blocked) -1 else pane.stream.fd(),
-                .events = if (pane.reply != null) linux.POLL.OUT else linux.POLL.IN,
+                .events = if (pane.reply != null) posix.POLL.OUT else posix.POLL.IN,
                 .revents = 0,
             });
             index += 1;
         }
 
-        const result = linux.poll(
+        const result = posix.poll(
             fds.items.ptr,
             @intCast(fds.items.len),
             if (immediate) 0 else if (backpressure) 16 else -1,
         );
 
-        switch (linux.errno(result)) {
+        switch (posix.errno(result)) {
             .SUCCESS => {},
             .INTR => continue,
             else => |err| return std.posix.unexpectedErrno(err),

@@ -136,11 +136,11 @@ pub const ControlReply = struct {
 
     /// Returns false if the socket needs another writable turn.
     pub fn flush(self: *ControlReply, socket_fd: std.posix.fd_t) !bool {
-        const linux = std.os.linux;
+        const c = std.c;
         const bytes = self.bytes[self.sent..self.len];
-        const result = linux.sendto(socket_fd, bytes.ptr, bytes.len, linux.MSG.DONTWAIT | linux.MSG.NOSIGNAL, null, 0);
-        switch (linux.errno(result)) {
-            .SUCCESS => self.sent += result,
+        const result = c.sendto(socket_fd, bytes.ptr, bytes.len, c.MSG.DONTWAIT | c.MSG.NOSIGNAL, null, 0);
+        switch (c.errno(result)) {
+            .SUCCESS => self.sent += @intCast(result),
             .AGAIN, .INTR => return false,
             else => |err| return std.posix.unexpectedErrno(err),
         }
@@ -274,15 +274,15 @@ pub fn tryReceiveBinary(self: *Self, state: *BinaryReceiver) !?BinaryEvent {
         return state.next();
     }
 
-    const linux = std.os.linux;
+    const c = std.c;
     var buf: [4096]u8 = undefined;
 
     while (true) {
-        const result = linux.recvfrom(self.socket.socket.handle, &buf, buf.len, linux.MSG.DONTWAIT, null, null);
-        switch (linux.errno(result)) {
+        const result = c.recvfrom(self.socket.socket.handle, &buf, buf.len, c.MSG.DONTWAIT, null, null);
+        switch (c.errno(result)) {
             .SUCCESS => {
                 if (result == 0) return error.EndOfStream;
-                try state.append(buf[0..result]);
+                try state.append(buf[0..@intCast(result)]);
                 return state.next();
             },
             .AGAIN => return error.WouldBlock,
@@ -345,13 +345,13 @@ fn receiveMessage(self: *Self, alloc: Allocator, limit: usize, message_opcode: u
 }
 
 test "nonblocking binary receive preserves partial frames across WouldBlock" {
-    const linux = std.os.linux;
+    const c = std.c;
     const alloc = std.testing.allocator;
     const io = std.testing.io;
-    var fds: [2]linux.fd_t = undefined;
-    const result = linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &fds);
-    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(result));
-    defer _ = linux.close(fds[1]);
+    var fds: [2]c.fd_t = undefined;
+    const result = c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds);
+    try std.testing.expectEqual(c.E.SUCCESS, c.errno(result));
+    defer _ = c.close(fds[1]);
 
     var ws: Self = undefined;
     ws.io = io;
@@ -367,12 +367,12 @@ test "nonblocking binary receive preserves partial frames across WouldBlock" {
     try std.testing.expect((try ws.tryReceiveBinary(&receiver)) == null);
     try std.testing.expectError(error.WouldBlock, ws.tryReceiveBinary(&receiver));
     const partial = "\x02a";
-    try std.testing.expectEqual(partial.len, linux.write(fds[1], partial.ptr, partial.len));
+    try std.testing.expectEqual(@as(isize, partial.len), c.write(fds[1], partial.ptr, partial.len));
     try std.testing.expect((try ws.tryReceiveBinary(&receiver)) == null);
     try std.testing.expectError(error.WouldBlock, ws.tryReceiveBinary(&receiver));
 
     const rest = "b\x89\x01p\x80\x02cd";
-    try std.testing.expectEqual(rest.len, linux.write(fds[1], rest.ptr, rest.len));
+    try std.testing.expectEqual(@as(isize, rest.len), c.write(fds[1], rest.ptr, rest.len));
     const ping = (try ws.tryReceiveBinary(&receiver)).?;
     defer ping.deinit(alloc);
     try std.testing.expectEqualStrings("p", ping.ping);

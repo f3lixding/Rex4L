@@ -7,7 +7,8 @@ const gobject = @import("gobject");
 const renderer = @import("ghostty-renderer");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
-const vt = @import("ghostty-vt");
+const macos = @import("builtin").os.tag == .macos;
+const vt = if (macos) @import("MacPane.zig") else @import("ghostty-vt");
 const Replica = @import("Replica.zig");
 const RunCtx = @import("RunCtx.zig");
 
@@ -121,13 +122,13 @@ fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
 
     const start = if (self.trace_frames) glib.getMonotonicTime() else 0;
     self.presentFrame() catch |err| {
-        if (!self.render_failed) std.log.err("Ghostty shader frame failed: {t}", .{err});
+        if (!self.render_failed) std.log.err("Terminal frame failed: {t}", .{err});
         self.render_failed = true;
         return 0;
     };
 
     self.render_failed = false;
-    if (self.trace_frames) if (self.pane) |*pane| {
+    if (!macos and self.trace_frames) if (self.pane) |*pane| {
         const end = glib.getMonotonicTime();
         const wake = pane.renderer.animationWake();
         std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
@@ -151,6 +152,7 @@ pub fn cellSize(self: *Self, scale: c_int) ![2]c_int {
         self.pane = next;
         self.pane_scale = scale;
     }
+    if (macos) return self.pane.?.cell;
     const cell = self.pane.?.renderer.size.cell;
     return .{ @intCast(cell.width), @intCast(cell.height) };
 }
@@ -169,10 +171,11 @@ fn presentFrame(self: *Self) !void {
     const texture = try renderer.memoryTexture(alloc, w, h, pixels);
     defer texture.as(gobject.Object).unref();
     if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
-    self.surface.setTexture(texture);
+    // Cairo frames are top-down; Ghostty's OpenGL readback is bottom-up.
+    self.surface.setTexture(texture, if (macos) .top_left else .bottom_left);
     if (!self.has_frame) {
         self.has_frame = true;
-        std.log.debug("Presented first GPU terminal frame ({d}×{d})", .{ w, h });
+        std.log.debug("Presented first terminal frame ({d}×{d})", .{ w, h });
     }
 }
 
@@ -193,7 +196,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     views -= 1;
 
     if (views == 0) {
-        if (gpu) |*instance| instance.deinit();
+        if (!macos) if (gpu) |*instance| instance.deinit();
         gpu = null;
     }
 }
