@@ -26,6 +26,7 @@ pub const Inbox = struct {
         errdefer for (fds) |fd| {
             _ = posix.close(fd);
         };
+
         for (fds) |fd| {
             try check(posix.fcntl(fd, posix.F.SETFD, @as(c_int, posix.FD_CLOEXEC)));
             const flags = posix.fcntl(fd, posix.F.GETFL);
@@ -33,6 +34,7 @@ pub const Inbox = struct {
             const nonblock: c_int = @bitCast(@as(posix.O, .{ .NONBLOCK = true }));
             try check(posix.fcntl(fd, posix.F.SETFL, flags | nonblock));
         }
+
         return .{ .queue = .init(storage), .fd = fds[0], .write_fd = fds[1] };
     }
 
@@ -150,9 +152,11 @@ pub const Pane = struct {
 
     fn message(self: *Pane, bytes: []const u8) !void {
         if (self.have_snapshot) return self.filter.dispatch(self.alloc, bytes, self);
+
         const end = (try self.snapshot.push(self.alloc, bytes)) orelse return;
         const snapshot = self.snapshot.bytes.items;
         const storage = try std.mem.concat(self.alloc, u8, &.{ snapshot[0..end], self.ids });
+
         self.pending.append(self.alloc, .{ .snapshot = .{
             .storage = storage,
             .bytes = storage[0..end],
@@ -162,8 +166,10 @@ pub const Pane = struct {
             self.alloc.free(storage);
             return err;
         };
+
         self.have_snapshot = true;
         defer self.snapshot.deinit(self.alloc);
+
         try self.filter.dispatch(self.alloc, snapshot[end..], self);
     }
 
@@ -228,6 +234,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
                 command_budget_hit = false;
                 break;
             }
+
             switch (item[0]) {
                 .retire => |id| {
                     defer id.deinit(alloc);
@@ -237,6 +244,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
                         if (panes.items[i].session_len == id.split and std.mem.eql(u8, panes.items[i].ids, id.storage)) panes.swapRemove(i).destroy();
                     }
                 },
+
                 .add => |pane| {
                     errdefer pane.destroy();
                     try panes.append(alloc, pane);
@@ -246,6 +254,8 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
 
         var index: usize = 0;
         var immediate = command_budget_hit;
+        // This ultimately affects how long we wait when we poll
+        // The truthy value of this denotes that there are pending items that the GTK layer has not yet processed
         var backpressure = false;
         fds.clearRetainingCapacity();
 
@@ -259,10 +269,12 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
                 pane.destroy();
                 continue;
             }
+
             if (drained and pane.ready and pane.reply == null) {
                 // One receive step per pane per pass, including buffered frames.
                 pane.receive(io) catch |err| try pane.fail(err);
             }
+
             const blocked = pane.pending.items.len != pane.sent;
             if (blocked) {
                 // Try newly produced updates on the next pass; retry a full
@@ -271,11 +283,13 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
             } else if (pane.ready and !pane.ended and pane.reply == null) {
                 immediate = true;
             }
+
             try fds.append(alloc, .{
                 .fd = if (pane.ended or blocked) -1 else pane.stream.fd(),
                 .events = if (pane.reply != null) posix.POLL.OUT else posix.POLL.IN,
                 .revents = 0,
             });
+
             index += 1;
         }
 
@@ -293,11 +307,13 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
 
         for (panes.items, fds.items[1..]) |pane, fd| {
             if (fd.revents == 0) continue;
+
             if (pane.reply) |*reply| {
                 const done = reply.flush(fd.fd) catch |err| {
                     try pane.fail(err);
                     continue;
                 };
+
                 if (done) {
                     pane.reply = null;
                     if (pane.closing) try pane.fail(error.WebSocketClosed);

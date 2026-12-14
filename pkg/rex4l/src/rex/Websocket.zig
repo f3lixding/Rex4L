@@ -139,11 +139,13 @@ pub const ControlReply = struct {
         const c = std.c;
         const bytes = self.bytes[self.sent..self.len];
         const result = c.sendto(socket_fd, bytes.ptr, bytes.len, c.MSG.DONTWAIT | c.MSG.NOSIGNAL, null, 0);
+
         switch (c.errno(result)) {
             .SUCCESS => self.sent += @intCast(result),
             .AGAIN, .INTR => return false,
             else => |err| return std.posix.unexpectedErrno(err),
         }
+
         return self.sent == self.len;
     }
 };

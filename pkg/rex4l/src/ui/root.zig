@@ -18,13 +18,21 @@ const UiContext = struct {
 
 pub const PaneKey = @import("PaneKey.zig");
 pub const PaneUpdate = union(enum) {
+    /// Updated session list and block layouts from the server.
     sessions: SessionOverview,
+    /// The server confirmed that the block closed.
     block_closed: PaneKey,
+    /// The data socket closed; the block may still exist on the server.
     stream_closed: PaneKey,
+    /// Initial terminal state for a newly subscribed block.
     snapshot: Snapshot,
+    /// Incremental terminal bytes to feed into the pane's emulator.
     output: struct { key: PaneKey, bytes: []u8 },
+    /// New terminal and cell dimensions reported by the server.
     resize: struct { key: PaneKey, size: RunCtx.Size },
+    /// Error to display only if the affected pane is still active.
     pane_failed: struct { key: PaneKey, err: anyerror },
+    /// Error to display regardless of which panes are active.
     failed: anyerror,
 
     pub const Snapshot = struct {

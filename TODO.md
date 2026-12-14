@@ -4,6 +4,7 @@
 ## Ingress 
 - [ ] Implement a work stealing system for ingress workers
 - [ ] Performance benchmarks
+- [ ] run function fds array optimization
 
 ## Config layer
 - [ ] Codify config data structure

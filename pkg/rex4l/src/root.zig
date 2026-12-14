@@ -107,10 +107,14 @@ const App = struct {
 
     /// This is the entry point of the app. It does the following:
     /// - A control worker thread owns the Rex connection and is the main control loop.
+    /// - An egress worker to transport GTK events into server events for the server
     /// - GTK runs on the main thread.
     pub fn run(self: *App) !void {
+        // A queue for events to be ingested by GTK UI thread
+        // It is being written to by all other threads
         var storage: [4]ui.PaneUpdate = undefined;
         var updates = ui.PaneQueue.init(&storage);
+
         var command_storage: [64]Command = undefined;
         self.commands = CommandQueue.init(&command_storage);
 
@@ -141,12 +145,16 @@ const App = struct {
             } else |_| {}
         }
 
+        // This thread is in charge of receiving metadata about various sessions
+        // It is also through here that layout information is conveyed from the server to the client (via writing to updates queue)
         var discovery = try self.io.concurrent(watchSessions, .{ self, &updates });
         defer {
             updates.close(self.io);
             discovery.cancel(self.io);
         }
 
+        // This thread is in charge of processing incoming packets from the server
+        // This is mainly done with the help of `pane_reader`
         var ingress_fut = try self.io.concurrent(ingress, .{ self, &reader_inbox, &updates });
         defer {
             reader_inbox.close(self.io);
@@ -154,6 +162,8 @@ const App = struct {
             ingress_fut.cancel(self.io);
         }
 
+        // This thread is in charge of processing what goes to the server
+        // Main channel of input into this thread is via writing to its commands field, which is via App's enqueue* methods
         var egress_fut = try self.io.concurrent(egress, .{ self, &reader_inbox, &updates });
         defer {
             self.commands.close(self.io);
@@ -161,6 +171,8 @@ const App = struct {
             egress_fut.cancel(self.io);
         }
 
+        // Main ui thread
+        // GTK lives here
         ui.run(.{ .ptr = self, .vtable = &ui_commands }, self.io, self.alloc, &updates);
     }
 
@@ -188,16 +200,21 @@ const App = struct {
         // different socket: Client.call discards interleaved unsolicited events.
         const events = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer events.deinit();
+
         try callChecked(events, protocol.SessionAttachAll, .{ .event_scope = .all });
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
+
         try callChecked(client, protocol.SessionAttachAll, .{ .event_scope = .session });
         var previous: ?u64 = null;
         try self.discoverSessions(client, updates, &previous);
+
         while (true) {
             const message = try events.receive();
             defer message.deinit();
+
             if (message.value != .event) continue;
+
             switch (protocol.LayoutEvent.classify(message.value.event)) {
                 .ignore => {},
                 .refresh => try self.discoverSessions(client, updates, &previous),
@@ -306,6 +323,7 @@ const App = struct {
     fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
         defer self.commands.close(self.io);
         var active: ?WindowRequest = null;
+
         defer if (active) |*window| window.arena.deinit();
         defer inbox.close(self.io);
 
@@ -327,6 +345,7 @@ const App = struct {
                         }
                         continue;
                     }
+
                     if (window.mode == .retire) {
                         for (window.blocks) |block| {
                             const key = ui.PaneKey.fromParts(self.alloc, window.session_id, block) catch return;
@@ -337,23 +356,29 @@ const App = struct {
                         }
                         continue;
                     }
+
                     if (window.mode == .subscribe) {
                         self.openReaders(updates, inbox, window) catch |err| reportFailure(self.io, updates, err);
                         continue;
                     }
+
                     if (active) |*old| old.arena.deinit();
                     active = window;
                     moved = true;
+
                     if (window.blocks.len == 0) continue;
+
                     const client = self.sessionClient(window.session_id) catch |err| {
                         self.postPaneFailure(updates, window.session_id, window.blocks[0], err) catch return;
                         continue;
                     };
+
                     callChecked(client, protocol.SessionOwnBlock, .{ .session_id = window.session_id, .block_ids = window.blocks, .mode = if (window.mode == .take) .take else .request }) catch |err| {
                         self.postPaneFailure(updates, window.session_id, window.blocks[0], err) catch return;
                         if (err != error.RexRejectedRequest) return;
                     };
                 },
+
                 .resize => |r| {
                     const window = active orelse continue;
                     if (!std.mem.eql(u8, window.session_id, r.key.session())) continue;
@@ -369,6 +394,7 @@ const App = struct {
                         if (err != error.RexRejectedRequest) return;
                     };
                 },
+
                 .key => |queued| {
                     const window = active orelse continue;
                     if (!std.mem.eql(u8, window.session_id, queued.params.session_id)) continue;
