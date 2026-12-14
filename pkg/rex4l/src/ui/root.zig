@@ -104,7 +104,7 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
             .block_closed => |key| window.blockClosed(key),
             // The data socket can close before block_closed arrives on control.
             // Don't turn an intentional removal into a transport error.
-            .stream_closed => |key| if (window.isActivePane(key)) ctx.run_ctx.openWindow(key.session(), &.{key.block()}, .verify_stream_close) catch |err| window.showError(err),
+            .stream_closed => |key| if (window.isActivePane(key)) ctx.run_ctx.dispatch(.{ .session_id = key.session() }, .{ .open_window = .{ .blocks = &.{key.block()}, .mode = .verify_stream_close } }) catch |err| window.showError(err),
             .sessions => |overview| window.showSessions(ctx.alloc, ctx.run_ctx, overview) catch |err| window.showError(err),
             .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
             .output => |out| if (window.terminal(out.key)) |t| {

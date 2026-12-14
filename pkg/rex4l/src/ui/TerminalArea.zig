@@ -160,7 +160,7 @@ fn place(self: *Self, index: usize) void {
     };
     if (slot.last_size) |old| if (std.meta.eql(old, size)) return;
     if (view.closed) return;
-    self.run_ctx.resizePane(view.session_id, view.block_id, size) catch return;
+    self.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .resize_terminal = size }) catch return;
     slot.last_size = size;
 }
 

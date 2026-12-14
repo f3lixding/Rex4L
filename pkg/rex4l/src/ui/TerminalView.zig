@@ -251,7 +251,7 @@ fn onKeyPressed(
 }
 
 fn queueKey(self: *Self, event: @import("../rex/root.zig").protocol.KeyEvent) c_int {
-    self.run_ctx.sendKey(self.session_id, self.block_id, event) catch |err| {
+    self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, .{ .send_key = event }) catch |err| {
         std.log.debug("could not queue terminal key: {s}", .{@errorName(err)});
         return 0;
     };

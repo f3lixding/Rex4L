@@ -159,14 +159,14 @@ pub const MainWindow = extern struct {
             ids[n] = pane.id;
             n += 1;
         }
-        try ctx.run_ctx.openWindow(row.session_id, ids[0..n], mode);
+        try ctx.run_ctx.dispatch(.{ .session_id = row.session_id }, .{ .open_window = .{ .blocks = ids[0..n], .mode = mode } });
     }
 
     fn subscribe(self: *Self, row: *const SessionSidebar.WindowRow) !void {
         const ctx = self.context orelse return;
         for (row.panes, row.subscribed, row.closed) |p, *subscribed, closed| {
             if (subscribed.* or closed) continue;
-            try ctx.run_ctx.openWindow(row.session_id, &.{p.id}, .subscribe);
+            try ctx.run_ctx.dispatch(.{ .session_id = row.session_id }, .{ .open_window = .{ .blocks = &.{p.id}, .mode = .subscribe } });
             subscribed.* = true;
         }
     }
@@ -174,7 +174,7 @@ pub const MainWindow = extern struct {
     pub fn subscribeNext(self: *Self) void {
         const ctx = self.context orelse return;
         while (ctx.retired.getLastOrNull()) |id| {
-            ctx.run_ctx.openWindow(id.session(), &.{id.block()}, .retire) catch return;
+            ctx.run_ctx.dispatch(.{ .session_id = id.session() }, .{ .open_window = .{ .blocks = &.{id.block()}, .mode = .retire } }) catch return;
             ctx.retired.pop().?.deinit(ctx.alloc);
         }
         var cursor = self.windows;

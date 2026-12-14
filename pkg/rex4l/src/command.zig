@@ -1,0 +1,223 @@
+//! App commands shared by GTK, bindings, the palette, and scripts. Not Rex wire methods.
+const std = @import("std");
+
+pub const Direction = enum { left, right, up, down };
+pub const Step = enum { next, previous };
+pub const Target = union(enum) { next, previous, last, id: []const u8 };
+pub const WindowTarget = union(enum) { next, previous, last, id: []const u8, index: usize };
+
+/// Capture the origin before crossing threads. Global actions need no origin.
+pub const Context = struct {
+    session_id: ?[]const u8 = null,
+    window_id: ?[]const u8 = null,
+    block_id: ?[]const u8 = null,
+};
+
+pub const OpenMode = enum { subscribe, retire, verify_stream_close, request, take };
+pub const WindowRequest = struct { blocks: []const []const u8, mode: OpenMode };
+pub const Size = struct { columns: u16, rows: u16, cell_width_px: u16, cell_height_px: u16 };
+
+pub const Command = union(enum) {
+    send_key: @import("rex/protocol.zig").KeyEvent,
+    resize_terminal: Size,
+    open_window: WindowRequest,
+
+    pane_focus: Direction,
+    pane_select: Target,
+    pane_move: Direction,
+    pane_swap: Direction,
+    pane_resize: struct { direction: Direction, cells: ?u16 = null },
+    pane_split: struct { direction: Direction, ratio: ?f64 = null },
+    pane_toggle_zoom,
+    pane_close,
+    pane_pick,
+    pane_rename: []const u8,
+    pane_break_to_window,
+    pane_join_window: []const u8,
+    pane_take_ownership,
+
+    layout_equalize,
+    layout_cycle: Step,
+    layout_apply: []const u8,
+    layout_rotate: enum { clockwise, counterclockwise },
+    layout_toggle_split_axis,
+
+    window_select: WindowTarget,
+    window_new,
+    window_rename: []const u8,
+    window_close,
+    window_move: enum { left, right },
+    window_pick,
+    window_move_to_session: []const u8,
+    window_toggle_synchronized_input,
+
+    session_select: Target,
+    session_new,
+    session_rename: []const u8,
+    session_detach,
+    session_pick,
+    session_close,
+
+    sidebar_toggle,
+    sidebar_focus,
+    sidebar_select: Step,
+    sidebar_activate,
+    sidebar_toggle_session,
+    terminal_focus,
+    palette_open,
+    config_reload,
+    scroll_lines: i32,
+    scroll_pages: i32,
+    scroll_top,
+    scroll_bottom,
+    copy_mode_enter,
+    copy_mode_exit,
+    selection_start,
+    selection_clear,
+    clipboard_copy,
+    clipboard_paste,
+    search_open,
+    search_next,
+    search_previous,
+    search_close,
+    input_send_prefix,
+    input_send_key: []const u8,
+    input_send_text: []const u8,
+    input_enter_mode: []const u8,
+    input_cancel,
+    app_toggle_fullscreen,
+    app_quit,
+    font_increase,
+    font_decrease,
+    font_reset,
+
+    /// First handler, not necessarily the only one (e.g. paste reads GTK first).
+    pub fn destination(self: Command) enum { ui, rex } {
+        return switch (self) {
+            .send_key,
+            .resize_terminal,
+            .open_window,
+            .pane_move,
+            .pane_swap,
+            .pane_resize,
+            .pane_split,
+            .pane_toggle_zoom,
+            .pane_close,
+            .pane_rename,
+            .pane_break_to_window,
+            .pane_join_window,
+            .pane_take_ownership,
+            .layout_equalize,
+            .layout_cycle,
+            .layout_apply,
+            .layout_rotate,
+            .layout_toggle_split_axis,
+            .window_new,
+            .window_rename,
+            .window_close,
+            .window_move,
+            .window_move_to_session,
+            .session_new,
+            .session_rename,
+            .session_detach,
+            .session_close,
+            .input_send_key,
+            .input_send_text,
+            => .rex,
+
+            .pane_focus,
+            .pane_select,
+            .pane_pick,
+            .window_select,
+            .window_pick,
+            .window_toggle_synchronized_input,
+            .session_select,
+            .session_pick,
+            .sidebar_toggle,
+            .sidebar_focus,
+            .sidebar_select,
+            .sidebar_activate,
+            .sidebar_toggle_session,
+            .terminal_focus,
+            .palette_open,
+            .config_reload,
+            .scroll_lines,
+            .scroll_pages,
+            .scroll_top,
+            .scroll_bottom,
+            .copy_mode_enter,
+            .copy_mode_exit,
+            .selection_start,
+            .selection_clear,
+            .clipboard_copy,
+            .clipboard_paste,
+            .search_open,
+            .search_next,
+            .search_previous,
+            .search_close,
+            .input_send_prefix,
+            .input_enter_mode,
+            .input_cancel,
+            .app_toggle_fullscreen,
+            .app_quit,
+            .font_increase,
+            .font_decrease,
+            .font_reset,
+            => .ui,
+        };
+    }
+};
+
+/// Queue entries own all strings, including IDs borrowed from GTK rows.
+pub const QueuedCommand = struct {
+    arena: std.heap.ArenaAllocator,
+    context: Context,
+    command: Command,
+
+    pub fn init(alloc: std.mem.Allocator, context: Context, command: Command) !QueuedCommand {
+        switch (command) {
+            .send_key, .resize_terminal => if (context.session_id == null or context.block_id == null) return error.MissingTarget,
+            .open_window => if (context.session_id == null) return error.MissingTarget,
+            else => {},
+        }
+
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        errdefer arena.deinit();
+
+        const a = arena.allocator();
+
+        var origin = context;
+        inline for (.{ "session_id", "window_id", "block_id" }) |field| {
+            if (@field(context, field)) |id| @field(origin, field) = try a.dupe(u8, id);
+        }
+
+        var owned = command;
+        switch (owned) {
+            .send_key => |*key| {
+                inline for (.{ "key", "text", "mods", "consumed_mods" }) |field| {
+                    @field(key, field) = try a.dupe(u8, @field(key, field));
+                }
+            },
+
+            .open_window => |*window| {
+                const blocks = try a.alloc([]const u8, window.blocks.len);
+                for (blocks, window.blocks) |*id, block| id.* = try a.dupe(u8, block);
+                window.blocks = blocks;
+            },
+
+            inline .pane_select, .window_select, .session_select => |*target| {
+                if (target.* == .id) target.id = try a.dupe(u8, target.id);
+            },
+
+            inline else => |*value| {
+                if (@TypeOf(value.*) == []const u8) value.* = try a.dupe(u8, value.*);
+            },
+        }
+
+        return .{ .arena = arena, .context = origin, .command = owned };
+    }
+
+    pub fn deinit(self: *QueuedCommand) void {
+        self.arena.deinit();
+    }
+};

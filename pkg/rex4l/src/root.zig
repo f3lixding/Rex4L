@@ -4,63 +4,9 @@ const terminal = @import("terminal/root.zig");
 const rex = @import("rex/root.zig");
 const pane_reader = @import("pane_reader.zig");
 
-const KeyParams = rex.protocol.ClientKey.Params;
-
-const WindowRequest = struct {
-    arena: std.heap.ArenaAllocator,
-    session_id: []const u8,
-    blocks: []const []const u8,
-    mode: ui.RunCtx.OpenMode,
-};
-
-const Command = union(enum) {
-    key: QueuedKey,
-    open: WindowRequest,
-    resize: struct { key: ui.PaneKey, alloc: std.mem.Allocator, size: ui.RunCtx.Size },
-
-    fn deinit(self: *Command) void {
-        switch (self.*) {
-            .key => |*key| key.arena.deinit(),
-            .open => |*window| window.arena.deinit(),
-            .resize => |r| r.key.deinit(r.alloc),
-        }
-    }
-};
-
-const CommandQueue = std.Io.Queue(Command);
-
-const QueuedKey = struct {
-    arena: std.heap.ArenaAllocator,
-    params: KeyParams,
-
-    // We need to copy all the info with regards to an input event here This is
-    // because the originator of the input event (i.e. TerminalView) might not
-    // hold onto these value for long enough
-    fn init(alloc: std.mem.Allocator, session_id: []const u8, block_id: []const u8, key: rex.protocol.KeyEvent) !QueuedKey {
-        var arena = std.heap.ArenaAllocator.init(alloc);
-        errdefer arena.deinit();
-
-        const a = arena.allocator();
-
-        var owned_key = key;
-        owned_key.key = try a.dupe(u8, key.key);
-        owned_key.text = try a.dupe(u8, key.text);
-        owned_key.mods = try a.dupe(u8, key.mods);
-        owned_key.consumed_mods = try a.dupe(u8, key.consumed_mods);
-
-        const session = try a.dupe(u8, session_id);
-        const block = try a.dupe(u8, block_id);
-
-        return .{
-            .arena = arena,
-            .params = .{
-                .session_id = session,
-                .block_id = block,
-                .key = owned_key,
-            },
-        };
-    }
-};
+pub const commands = @import("command.zig");
+const QueuedCommand = commands.QueuedCommand;
+const CommandQueue = std.Io.Queue(QueuedCommand);
 
 const App = struct {
     io: std.Io,
@@ -71,11 +17,9 @@ const App = struct {
     // the backing memory would need to initialized as a field or on the heap
     commands: CommandQueue = undefined,
 
-    const ui_commands: ui.RunCtx.VTable = .{
-        .open_window = enqueueWindow,
-        .resize_pane = enqueueResize,
-        .send_key = enqueueKey,
-    };
+    fn runCtx(self: *App) ui.RunCtx {
+        return .{ .ptr = self, .enqueue = enqueue };
+    }
 
     pub fn init(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !App {
         return .{
@@ -115,7 +59,7 @@ const App = struct {
         var storage: [4]ui.PaneUpdate = undefined;
         var updates = ui.PaneQueue.init(&storage);
 
-        var command_storage: [64]Command = undefined;
+        var command_storage: [64]QueuedCommand = undefined;
         self.commands = CommandQueue.init(&command_storage);
 
         defer {
@@ -163,7 +107,7 @@ const App = struct {
         }
 
         // This thread is in charge of processing what goes to the server
-        // Main channel of input into this thread is via writing to its commands field, which is via App's enqueue* methods
+        // All UI producers dispatch through App.enqueue.
         var egress_fut = try self.io.concurrent(egress, .{ self, &reader_inbox, &updates });
         defer {
             self.commands.close(self.io);
@@ -173,7 +117,7 @@ const App = struct {
 
         // Main ui thread
         // GTK lives here
-        ui.run(.{ .ptr = self, .vtable = &ui_commands }, self.io, self.alloc, &updates);
+        ui.run(self.runCtx(), self.io, self.alloc, &updates);
     }
 
     fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
@@ -290,51 +234,29 @@ const App = struct {
         try updates.putOne(self.io, .{ .pane_failed = .{ .key = key, .err = err } });
     }
 
-    fn enqueueWindow(ctx: *anyopaque, session_id: []const u8, blocks: []const []const u8, mode: ui.RunCtx.OpenMode) ui.RunCtx.RunCtxError!void {
+    fn enqueue(ctx: *anyopaque, origin: commands.Context, command: commands.Command) ui.RunCtx.RunCtxError!void {
         const self: *App = @ptrCast(@alignCast(ctx));
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        errdefer arena.deinit();
-        const a = arena.allocator();
-        const session = try a.dupe(u8, session_id);
-        const ids = try a.alloc([]const u8, blocks.len);
-        for (ids, blocks) |*id, block| id.* = try a.dupe(u8, block);
-        return self.enqueue(.{ .open = .{ .arena = arena, .session_id = session, .blocks = ids, .mode = mode } });
-    }
-
-    fn enqueueResize(ctx: *anyopaque, session: []const u8, block: []const u8, size: ui.RunCtx.Size) ui.RunCtx.RunCtxError!void {
-        const self: *App = @ptrCast(@alignCast(ctx));
-        const key = try ui.PaneKey.fromParts(self.alloc, session, block);
-        errdefer key.deinit(self.alloc);
-        return self.enqueue(.{ .resize = .{ .key = key, .alloc = self.alloc, .size = size } });
-    }
-
-    fn enqueueKey(ctx: *anyopaque, session_id: []const u8, block_id: []const u8, key: rex.protocol.KeyEvent) ui.RunCtx.RunCtxError!void {
-        const self: *App = @ptrCast(@alignCast(ctx));
-        var queued = try QueuedKey.init(self.alloc, session_id, block_id, key);
-        errdefer queued.arena.deinit();
-        return self.enqueue(.{ .key = queued });
-    }
-
-    fn enqueue(self: *App, command: Command) ui.RunCtx.RunCtxError!void {
-        const count = self.commands.putUncancelable(self.io, &.{command}, 0) catch return error.ShuttingDown;
+        var queued = try QueuedCommand.init(self.alloc, origin, command);
+        errdefer queued.deinit();
+        const count = self.commands.putUncancelable(self.io, &.{queued}, 0) catch return error.ShuttingDown;
         if (count == 0) return error.QueueFull;
     }
 
     fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
         defer self.commands.close(self.io);
-        var active: ?WindowRequest = null;
-
-        defer if (active) |*window| window.arena.deinit();
+        var active: ?QueuedCommand = null;
+        defer if (active) |*window| window.deinit();
         defer inbox.close(self.io);
 
         while (true) {
-            var command = self.commands.getOne(self.io) catch return;
+            var queued = self.commands.getOne(self.io) catch return;
             var moved = false;
-            defer if (!moved) command.deinit();
+            defer if (!moved) queued.deinit();
 
             const protocol = rex.protocol;
-            switch (command) {
-                .open => |window| {
+            switch (queued.command) {
+                .open_window => |request| {
+                    const window = .{ .session_id = queued.context.session_id.?, .blocks = request.blocks, .mode = request.mode };
                     if (window.mode == .verify_stream_close) {
                         for (window.blocks) |block| {
                             const exists = self.hasBlock(window.session_id, block) catch |err| {
@@ -358,12 +280,12 @@ const App = struct {
                     }
 
                     if (window.mode == .subscribe) {
-                        self.openReaders(updates, inbox, window) catch |err| reportFailure(self.io, updates, err);
+                        self.openReaders(updates, inbox, window.session_id, window.blocks) catch |err| reportFailure(self.io, updates, err);
                         continue;
                     }
 
-                    if (active) |*old| old.arena.deinit();
-                    active = window;
+                    if (active) |*old| old.deinit();
+                    active = queued;
                     moved = true;
 
                     if (window.blocks.len == 0) continue;
@@ -379,51 +301,45 @@ const App = struct {
                     };
                 },
 
-                .resize => |r| {
+                inline .resize_terminal, .send_key => |payload, tag| {
                     const window = active orelse continue;
-                    if (!std.mem.eql(u8, window.session_id, r.key.session())) continue;
-                    for (window.blocks) |block| {
-                        if (std.mem.eql(u8, block, r.key.block())) break;
+                    const session = queued.context.session_id.?;
+                    const block = queued.context.block_id.?;
+                    if (!std.mem.eql(u8, window.context.session_id.?, session)) continue;
+                    for (window.command.open_window.blocks) |id| {
+                        if (std.mem.eql(u8, id, block)) break;
                     } else continue;
-                    callChecked(self.clients.get(window.session_id) orelse continue, protocol.TerminalResize, .{
-                        .session_id = window.session_id,
-                        .block_id = r.key.block(),
-                        .args = .{ .columns = r.size.columns, .rows = r.size.rows, .cell_width_px = r.size.cell_width_px, .cell_height_px = r.size.cell_height_px },
-                    }) catch |err| {
-                        self.postPaneFailure(updates, window.session_id, r.key.block(), err) catch return;
+                    const client = self.clients.get(session) orelse continue;
+                    const result = if (tag == .send_key)
+                        callChecked(client, protocol.ClientKey, .{ .session_id = session, .block_id = block, .key = payload })
+                    else
+                        callChecked(client, protocol.TerminalResize, .{
+                            .session_id = session,
+                            .block_id = block,
+                            .args = .{ .columns = payload.columns, .rows = payload.rows, .cell_width_px = payload.cell_width_px, .cell_height_px = payload.cell_height_px },
+                        });
+                    result catch |err| {
+                        self.postPaneFailure(updates, session, block, err) catch return;
                         if (err != error.RexRejectedRequest) return;
                     };
                 },
-
-                .key => |queued| {
-                    const window = active orelse continue;
-                    if (!std.mem.eql(u8, window.session_id, queued.params.session_id)) continue;
-                    for (window.blocks) |id| {
-                        if (std.mem.eql(u8, id, queued.params.block_id orelse break)) {
-                            callChecked(self.clients.get(window.session_id) orelse continue, protocol.ClientKey, queued.params) catch |err| {
-                                self.postPaneFailure(updates, window.session_id, id, err) catch return;
-                                if (err != error.RexRejectedRequest) return;
-                            };
-                            break;
-                        }
-                    }
-                },
+                else => std.log.warn("unhandled {s} command: {s}", .{ @tagName(queued.command.destination()), @tagName(queued.command) }),
             }
         }
     }
 
-    fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, window: WindowRequest) !void {
-        for (window.blocks) |block_id| {
-            const ticket = self.paneTicket(window.session_id, block_id) catch |err| {
+    fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, session: []const u8, blocks: []const []const u8) !void {
+        for (blocks) |block_id| {
+            const ticket = self.paneTicket(session, block_id) catch |err| {
                 if (err == error.Canceled) return err;
-                try self.postPaneFailure(updates, window.session_id, block_id, err);
+                try self.postPaneFailure(updates, session, block_id, err);
                 continue;
             };
             defer ticket.deinit();
 
-            const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, window.session_id, block_id, ticket.value.ticket) catch |err| {
+            const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, session, block_id, ticket.value.ticket) catch |err| {
                 if (err == error.Canceled) return err;
-                try self.postPaneFailure(updates, window.session_id, block_id, err);
+                try self.postPaneFailure(updates, session, block_id, err);
                 continue;
             };
             errdefer pane.destroy();
@@ -449,12 +365,47 @@ pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !void 
     try app.run();
 }
 
+test "queued window owns the block list and its IDs" {
+    var id = [_]u8{'a'};
+    var blocks = [_][]const u8{&id};
+    var queued = try QueuedCommand.init(std.testing.allocator, .{ .session_id = "s" }, .{ .open_window = .{ .blocks = &blocks, .mode = .take } });
+    defer queued.deinit();
+    id[0] = 'b';
+    blocks[0] = "c";
+    try std.testing.expectEqualStrings("a", queued.command.open_window.blocks[0]);
+}
+
+test "dispatch owns command arguments and origin across the queue boundary" {
+    const io = std.testing.io;
+    var app = try App.init(io, std.testing.allocator, "");
+    defer app.deinit();
+    var storage: [2]QueuedCommand = undefined;
+    app.commands = CommandQueue.init(&storage);
+    const ctx = app.runCtx();
+    var id = [_]u8{'a'};
+    try ctx.dispatch(.{ .session_id = &id }, .{ .window_select = .{ .id = &id } });
+    try ctx.dispatch(.{}, .{ .pane_rename = &id });
+    try std.testing.expectError(error.QueueFull, ctx.dispatch(.{}, .{ .pane_rename = &id }));
+    id[0] = 'b';
+    var first = try app.commands.getOne(io);
+    defer first.deinit();
+    var second = try app.commands.getOne(io);
+    defer second.deinit();
+    app.commands.close(io);
+    try std.testing.expectEqualStrings("a", first.context.session_id.?);
+    try std.testing.expectEqualStrings("a", first.command.window_select.id);
+    try std.testing.expect(first.command.destination() == .ui);
+    try std.testing.expectEqualStrings("a", second.command.pane_rename);
+    try std.testing.expect(second.command.destination() == .rex);
+    try std.testing.expectError(error.ShuttingDown, ctx.dispatch(.{}, .{ .pane_rename = &id }));
+}
+
 test "key queue copies text and reports full or closed without waiting" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;
     var app = try App.init(io, alloc, "");
     defer app.deinit();
-    var storage: [1]Command = undefined;
+    var storage: [1]QueuedCommand = undefined;
     app.commands = CommandQueue.init(&storage);
     defer {
         app.commands.close(io);
@@ -466,14 +417,17 @@ test "key queue copies text and reports full or closed without waiting" {
 
     var text = [_]u8{'a'};
     const key: rex.protocol.KeyEvent = .{ .key = "key_a", .text = &text };
-    try App.enqueueKey(&app, "session:test", "block:test", key);
-    try std.testing.expectError(error.QueueFull, App.enqueueKey(&app, "session:test", "block:test", key));
+    const ctx = app.runCtx();
+    const target: commands.Context = .{ .session_id = "session:test", .block_id = "block:test" };
+    try std.testing.expectError(error.MissingTarget, ctx.dispatch(.{}, .{ .send_key = key }));
+    try ctx.dispatch(target, .{ .send_key = key });
+    try std.testing.expectError(error.QueueFull, ctx.dispatch(target, .{ .send_key = key }));
     text[0] = 'b';
     var queued = try app.commands.getOne(io);
     defer queued.deinit();
-    try std.testing.expectEqualStrings("a", queued.key.params.key.text);
+    try std.testing.expectEqualStrings("a", queued.command.send_key.text);
     app.commands.close(io);
-    try std.testing.expectError(error.ShuttingDown, App.enqueueKey(&app, "session:test", "block:test", key));
+    try std.testing.expectError(error.ShuttingDown, ctx.dispatch(target, .{ .send_key = key }));
 }
 
 test {

@@ -17,6 +17,7 @@
 ## Displays
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
+- [ ] Scrolling tiles
 
 ## Command Palette
 - [ ] Get a list of support commands
