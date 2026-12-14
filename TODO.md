@@ -18,12 +18,14 @@
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
 - [ ] Scrolling tiles
+- [ ] Full nerd font support
 
 ## Command Palette
 - [ ] Get a list of support commands
 - [ ] Auto filtering
 
 # DONE
+- [x] Codify actions
 - [x] Emulate cursor
 - [x] Add to Emulator such that it is on par with a normal Emulator in terms of display capabilities
 - [x] Caching of each window state (and getting rid of generation id for UI to discern display state)

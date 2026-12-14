@@ -168,7 +168,7 @@ fn presentFrame(self: *Self) !void {
     defer if (gtk_context) |ctx| ctx.makeCurrent();
     const pixels = try self.pane.?.frame(self.replica.emulator.terminal, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), self.asWidget().hasFocus() != 0);
     errdefer alloc.free(pixels);
-    const texture = try renderer.memoryTexture(alloc, w, h, pixels);
+    const texture = if (macos) try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied) else try renderer.memoryTexture(alloc, w, h, pixels);
     defer texture.as(gobject.Object).unref();
     if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
     // Cairo frames are top-down; Ghostty's OpenGL readback is bottom-up.

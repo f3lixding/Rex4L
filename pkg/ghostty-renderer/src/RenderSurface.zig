@@ -104,6 +104,11 @@ const MemoryHolder = struct {
 /// Wrap a tightly packed premultiplied RGBA frame in a GdkTexture.
 /// Takes ownership of pixels on success. The caller owns the texture reference.
 pub fn memoryTexture(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8) !*gdk.Texture {
+    return memoryTextureFormat(alloc, width, height, pixels, .r8g8b8a8_premultiplied);
+}
+
+pub fn memoryTextureFormat(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat) !*gdk.Texture {
+    if (format != .r8g8b8a8_premultiplied and format != .b8g8r8a8_premultiplied) return error.InvalidFrameFormat;
     if (width <= 0 or height <= 0) return error.InvalidFrameSize;
     const stride = try std.math.mul(usize, @intCast(width), 4);
     if (pixels.len != try std.math.mul(usize, stride, @intCast(height))) return error.InvalidFrameSize;
@@ -113,7 +118,7 @@ pub fn memoryTexture(alloc: std.mem.Allocator, width: c_int, height: c_int, pixe
     // GdkMemoryTexture retains the GBytes, which frees pixels at last unref.
     const bytes = glib.Bytes.newWithFreeFunc(pixels.ptr, pixels.len, &memoryDestroy, holder);
     defer bytes.unref();
-    return gdk.MemoryTexture.new(width, height, .r8g8b8a8_premultiplied, bytes, stride).as(gdk.Texture);
+    return gdk.MemoryTexture.new(width, height, format, bytes, stride).as(gdk.Texture);
 }
 
 fn memoryDestroy(data: ?*anyopaque) callconv(.c) void {

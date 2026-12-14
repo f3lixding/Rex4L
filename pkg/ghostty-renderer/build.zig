@@ -12,6 +12,7 @@ pub fn build(b: *std.Build) void {
     const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = macos, .@"app-runtime" = .none, .@"emit-docs" = false, .simd = false });
     const core = if (macos) ghostty.module("ghostty-vt") else @import("core_build.zig").core(b, ghostty);
 
+    if (optimize == .debug) disableSlowVtChecks(b, core);
     b.modules.put(b.allocator, "ghostty-core", core) catch @panic("OOM");
 
     const presentation = b.addModule("ghostty-renderer", .{
@@ -41,6 +42,22 @@ pub fn build(b: *std.Build) void {
     });
 
     b.step("test-ghostty-gpu", "Validate Ghostty rendering using EGL").dependOn(&b.addRunArtifact(smoke).step);
+}
+
+// Ghostty hardcodes slow_runtime_safety in Config.terminalOptions. Keep the
+// Debug compiler settings and normal safety checks, but skip the expensive
+// screen/page integrity scans during VT updates. Don't edit the dependency.
+fn disableSlowVtChecks(b: *std.Build, core: *std.Build.Module) void {
+    const upstream = core.import_table.get("terminal_options") orelse @panic("missing Ghostty terminal_options");
+    const path = upstream.root_source_file.?;
+    const step = b.graph.generated_files.items[@backingInt(path.generated.index)];
+    const options = step.cast(std.Build.Step.Options) orelse @panic("unexpected Ghostty terminal_options generator");
+    const source = options.contents.items;
+    const check = "pub const slow_runtime_safety: bool = true;";
+    if (std.mem.count(u8, source, check) != 1) @panic("Ghostty slow_runtime_safety changed; review Debug override");
+    const patched = std.mem.replaceOwned(u8, b.allocator, source, check, "pub const slow_runtime_safety: bool = false;") catch @panic("OOM");
+    const file = b.addWriteFiles().add("terminal_options.zig", patched);
+    core.addImport("terminal_options", b.createModule(.{ .root_source_file = file }));
 }
 
 // Zig 0.17's Mach-O linker emits duplicate load commands when multiple

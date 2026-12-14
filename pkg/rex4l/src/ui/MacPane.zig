@@ -18,6 +18,12 @@ pub const Pane = struct {
     cell: [2]c_int,
     font_size: f64,
     baseline: f64,
+    // GTK can retain old textures; only draw into this private backing store.
+    backing: []u8 = &.{},
+    layout: ?[4]u32 = null,
+    previous_cursor: ?usize = null,
+    row_ids: []vt.RenderState.Row.Id = &.{},
+    rows_painted: usize = 0,
 
     pub fn init(host: *Host, scale: u16) !Pane {
         const surface = cairo.Surface.imageCreate(.argb32, 1, 1);
@@ -38,32 +44,57 @@ pub const Pane = struct {
     }
 
     pub fn deinit(self: *Pane) void {
+        self.alloc.free(self.backing);
+        self.alloc.free(self.row_ids);
         self.state.deinit(self.alloc);
     }
 
     pub fn frame(self: *Pane, terminal: *vt.Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
+        errdefer self.layout = null;
         try self.state.update(self.alloc, terminal);
         const stride = try std.math.mul(c_int, @intCast(width), 4);
-        const pixels = try self.alloc.alloc(u8, try std.math.mul(usize, @intCast(stride), height));
-        errdefer self.alloc.free(pixels);
-        const surface = cairo.Surface.imageCreateForData(pixels.ptr, .argb32, @intCast(width), @intCast(height), stride);
+        const len = try std.math.mul(usize, @intCast(stride), height);
+        const layout = [4]u32{ width, height, pad_x, pad_y };
+        const rows = self.state.row_data.len;
+        const full = self.layout == null or !std.meta.eql(self.layout.?, layout) or self.state.dirty == .full or self.row_ids.len != rows;
+        if (len != self.backing.len) self.backing = try self.alloc.realloc(self.backing, len);
+        if (rows != self.row_ids.len) self.row_ids = try self.alloc.realloc(self.row_ids, rows);
+        const surface = cairo.Surface.imageCreateForData(self.backing.ptr, .argb32, @intCast(width), @intCast(height), stride);
         defer surface.destroy();
         const cr = cairo.Context.create(surface);
         defer cr.destroy();
         const colors = self.state.colors;
-        rgb(cr, colors.background);
-        cr.paint();
+        if (full) {
+            rgb(cr, colors.background);
+            cr.paint();
+        }
         const cw = num(self.cell[0]);
         const ch = num(self.cell[1]);
         const cursor_style = cursor.style(&self.state, .{ .focused = focused, .blink_visible = true });
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(self.alloc);
 
-        // Draw backgrounds before text so double-width glyphs can span two cells.
-        for ([_]bool{ false, true }) |draw_text| {
-            for (self.state.row_data.items(.cells), 0..) |row, y| {
-                const top = num(pad_y) + num(y) * ch;
-                if (top >= num(height)) break;
+        const cursor_y: ?usize = if (self.state.cursor.viewport) |v| v.y else null;
+        self.rows_painted = 0;
+        for (self.state.row_data.items(.cells), 0..) |row, y| {
+            const top = num(pad_y) + num(y) * ch;
+            if (top >= num(height)) break;
+            const data = self.state.row_data.get(y);
+            const id = data.id();
+            if (!full and !data.dirty and self.previous_cursor != y and cursor_y != y and self.row_ids[y].eql(id)) continue;
+            self.row_ids[y] = id;
+            self.rows_painted += 1;
+            cr.save();
+            defer cr.restore();
+            cr.rectangle(0, top, num(width), ch);
+            cr.clip();
+            if (!full) {
+                rgb(cr, colors.background);
+                cr.paint();
+            }
+            var current_font: ?[2]bool = null;
+            // Draw backgrounds before text so double-width glyphs can span two cells.
+            for ([_]bool{ false, true }) |draw_text| {
                 for (0..row.len) |x| {
                     const left = num(pad_x) + num(x) * cw;
                     if (left >= num(width)) break;
@@ -79,6 +110,7 @@ pub const Pane = struct {
                         fg = colors.background;
                     }
                     if (!draw_text) {
+                        if (std.meta.eql(bg, colors.background)) continue;
                         rgb(cr, bg);
                         rect(cr, left, top, cw, ch);
                         continue;
@@ -89,7 +121,11 @@ pub const Pane = struct {
                         try appendCodepoint(&text, self.alloc, cp);
                         if (cell.raw.content_tag == .codepoint_grapheme) for (cell.grapheme) |extra| try appendCodepoint(&text, self.alloc, extra);
                         try text.append(self.alloc, 0);
-                        font(cr, self.font_size, style.flags.italic, style.flags.bold);
+                        const face = [2]bool{ style.flags.italic, style.flags.bold };
+                        if (current_font == null or !std.meta.eql(current_font.?, face)) {
+                            font(cr, self.font_size, face[0], face[1]);
+                            current_font = face;
+                        }
                         rgb(cr, fg);
                         cr.moveTo(left, top + self.baseline);
                         cr.showText(text.items[0 .. text.items.len - 1 :0]);
@@ -113,14 +149,16 @@ pub const Pane = struct {
         }
         if (cr.status() != .success) return error.CairoFrame;
         surface.flush();
-        // Cairo native-endian ARGB32 is BGRA on the supported macOS CPUs.
-        var i: usize = 0;
-        while (i < pixels.len) : (i += 4) std.mem.swap(u8, &pixels[i], &pixels[i + 2]);
-        return pixels;
+        self.layout = layout;
+        self.previous_cursor = cursor_y;
+        self.state.dirty = .false;
+        @memset(self.state.row_data.items(.dirty), false);
+        // Cairo ARGB32 is already premultiplied BGRA on macOS.
+        return self.alloc.dupe(u8, self.backing);
     }
 };
 
-test "native pane renders VT foreground and background into opaque RGBA" {
+test "native pane renders VT foreground and background into opaque BGRA" {
     const alloc = std.testing.allocator;
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 8, .rows = 2 });
     defer emulator.deinit();
@@ -130,7 +168,39 @@ test "native pane renders VT foreground and background into opaque RGBA" {
     defer pane.deinit();
     const pixels = try pane.frame(emulator.terminal, 128, 64, 0, 0, false);
     defer alloc.free(pixels);
-    try std.testing.expectEqualSlices(u8, &.{ 255, 0, 0, 255 }, pixels[0..4]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, pixels[0..4]);
+}
+
+test "incremental frames match full redraws for typing, cursor movement, scrolling and resize" {
+    const alloc = std.testing.allocator;
+    var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 12, .rows = 5 });
+    defer emulator.deinit();
+    var host = try Host.init(alloc);
+    var pane = try Pane.init(&host, 1);
+    defer pane.deinit();
+    for ([_][]const u8{
+        "first\r\nsecond\r\nthird",
+        "!",
+        "\x1b[1;1H",
+        "\x1b[44mZ\x1b[0m",
+        "\x1b[5;1Hlast\r\nnext",
+        "\x1b[2;4r\x1b[4;1H\n",
+        "\x1b[?25l",
+        "\x1b[?25h",
+        "",
+    }, 0..) |input, i| {
+        emulator.stream.nextSlice(input);
+        const width: u32 = if (i == 8) 240 else 200;
+        const got = try pane.frame(emulator.terminal, width, 160, 4, 3, i != 7);
+        defer alloc.free(got);
+        if (i == 1) try std.testing.expectEqual(@as(usize, 1), pane.rows_painted);
+        if (i == 2) try std.testing.expectEqual(@as(usize, 2), pane.rows_painted);
+        var reference = try Pane.init(&host, 1);
+        defer reference.deinit();
+        const expected = try reference.frame(emulator.terminal, width, 160, 4, 3, i != 7);
+        defer alloc.free(expected);
+        try std.testing.expectEqualSlices(u8, expected, got);
+    }
 }
 
 fn num(x: anytype) f64 {
