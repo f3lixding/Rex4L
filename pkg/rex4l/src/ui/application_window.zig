@@ -17,6 +17,7 @@ pub const MainWindow = extern struct {
     status: *gtk.Label,
     content: *gtk.Box,
     layout: *gtk.Box,
+    overlay: *gtk.Overlay,
     sidebar: ?*gtk.Widget,
     active_window: ?*const SessionSidebar.WindowRow,
     terminal_area: ?*TerminalArea,
@@ -55,7 +56,9 @@ pub const MainWindow = extern struct {
         self.content.append(self.status.as(gtk.Widget));
         self.layout = gtk.Box.new(.horizontal, 0);
         self.layout.append(self.content.as(gtk.Widget));
-        window.setChild(self.layout.as(gtk.Widget));
+        self.overlay = gtk.Overlay.new();
+        self.overlay.setChild(self.layout.as(gtk.Widget));
+        window.setChild(self.overlay.as(gtk.Widget));
 
         return self;
     }
@@ -212,6 +215,20 @@ pub const MainWindow = extern struct {
             };
             break;
         }
+    }
+
+    pub fn showOverlay(self: *Self, widget: *gtk.Widget) void {
+        self.layout.as(gtk.Widget).setSensitive(0);
+        self.overlay.addOverlay(widget);
+    }
+
+    pub fn dismissOverlay(self: *Self, widget: *gtk.Widget) void {
+        self.overlay.removeOverlay(widget);
+        self.layout.as(gtk.Widget).setSensitive(1);
+        // The layout may have changed while the overlay was open.
+        const area = self.terminal_area orelse return;
+        if (area.focus_index >= area.slots.len) return;
+        if (area.slots[area.focus_index].view) |view| _ = view.asWidget().grabFocus();
     }
 
     pub fn activeWindowId(self: *Self) ![]const u8 {
