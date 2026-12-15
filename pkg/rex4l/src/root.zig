@@ -323,7 +323,7 @@ const App = struct {
                     };
                 },
 
-                inline .resize_terminal, .send_key => |payload, tag| {
+                inline .resize_terminal, .send_key, .pane_split => |payload, tag| {
                     const window = active orelse continue;
                     const session = queued.context.session_id.?;
                     const block = queued.context.block_id.?;
@@ -332,6 +332,23 @@ const App = struct {
                         if (std.mem.eql(u8, id, block)) break;
                     } else continue;
                     const client = self.clients.get(session) orelse continue;
+                    if (tag == .pane_split) {
+                        // Let the layout listener subscribe to the new shell and apply focus.
+                        callChecked(client, protocol.SessionNewSplit, .{
+                            .session_id = session,
+                            .anchor_id = block,
+                            .direction = switch (payload.direction) {
+                                .left, .right => .horizontal,
+                                .up, .down => .vertical,
+                            },
+                            .side = switch (payload.direction) {
+                                .left, .up => .before,
+                                .right, .down => .after,
+                            },
+                            .ratio = payload.ratio,
+                        }) catch |err| reportFailure(self.io, updates, err);
+                        continue;
+                    }
                     const result = if (tag == .send_key)
                         callChecked(client, protocol.ClientKey, .{ .session_id = session, .block_id = block, .key = payload })
                     else

@@ -90,7 +90,7 @@ pub const LayoutEvent = union(enum) {
             payload = inner.object.get("payload");
         }
         if (std.mem.eql(u8, name, "block_closed")) return .{ .closed = .{ .session = session orelse return .refresh, .block = stringField(payload orelse return .refresh, "block_id") orelse return .refresh } };
-        if (std.mem.startsWith(u8, name, "session_")) return .refresh;
+        if (std.mem.eql(u8, name, "block_created") or std.mem.startsWith(u8, name, "session_")) return .refresh;
         return .ignore;
     }
     fn stringField(value: std.json.Value, field: []const u8) ?[]const u8 {
@@ -286,6 +286,31 @@ pub const DataConnect = struct {
         expires_in_ms: u32,
     };
 };
+
+pub const SessionNewSplit = struct {
+    pub const name = "session.new_split";
+    pub const Params = struct {
+        session_id: []const u8,
+        anchor_id: []const u8,
+        direction: enum { horizontal, vertical },
+        side: enum { before, after },
+        ratio: ?f64 = null,
+        layout: struct {
+            block: struct { flavor: []const u8 = "com.superlogical.terminal.shell" } = .{},
+        } = .{},
+        focus: bool = true,
+    };
+    pub const Result = struct {};
+};
+
+test "split creates a focused shell beside an explicit block and refreshes layout" {
+    const alloc = std.testing.allocator;
+    const request = try encodeRequest(alloc, SessionNewSplit, "1", .{ .session_id = "s", .anchor_id = "b", .direction = .horizontal, .side = .after });
+    defer alloc.free(request);
+    try std.testing.expect(std.mem.indexOf(u8, request, "\"layout\":{\"block\":{\"flavor\":\"com.superlogical.terminal.shell\"}},\"focus\":true") != null);
+    try std.testing.expect(std.mem.indexOf(u8, request, "ratio") == null);
+    try std.testing.expect(LayoutEvent.classify(.{ .seq = 1, .payload = .{ .type = "block_created" } }) == .refresh);
+}
 
 pub const TerminalResize = struct {
     pub const name = "com.superlogical.terminal.resize";

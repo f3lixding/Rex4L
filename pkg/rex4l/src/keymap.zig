@@ -11,25 +11,33 @@ pub const Matcher = struct {
     pub fn press(self: *Matcher, bindings: []const Binding, chord: Chord) Result {
         const prefix = self.prefix;
         self.prefix = &.{};
+
         next: for (bindings) |b| {
             if (!eql(u8, self.mode, b.mode) or b.keys.len <= prefix.len) continue;
             if (!std.meta.eql(chord, b.keys[prefix.len])) continue;
+
             for (prefix, b.keys[0..prefix.len]) |a, key| {
                 if (!std.meta.eql(a, key)) continue :next;
             }
+
             if (b.keys.len > prefix.len + 1) {
                 self.prefix = b.keys[0 .. prefix.len + 1];
                 return .consumed;
             }
+
             if (self.once) self.* = .{};
+
             switch (b.command) {
                 .input_enter_mode => |mode| self.* = .{ .mode = mode, .once = b.once },
                 .input_cancel => self.* = .{},
                 else => return .{ .command = b.command },
             }
+
             return .consumed;
         }
+
         if (self.once) self.* = .{};
+
         return .pass;
     }
 };
@@ -124,6 +132,11 @@ fn action(b: Wire.Binding) ?commands.Command {
         if (eql(u8, a, "pane.move." ++ field.name)) return .{ .pane_move = d };
         if (eql(u8, a, "pane.split." ++ field.name)) return .{ .pane_split = .{ .direction = d } };
     }
+    if (eql(u8, a, "pane.split")) {
+        const dir = arg(b, "direction");
+        if (dir != .string) return null;
+        return .{ .pane_split = .{ .direction = std.meta.stringToEnum(commands.Direction, dir.string) orelse return null } };
+    }
     if (eql(u8, a, "pane.resize")) {
         const dir = arg(b, "direction");
         const amount = arg(b, "amount");
@@ -147,6 +160,18 @@ fn action(b: Wire.Binding) ?commands.Command {
         if (key == .string) return .{ .input_send_key = key.string };
     }
     return null;
+}
+
+test "tmux split shortcuts resolve to the requested pane direction" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), &.{
+        .{ .mode = "tmux", .keys = &.{"shift+5"}, .action = "pane.split.right" },
+        .{ .mode = "tmux", .keys = &.{"-"}, .action = "pane.split.down" },
+    });
+    var matcher = Matcher{ .mode = "tmux" };
+    try std.testing.expectEqual(commands.Direction.right, matcher.press(bindings, Chord.parse("shift+5").?).command.pane_split.direction);
+    try std.testing.expectEqual(commands.Direction.down, matcher.press(bindings, Chord.parse("-").?).command.pane_split.direction);
 }
 
 test "resolve server bindings in order, keeping modes and typed arguments" {

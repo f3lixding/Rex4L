@@ -19,6 +19,7 @@
 - [ ] cursor shaders (take ghostty's config?)
 - [ ] Scrolling tiles
 - [ ] Full nerd font support
+- [ ] Apply themes upon pane / block creation
 
 ## Command Palette
 - [ ] Get a list of support commands

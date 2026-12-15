@@ -176,7 +176,7 @@ pub const QueuedCommand = struct {
 
     pub fn init(alloc: std.mem.Allocator, context: Context, command: Command) !QueuedCommand {
         switch (command) {
-            .send_key, .resize_terminal => if (context.session_id == null or context.block_id == null) return error.MissingTarget,
+            .send_key, .resize_terminal, .pane_split => if (context.session_id == null or context.block_id == null) return error.MissingTarget,
             .open_window => if (context.session_id == null) return error.MissingTarget,
             else => {},
         }
