@@ -8,23 +8,24 @@
 
 ## Config layer
 - [ ] Codify config data structure
-- [ ] Tabs key is not being sent to the vt owned by the server
 
 ## sidebar / tabs
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 - [ ] Cosmetic changes
 
 ## Displays
+- [ ] Highlight active pane
+- [ ] Scrolling tiles
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
-- [ ] Scrolling tiles
-- [ ] Full nerd font support
 
 ## Command Palette
 - [ ] Get a list of support commands
 - [ ] Auto filtering
 
 # DONE
+- [x] Full nerd font support
+- [x] Tabs key is not being sent to the vt owned by the server
 - [x] Lua scripting layer
 - [x] Apply themes upon pane / block creation
 - [x] Codify actions

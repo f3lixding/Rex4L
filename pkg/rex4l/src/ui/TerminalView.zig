@@ -64,6 +64,8 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, replica: *Replica, session
 
     // Key handling
     const keys = gtk.EventControllerKey.new();
+    // Give the terminal a chance to consume Tab before GTK focus traversal.
+    keys.as(gtk.EventController).setPropagationPhase(.capture);
     _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
     self.asWidget().addController(keys.as(gtk.EventController));
 
@@ -214,7 +216,7 @@ fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
         gdk.KEY_Left => .left,
         gdk.KEY_Right => .right,
         gdk.KEY_Return, gdk.KEY_KP_Enter => .enter,
-        gdk.KEY_Tab, gdk.KEY_ISO_Left_Tab => .tab,
+        gdk.KEY_Tab, gdk.KEY_KP_Tab, gdk.KEY_ISO_Left_Tab => .tab,
         gdk.KEY_BackSpace => .backspace,
         gdk.KEY_Escape => .escape,
         gdk.KEY_Delete => .delete,
@@ -234,6 +236,30 @@ fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
         .alt = mods.alt_mask,
         .super = mods.super_mask or mods.meta_mask,
     };
+}
+
+const KeyEvent = @import("../rex/root.zig").protocol.KeyEvent;
+
+fn tabEvent(keyval: c_uint, mods: gdk.ModifierType) ?KeyEvent {
+    switch (keyval) {
+        gdk.KEY_Tab, gdk.KEY_KP_Tab, gdk.KEY_ISO_Left_Tab => {},
+        else => return null,
+    }
+    const shift = mods.shift_mask or keyval == gdk.KEY_ISO_Left_Tab;
+    return .{ .key = "tab", .mods = if (mods.control_mask)
+        (if (shift) "shift+ctrl" else "ctrl")
+    else if (shift) "shift" else "" };
+}
+
+test "Tab and reverse Tab are named terminal events, not printable input" {
+    const tab = tabEvent(gdk.KEY_Tab, .{}).?;
+    try std.testing.expectEqualStrings("tab", tab.key);
+    try std.testing.expectEqualStrings("", tab.text);
+    try std.testing.expectEqualStrings("", tab.mods);
+    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_ISO_Left_Tab, .{}).?.mods);
+    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_Tab, .{ .shift_mask = true }).?.mods);
+    try std.testing.expectEqualStrings("ctrl", tabEvent(gdk.KEY_KP_Tab, .{ .control_mask = true }).?.mods);
+    try std.testing.expect(tabEvent(gdk.KEY_Return, .{}) == null);
 }
 
 fn onKeyPressed(
@@ -265,6 +291,8 @@ fn onKeyPressed(
     }
 
     if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
+
+    if (tabEvent(keyval, modifiers)) |event| return self.queueKey(event);
 
     if (modifiers.control_mask) {
         const cp = gdk.keyvalToUnicode(keyval);
@@ -304,7 +332,7 @@ fn onKeyPressed(
     });
 }
 
-fn queueKey(self: *Self, event: @import("../rex/root.zig").protocol.KeyEvent) c_int {
+fn queueKey(self: *Self, event: KeyEvent) c_int {
     self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, .{ .send_key = event }) catch |err| {
         std.log.debug("could not queue terminal key: {s}", .{@errorName(err)});
         return 0;
