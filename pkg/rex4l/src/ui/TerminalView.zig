@@ -11,6 +11,8 @@ const macos = @import("builtin").os.tag == .macos;
 const vt = if (macos) @import("MacPane.zig") else @import("ghostty-vt");
 const Replica = @import("Replica.zig");
 const RunCtx = @import("RunCtx.zig");
+const commands = @import("../command.zig");
+const MainWindow = @import("application_window.zig").MainWindow;
 
 const Self = @This();
 pub const padding_x = 8;
@@ -281,7 +283,7 @@ fn onKeyPressed(
                 .pass => {},
                 .consumed => return 1,
                 .command => |cmd| {
-                    @import("command_handler.zig").handle(self, cmd) catch |err| {
+                    self.handleCommand(cmd) catch |err| {
                         std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
                     };
                     return 1;
@@ -339,4 +341,76 @@ fn queueKey(self: *Self, event: KeyEvent) c_int {
     };
 
     return 1;
+}
+
+/// Execute a resolved command on the GTK thread, capturing the originating
+/// pane before handing server operations off to the worker.
+pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
+    const root = self.asWidget().getRoot() orelse return error.NotReady;
+    const win = gobject.ext.cast(MainWindow, root) orelse return error.NotReady;
+    const term = self.replica.emulator.terminal;
+
+    const ctx = commands.Context{
+        .session_id = self.session_id,
+        .block_id = self.block_id,
+        .window_id = try win.activeWindowId(),
+        .columns = term.cols,
+        .rows = term.rows,
+    };
+
+    switch (cmd) {
+        .pane_focus, .pane_select, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
+
+        .window_select => |target| try win.selectWindow(target),
+
+        .session_select => |target| try win.selectSession(target),
+
+        .prompt_window_rename,
+        .prompt_session_rename,
+        .prompt_pane_rename,
+        .session_pick,
+        .copy_mode_enter,
+        => try @import("dialogs.zig").open(win, self, cmd),
+
+        .clipboard_paste => {
+            // Keep the originating view alive until GTK finishes reading the clipboard.
+            _ = self.asWidget().as(gobject.Object).ref();
+            self.asWidget().getClipboard().readTextAsync(null, pasteReady, self);
+        },
+
+        .clipboard_copy => {
+            const alloc = self.replica.emulator.alloc;
+            const text = try term.plainStringUnwrapped(alloc);
+            defer alloc.free(text);
+            const z = try alloc.dupeSentinel(u8, text, 0);
+            defer alloc.free(z);
+            self.asWidget().getClipboard().setText(z.ptr);
+        },
+
+        .input_send_key => |text| {
+            const chord = Chord.parse(text) orelse return error.InvalidKey;
+            if (chord.key != .character or chord.key.character > 127) return error.InvalidKey;
+            const letter: u8 = @intCast(chord.key.character);
+            var key = [_]u8{ 'k', 'e', 'y', '_', letter };
+            const char = [_]u8{letter};
+            try self.run_ctx.dispatch(ctx, .{ .send_key = .{
+                .key = if (std.ascii.isLower(letter)) &key else "unidentified",
+                .text = if (chord.ctrl) "" else &char,
+                .mods = if (chord.ctrl) "ctrl" else "",
+                .unshifted_codepoint = letter,
+            } });
+        },
+
+        else => try self.run_ctx.dispatch(ctx, cmd),
+    }
+}
+
+fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, data: ?*anyopaque) callconv(.c) void {
+    const view: *Self = @ptrCast(@alignCast(data.?));
+    defer view.asWidget().as(gobject.Object).unref();
+    const clipboard = gobject.ext.cast(gdk.Clipboard, source orelse return) orelse return;
+    const text = clipboard.readTextFinish(result, null) orelse return;
+    defer glib.free(text);
+    if (!view.selected or view.closed or view.asWidget().getRoot() == null) return;
+    view.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .input_send_text = std.mem.span(text) }) catch |err| std.log.warn("paste: {s}", .{@errorName(err)});
 }

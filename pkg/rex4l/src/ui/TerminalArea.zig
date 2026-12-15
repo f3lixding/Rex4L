@@ -3,6 +3,7 @@ const gtk = @import("gtk");
 const gdk = @import("gdk");
 const gobject = @import("gobject");
 const RunCtx = @import("RunCtx.zig");
+const commands = @import("../command.zig");
 const TerminalView = @import("TerminalView.zig");
 const Self = @This();
 
@@ -181,4 +182,56 @@ test "fractional splits remain adjacent at different sizes" {
         try std.testing.expectEqual(left.width, right.x);
         try std.testing.expectEqual(width, left.width + right.width);
     }
+}
+
+pub fn navigate(self: *Self, panes: []const Pane, ctx: commands.Context, cmd: commands.Command) !void {
+    if (panes.len < 2) return;
+    const block = ctx.block_id orelse return error.MissingTarget;
+    const current = for (panes, 0..) |pane, i| {
+        if (std.mem.eql(u8, pane.id, block)) break i;
+    } else return;
+    const index = switch (cmd) {
+        .pane_focus, .pane_move, .pane_swap => |dir| neighbor(panes, current, dir) orelse return,
+        .pane_select => |target| if (target == .previous) (current + panes.len - 1) % panes.len else (current + 1) % panes.len,
+        else => unreachable,
+    };
+    if (cmd == .pane_move or cmd == .pane_swap) {
+        var origin = ctx;
+        origin.other_block_id = panes[index].id;
+        return self.run_ctx.dispatch(origin, cmd);
+    }
+    const target = self.slots[index].view orelse return;
+    try self.run_ctx.dispatch(ctx, .{ .pane_select = .{ .id = panes[index].id } });
+    self.focus_index = index;
+    _ = target.asWidget().grabFocus();
+}
+
+fn neighbor(panes: []const Pane, current: usize, dir: commands.Direction) ?usize {
+    const axis: usize = if (dir == .left or dir == .right) 0 else 1;
+    const cross = 1 - axis;
+    const from = panes[current].rect;
+    var best: ?usize = null;
+    var score: f64 = std.math.inf(f64);
+    for (panes, 0..) |pane, i| {
+        const to = pane.rect;
+        const gap = if (dir == .left or dir == .up) from[axis] - (to[axis] + to[axis + 2]) else to[axis] - (from[axis] + from[axis + 2]);
+        if (gap < -0.000001 or @max(from[cross], to[cross]) >= @min(from[cross] + from[cross + 2], to[cross] + to[cross + 2])) continue;
+        const distance = gap + @abs(from[cross] + from[cross + 2] / 2 - to[cross] - to[cross + 2] / 2);
+        if (distance < score) {
+            score = distance;
+            best = i;
+        }
+    }
+    return best;
+}
+
+test "directional focus skips diagonal panes and stops at the edge" {
+    const panes = [_]Pane{
+        .{ .id = "a", .rect = .{ 0, 0, 0.5, 1 } },
+        .{ .id = "b", .rect = .{ 0.5, 0, 0.5, 0.5 } },
+        .{ .id = "c", .rect = .{ 0.5, 0.5, 0.5, 0.5 } },
+    };
+    try std.testing.expectEqual(0, neighbor(&panes, 2, .left).?);
+    try std.testing.expectEqual(1, neighbor(&panes, 2, .up).?);
+    try std.testing.expect(neighbor(&panes, 2, .right) == null);
 }

@@ -5,6 +5,8 @@ const TerminalView = @import("TerminalView.zig");
 const RunCtx = @import("RunCtx.zig");
 const TerminalArea = @import("TerminalArea.zig");
 const SessionSidebar = @import("SessionSidebar.zig");
+const Row = SessionSidebar.WindowRow;
+const commands = @import("../command.zig");
 const SessionModel = @import("../rex/root.zig").SessionOverview;
 
 pub const MainWindow = extern struct {
@@ -212,7 +214,51 @@ pub const MainWindow = extern struct {
         }
     }
 
-    pub fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
+    pub fn activeWindowId(self: *Self) ![]const u8 {
+        const row = self.active_window orelse return error.NotReady;
+        return row.window_id;
+    }
+
+    pub fn navigatePane(self: *Self, origin: commands.Context, cmd: commands.Command) !void {
+        const row = self.active_window orelse return error.NotReady;
+        const area = self.terminal_area orelse return error.NotReady;
+        try area.navigate(row.panes[0..row.visible_count], origin, cmd);
+    }
+
+    pub fn selectWindow(self: *Self, target: commands.WindowTarget) !void {
+        const row = self.active_window orelse return error.NotReady;
+        const selected = windowTarget(self.windows, row, target) orelse return;
+        if (selected != row) try self.openWindow(selected, true);
+    }
+
+    pub fn selectSession(self: *Self, target: commands.Target) !void {
+        const row = self.active_window orelse return error.NotReady;
+        var cursor = self.windows;
+        var previous: ?*Row = null;
+        var first: ?*Row = null;
+        var last: ?*Row = null;
+        var following: ?*Row = null;
+        var seen = false;
+        while (cursor) |item| : (cursor = item.next) {
+            if (target == .id) {
+                if (std.mem.eql(u8, item.session_id, target.id)) return self.openWindow(item, true);
+                continue;
+            }
+            if (std.mem.eql(u8, item.session_id, row.session_id)) {
+                seen = true;
+                continue;
+            }
+            if (first == null) first = item;
+            last = item;
+            if (!seen) previous = item else if (following == null) {
+                following = item;
+            }
+        }
+        const selected = if (target == .next) previous orelse last else following orelse first;
+        if (selected) |item| try self.openWindow(item, true);
+    }
+
+    fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
         const ctx = self.context orelse return;
         try self.subscribe(row);
         const area = row.area orelse blk: {
@@ -404,4 +450,44 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     try std.testing.expect(!flags[0] and flags[1]);
     try std.testing.expect(window.terminal(key).?.replica == t.replica);
     try std.testing.expect(cached[0] == null);
+}
+// Sidebar rows are linked in reverse server order. Tab numbers are zero-based
+// within a session and navigation wraps without crossing session boundaries.
+fn windowTarget(head: ?*Row, row: *const Row, target: commands.WindowTarget) ?*Row {
+    var count: usize = 0;
+    var position: usize = 0;
+    var cursor = head;
+    while (cursor) |item| : (cursor = item.next) {
+        if (!std.mem.eql(u8, row.session_id, item.session_id)) continue;
+        if (item == row) position = count;
+        count += 1;
+    }
+    if (count == 0) return null;
+    var index = switch (target) {
+        .next => (position + count - 1) % count,
+        .previous => (position + 1) % count,
+        .index => |i| if (i < count) count - 1 - i else return null,
+        else => return null,
+    };
+    cursor = head;
+    while (cursor) |item| : (cursor = item.next) {
+        if (!std.mem.eql(u8, row.session_id, item.session_id)) continue;
+        if (index == 0) return item;
+        index -= 1;
+    }
+    return null;
+}
+
+test "tab numbers and next/previous wrap inside one session" {
+    var rows: [4]Row = undefined;
+    for (&rows, 0..) |*row, i| {
+        row.session_id = if (i == 3) "other" else "active";
+        row.next = if (i == 0) null else &rows[i - 1];
+    }
+    const head = &rows[3];
+    try std.testing.expect(windowTarget(head, &rows[0], .next).? == &rows[1]);
+    try std.testing.expect(windowTarget(head, &rows[0], .previous).? == &rows[2]);
+    try std.testing.expect(windowTarget(head, &rows[2], .next).? == &rows[0]);
+    try std.testing.expect(windowTarget(head, &rows[1], .{ .index = 0 }).? == &rows[0]);
+    try std.testing.expect(windowTarget(head, &rows[1], .{ .index = 3 }) == null);
 }
