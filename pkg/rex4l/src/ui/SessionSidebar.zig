@@ -19,6 +19,8 @@ pub const Activate = struct {
 pub const WindowRow = struct {
     session_id: []const u8,
     window_id: []const u8,
+    session_label: [:0]const u8 = "",
+    window_label: [:0]const u8 = "",
     next: ?*WindowRow = null,
     area: ?*@import("TerminalArea.zig") = null,
     subscribed: []bool,
@@ -79,6 +81,7 @@ pub fn new(alloc: std.mem.Allocator, model: SessionModel, activate: Activate, pr
                 for (view.windows orelse &.{}) |window| {
                     const id = window.window_id orelse continue;
                     const row = try appendWindow(alloc, rows, entry.session.session_id, id, window, activate);
+                    row.session_label = try row.arena.allocator().dupeSentinel(u8, entry.session.label, 0);
                     row.next = windows;
                     windows = row;
                     has_windows = true;
@@ -145,7 +148,7 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     @memset(subscribed, false);
     const closed = try a.alloc(bool, panes.items.len);
     @memset(closed, false);
-    row.* = .{ .closed = closed, .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    row.* = .{ .window_label = title, .closed = closed, .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));

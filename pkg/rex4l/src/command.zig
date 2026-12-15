@@ -11,6 +11,9 @@ pub const Context = struct {
     session_id: ?[]const u8 = null,
     window_id: ?[]const u8 = null,
     block_id: ?[]const u8 = null,
+    other_block_id: ?[]const u8 = null,
+    columns: u32 = 0,
+    rows: u32 = 0,
 };
 
 pub const OpenMode = enum { subscribe, retire, verify_stream_close, request, take };
@@ -44,6 +47,9 @@ pub const Command = union(enum) {
 
     window_select: WindowTarget,
     window_new,
+    prompt_window_rename,
+    prompt_session_rename,
+    prompt_pane_rename,
     window_rename: []const u8,
     window_close,
     window_move: enum { left, right },
@@ -125,6 +131,9 @@ pub const Command = union(enum) {
             .input_send_text,
             => .rex,
 
+            .prompt_window_rename,
+            .prompt_session_rename,
+            .prompt_pane_rename,
             .pane_focus,
             .pane_select,
             .pane_pick,
@@ -187,7 +196,7 @@ pub const QueuedCommand = struct {
         const a = arena.allocator();
 
         var origin = context;
-        inline for (.{ "session_id", "window_id", "block_id" }) |field| {
+        inline for (.{ "session_id", "window_id", "block_id", "other_block_id" }) |field| {
             if (@field(context, field)) |id| @field(origin, field) = try a.dupe(u8, id);
         }
 

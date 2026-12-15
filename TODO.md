@@ -8,7 +8,7 @@
 
 ## Config layer
 - [ ] Codify config data structure
-- [ ] Lua scripting layer
+- [ ] Tabs key is not being sent to the vt owned by the server
 
 ## sidebar / tabs
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
@@ -25,6 +25,7 @@
 - [ ] Auto filtering
 
 # DONE
+- [x] Lua scripting layer
 - [x] Apply themes upon pane / block creation
 - [x] Codify actions
 - [x] Emulate cursor

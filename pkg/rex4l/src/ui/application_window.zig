@@ -22,7 +22,7 @@ pub const MainWindow = extern struct {
     windows: ?*SessionSidebar.WindowRow,
     context: ?*Context,
 
-    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx, retired: std.ArrayList(@import("PaneKey.zig")) = .empty };
+    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx, pending: ?[]const u8 = null, retired: std.ArrayList(@import("PaneKey.zig")) = .empty };
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -65,7 +65,7 @@ pub const MainWindow = extern struct {
             self.context = ctx;
             gobject.ext.as(gobject.Object, self).setDataFull("rex4l-window-context", ctx, destroyContext);
         }
-        const sidebar = try SessionSidebar.new(alloc, model, .{
+        var sidebar = try SessionSidebar.new(alloc, model, .{
             .context = self,
             .callback = activateWindow,
         }, self.active_window);
@@ -73,6 +73,14 @@ pub const MainWindow = extern struct {
 
         // Rows own the cached areas. Move unchanged entries before releasing the old sidebar.
         const ctx = self.context.?;
+        // The new-window reply and layout event arrive on independent sockets.
+        if (ctx.pending) |id| {
+            if (findWindow(sidebar.windows, id)) |row| {
+                sidebar.initial_window = row;
+                ctx.alloc.free(id);
+                ctx.pending = null;
+            }
+        }
         var old_cursor = self.windows;
         // Plan removals before transferring any state (allocation may fail).
         const start = ctx.retired.items.len;
@@ -130,7 +138,22 @@ pub const MainWindow = extern struct {
         const ctx: *Context = @ptrCast(@alignCast(data orelse return));
         for (ctx.retired.items) |key| key.deinit(ctx.alloc);
         ctx.retired.deinit(ctx.alloc);
+        if (ctx.pending) |id| ctx.alloc.free(id);
         ctx.alloc.destroy(ctx);
+    }
+
+    fn findWindow(head: ?*SessionSidebar.WindowRow, id: []const u8) ?*SessionSidebar.WindowRow {
+        var cursor = head;
+        while (cursor) |row| : (cursor = row.next) if (std.mem.eql(u8, row.window_id, id)) return row;
+        return null;
+    }
+
+    pub fn selectCreated(self: *Self, id: []const u8) !void {
+        const ctx = self.context orelse return;
+        if (ctx.pending) |old| ctx.alloc.free(old);
+        ctx.pending = null;
+        if (findWindow(self.windows, id)) |row| return self.openWindow(row, true);
+        ctx.pending = try ctx.alloc.dupe(u8, id);
     }
 
     fn activateWindow(ctx: *anyopaque, row: *const SessionSidebar.WindowRow) void {
@@ -189,7 +212,7 @@ pub const MainWindow = extern struct {
         }
     }
 
-    fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
+    pub fn openWindow(self: *Self, row: *const SessionSidebar.WindowRow, take: bool) !void {
         const ctx = self.context orelse return;
         try self.subscribe(row);
         const area = row.area orelse blk: {

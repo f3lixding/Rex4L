@@ -126,6 +126,20 @@ fn action(b: Wire.Binding) ?commands.Command {
         .{ "pane.focus_next", .{ .pane_select = .next } },   .{ "pane.copy", .clipboard_copy },                           .{ "pane.copy_mode.enter", .copy_mode_enter },
     });
     if (simple.get(a)) |cmd| return cmd;
+    if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;
+    if (eql(u8, a, "session.rename")) return .prompt_session_rename;
+    if (eql(u8, a, "pane.focus_previous")) return .{ .pane_select = .previous };
+    if (eql(u8, a, "pane.paste")) return .clipboard_paste;
+    if (eql(u8, a, "pane.rename")) return .prompt_pane_rename;
+    if (eql(u8, a, "session.new")) return .session_new;
+    if (eql(u8, a, "session.next")) return .{ .session_select = .next };
+    if (eql(u8, a, "session.previous")) return .{ .session_select = .previous };
+    if (eql(u8, a, "pane.focus") or eql(u8, a, "pane.move")) {
+        const dir = arg(b, "direction");
+        if (dir != .string) return null;
+        const d = std.meta.stringToEnum(commands.Direction, dir.string) orelse return null;
+        return if (eql(u8, a, "pane.focus")) .{ .pane_focus = d } else .{ .pane_move = d };
+    }
     inline for ([_]commands.Direction{ .left, .right, .up, .down }) |d| {
         const field = .{ .name = @tagName(d) };
         if (eql(u8, a, "pane.focus." ++ field.name)) return .{ .pane_focus = d };

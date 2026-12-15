@@ -287,6 +287,24 @@ pub const DataConnect = struct {
     };
 };
 
+const ShellLayout = struct {
+    block: struct { flavor: []const u8 = "com.superlogical.terminal.shell" } = .{},
+};
+
+pub const NewWindow = struct {
+    pub const name = "session.new_window";
+    pub const Params = struct { session_id: []const u8, layout: ShellLayout = .{}, focus: bool = true };
+    pub const Result = struct { window_id: []const u8 };
+};
+
+pub const NewSession = struct {
+    pub const name = "session.create";
+    pub const Params = struct {
+        initial_windows: [1]struct { layout: ShellLayout = .{} } = .{.{}},
+    };
+    pub const Result = struct { initial_windows: []const NewWindow.Result };
+};
+
 pub const SessionNewSplit = struct {
     pub const name = "session.new_split";
     pub const Params = struct {
@@ -295,9 +313,7 @@ pub const SessionNewSplit = struct {
         direction: enum { horizontal, vertical },
         side: enum { before, after },
         ratio: ?f64 = null,
-        layout: struct {
-            block: struct { flavor: []const u8 = "com.superlogical.terminal.shell" } = .{},
-        } = .{},
+        layout: ShellLayout = .{},
         focus: bool = true,
     };
     pub const Result = struct {};

@@ -378,8 +378,47 @@ const App = struct {
                     };
                 },
 
+                .window_new, .window_close, .window_rename, .session_new, .session_rename, .pane_close, .pane_toggle_zoom, .pane_move, .pane_swap, .pane_resize, .layout_equalize, .pane_select, .pane_rename, .input_send_text => {
+                    self.tmuxCommand(updates, queued.context, queued.command) catch |err| reportFailure(self.io, updates, err);
+                },
                 else => std.log.warn("unhandled {s} command: {s}", .{ @tagName(queued.command.destination()), @tagName(queued.command) }),
             }
+        }
+    }
+
+    fn tmuxCommand(self: *App, updates: *ui.PaneQueue, ctx: commands.Context, cmd: commands.Command) !void {
+        const Actions = @import("rex/PaneActions.zig");
+        const session = ctx.session_id orelse return error.MissingTarget;
+        const client = try self.sessionClient(session);
+        switch (cmd) {
+            inline .window_new, .session_new => |_, tag| {
+                const New = if (tag == .window_new) rex.protocol.NewWindow else rex.protocol.NewSession;
+                const reply = try client.call(New, if (tag == .window_new) .{ .session_id = session } else .{});
+                defer reply.deinit();
+                const result = try reply.value.parseResult(New, self.alloc);
+                defer result.deinit();
+                const created = if (tag == .window_new) result.value else if (result.value.initial_windows.len != 0) result.value.initial_windows[0] else return error.MissingTarget;
+                const id = try self.alloc.dupe(u8, created.window_id);
+                errdefer self.alloc.free(id);
+                try updates.putOne(self.io, .{ .select_window = id });
+            },
+            .window_close => try Actions.call(client, "session.close_window", .{ .session_id = session, .window_id = ctx.window_id orelse return error.MissingTarget, .undoable = true }),
+            .window_rename => |label| try Actions.call(client, "session.set_window_label", .{ .session_id = session, .window_id = ctx.window_id orelse return error.MissingTarget, .label = label }),
+            .session_rename => |label| try Actions.call(client, "session.set_label", .{ .session_id = session, .label = label }),
+            .pane_select => |target| try Actions.call(client, "session.focus_block", .{ .session_id = session, .block_id = if (target == .id) target.id else return error.MissingTarget }),
+            else => {
+                const block = ctx.block_id orelse return error.MissingTarget;
+                const actions = Actions{ .client = client, .session = session, .block = block };
+                switch (cmd) {
+                    .pane_close => try Actions.call(client, "block.close", .{ .session_id = session, .block_id = block, .undoable = true }),
+                    .pane_toggle_zoom => try Actions.call(client, "session.zoom_block", .{ .session_id = session, .block_id = block }),
+                    .pane_rename => |label| try Actions.call(client, "session.set_block_label", .{ .session_id = session, .block_id = block, .label = label }),
+                    .pane_resize, .layout_equalize => try actions.layout(self.alloc, ctx, cmd),
+                    .pane_move, .pane_swap => try Actions.call(client, "session.swap_blocks", .{ .session_id = session, .block_id = block, .other_block_id = ctx.other_block_id orelse return error.MissingTarget }),
+                    .input_send_text => |text| try Actions.call(client, "block.event", .{ .session_id = session, .block_id = block, .event = .{ .type = "paste", .payload = .{ .text = text } } }),
+                    else => unreachable,
+                }
+            },
         }
     }
 
@@ -488,6 +527,8 @@ test "key queue copies text and reports full or closed without waiting" {
 
 test {
     if (@import("builtin").os.tag == .macos) _ = @import("ui/MacPane.zig");
+    _ = @import("rex/PaneActions.zig");
+    _ = @import("ui/Shortcuts.zig");
     _ = @import("ui/TerminalArea.zig");
     _ = @import("ui/application_window.zig");
     _ = terminal.Emulator;

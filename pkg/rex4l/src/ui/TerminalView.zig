@@ -255,7 +255,9 @@ fn onKeyPressed(
                 .pass => {},
                 .consumed => return 1,
                 .command => |cmd| {
-                    self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, cmd) catch return 0;
+                    @import("Shortcuts.zig").handle(self, cmd) catch |err| {
+                        std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
+                    };
                     return 1;
                 },
             }

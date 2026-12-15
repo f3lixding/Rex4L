@@ -20,6 +20,7 @@ pub const PaneKey = @import("PaneKey.zig");
 pub const PaneUpdate = union(enum) {
     /// Updated session list and block layouts from the server.
     sessions: SessionOverview,
+    select_window: []const u8,
     /// The server confirmed that the block closed.
     block_closed: PaneKey,
     /// The data socket closed; the block may still exist on the server.
@@ -46,6 +47,7 @@ pub const PaneUpdate = union(enum) {
         switch (self) {
             .block_closed, .stream_closed => |key| key.deinit(alloc),
             .snapshot => |snapshot| alloc.free(snapshot.storage),
+            .select_window => |id| alloc.free(id),
             .sessions => |overview| {
                 var owned = overview;
                 owned.deinit();
@@ -101,6 +103,7 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         defer update.deinit(ctx.alloc);
 
         switch (update) {
+            .select_window => |id| window.selectCreated(id) catch |err| window.showError(err),
             .block_closed => |key| window.blockClosed(key),
             // The data socket can close before block_closed arrives on control.
             // Don't turn an intentional removal into a transport error.
