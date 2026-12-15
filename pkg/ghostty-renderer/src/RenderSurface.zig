@@ -78,9 +78,10 @@ pub const RenderSurface = extern struct {
         const texture = self.texture orelse return;
         const widget = self.asWidget();
         if (widget.getWidth() == 0 or widget.getHeight() == 0) return;
-        const scale: f32 = @floatFromInt(@max(1, widget.getScaleFactor()));
-        const css_w: f32 = @as(f32, @floatFromInt(texture.getWidth())) / scale;
-        const css_h: f32 = @as(f32, @floatFromInt(texture.getHeight())) / scale;
+        // During layout transitions the allocation animates independently of
+        // the terminal grid. Fit the last frame until the new texture arrives.
+        const css_w: f32 = @floatFromInt(widget.getWidth());
+        const css_h: f32 = @floatFromInt(widget.getHeight());
         const flip = self.origin == .bottom_left;
         if (flip) {
             snap.save();

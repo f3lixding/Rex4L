@@ -29,6 +29,20 @@ In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type 
 
 An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
 
+## Scrolling view
+
+Press your Rex leader (default **Ctrl+B**), release it, then press:
+
+- **u** — toggle between tiled and scrolling views with an animated transition.
+- **h / j / k / l** — focus left / down / up / right. In scrolling view, left/right follow column order and up/down follow the original tiled neighbors.
+- **y** — center the focused block in scrolling view.
+
+Explicit key bindings take precedence. The command palette also offers **Toggle Scrolling View**.
+
+Scrolling view gives each block a full-height column, initially half the terminal area's width. On entry the focused block is centered, even at the ends of the strip. The view scrolls only as far as needed to reveal the block. A block wider than the viewport aligns to the left edge.
+
+Use **Move Pane Left/Right** to reorder columns, **Resize Pane Left/Right** to narrow or widen one, and **Balance Panes** to reset widths. Column order and widths are cached per Rex window in memory, independently of the server's tiled arrangement. Switching views or windows does not reset them. Closing Rex4L clears the cache.
+
 ## Terminal theme and block borders
 
 Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, otherwise `~/.config/rex/init.lua`. Add a guarded preference so the Rex server skips it:
@@ -36,6 +50,7 @@ Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CO
 ```lua
 if rex4l then
     rex4l.theme = "Gruvbox Light"
+    rex4l.set_scroll_background("#17191f") -- space behind scrolling columns
     rex4l.set_border {
         width = 1,
         color = "#d0d0d0",

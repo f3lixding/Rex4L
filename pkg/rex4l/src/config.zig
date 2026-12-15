@@ -4,7 +4,12 @@ const Config = @This();
 
 theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 
-border: Border = .{},
+appearance: Appearance = .{},
+
+pub const Appearance = struct {
+    border: Border = .{},
+    scroll_background: [7]u8 = "#17191f".*,
+};
 
 pub const Border = struct {
     width: c_int = 1,
@@ -52,20 +57,21 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 5, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 6, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
     var len: usize = 0;
     var config: Config = .{};
     if (lua_tolstring(L, 1, &len)) |name| config.theme = themes.named(name[0..len]) orelse return error.UnknownTheme;
-    const b = &config.border;
+    const b = &config.appearance.border;
     const width = lua_tointegerx(L, 2, null);
     if (width != 0) b.width = @intCast(width);
     if (lua_tolstring(L, 3, null)) |color| b.color = color[0..7].*;
     const active_width = lua_tointegerx(L, 4, null);
     if (active_width != 0) b.active_width = @intCast(active_width);
     if (lua_tolstring(L, 5, null)) |color| b.active_color = color[0..7].*;
+    if (lua_tolstring(L, 6, null)) |color| config.appearance.scroll_background = color[0..7].*;
     return config;
 }
 
@@ -87,9 +93,15 @@ extern fn lua_pcallk(*State, c_int, c_int, c_int, isize, ?*const fn (*State, c_i
 extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 extern fn lua_tolstring(*State, c_int, ?*usize) ?[*:0]const u8;
 
+test "scroll background is a validated RGB color" {
+    const config = try evaluate("rex4l.set_scroll_background('#223344')", "init.lua");
+    try std.testing.expectEqualStrings("#223344", &config.appearance.scroll_background);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.set_scroll_background('red')", "init.lua"));
+}
+
 test "border overrides survive Lua shutdown without a theme" {
     const config = try evaluate("rex4l.set_border { width=2, color='#abcdef', active_width=4, active_color='#FEDCBA' }", "init.lua");
-    try std.testing.expectEqual(Border{ .width = 2, .color = "#abcdef".*, .active_width = 4, .active_color = "#FEDCBA".* }, config.border);
+    try std.testing.expectEqual(Border{ .width = 2, .color = "#abcdef".*, .active_width = 4, .active_color = "#FEDCBA".* }, config.appearance.border);
     try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.set_border {width=1.5}", "init.lua"));
     try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.set_border {color='bad'}", "init.lua"));
 }

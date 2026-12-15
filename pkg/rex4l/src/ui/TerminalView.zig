@@ -29,6 +29,7 @@ viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
 has_frame: bool = false,
 selected: bool = true,
+rendering: bool = true,
 matcher: @import("../keymap.zig").Matcher = .{},
 closed: bool = false,
 replica: *Replica,
@@ -108,6 +109,12 @@ fn onFocusChanged(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.
     self.scheduleFrame(.focus);
 }
 
+pub fn setRendering(self: *Self, enabled: bool) void {
+    if (self.rendering == enabled) return;
+    self.rendering = enabled;
+    if (enabled) self.scheduleFrame(.viewport);
+}
+
 pub fn setSelected(self: *Self, selected: bool) void {
     self.selected = selected;
     if (selected) {
@@ -120,7 +127,7 @@ pub fn setSelected(self: *Self, selected: bool) void {
 
 fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) void {
     if (self.trace_frames) std.debug.print("frame-trace pane={s} request_us={d} reason={t} pending={} visible_size={}\n", .{ self.block_id, glib.getMonotonicTime(), reason, self.frame_source != 0, self.viewport[0] > 0 and self.viewport[1] > 0 });
-    if (!self.selected or self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
+    if (!self.selected or !self.rendering or self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
     self.frame_source = glib.idleAdd(renderFrame, self);
 }
 
@@ -264,6 +271,25 @@ test "Tab and reverse Tab are named terminal events, not printable input" {
     try std.testing.expect(tabEvent(gdk.KEY_Return, .{}) == null);
 }
 
+fn baseKey(self: *Self, controller: *gtk.EventControllerKey, keyval: c_uint, keycode: c_uint) c_uint {
+    // Translate without Shift: '%' is shift+5, not shift+%.
+    var base = keyval;
+    if (self.asWidget().getDisplay().translateKey(keycode, .{}, @intCast(controller.getGroup()), &base, null, null, null) == 0) return keyval;
+    return base;
+}
+
+fn handleBinding(self: *Self, base: c_uint, modifiers: gdk.ModifierType, keyval: c_uint) bool {
+    const chord = chordFromKey(base, modifiers) orelse return false;
+    switch (self.matcher.pressKey(self.run_ctx.bindings, chord, gdk.keyvalToUnicode(keyval))) {
+        .pass => return false,
+        .consumed => return true,
+        .command => |cmd| {
+            self.handleCommand(cmd) catch |err| std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
+            return true;
+        },
+    }
+}
+
 fn onKeyPressed(
     controller: *gtk.EventControllerKey,
     keyval: c_uint,
@@ -273,24 +299,7 @@ fn onKeyPressed(
 ) callconv(.c) c_int {
     if (!self.selected or self.closed) return 0;
 
-    if (self.run_ctx.bindings.len != 0) {
-        // Translate in the current layout without Shift: '%' is shift+5, not shift+%.
-        var base = keyval;
-        const display = self.asWidget().getDisplay();
-        if (display.translateKey(keycode, .{}, @intCast(controller.getGroup()), &base, null, null, null) == 0) base = keyval;
-        if (chordFromKey(base, modifiers)) |chord| {
-            switch (self.matcher.pressKey(self.run_ctx.bindings, chord, gdk.keyvalToUnicode(keyval))) {
-                .pass => {},
-                .consumed => return 1,
-                .command => |cmd| {
-                    self.handleCommand(cmd) catch |err| {
-                        std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
-                    };
-                    return 1;
-                },
-            }
-        }
-    }
+    if (self.handleBinding(self.baseKey(controller, keyval, keycode), modifiers, keyval)) return 1;
 
     if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
 
@@ -359,6 +368,12 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
     };
 
     switch (cmd) {
+        .layout_cycle => (win.terminal_area orelse return error.NotReady).toggleScrolling(),
+        .layout_center => (win.terminal_area orelse return error.NotReady).centerFocused(),
+        .pane_resize, .layout_equalize => {
+            const area = win.terminal_area orelse return error.NotReady;
+            if (area.scrolling.enabled) area.resizeColumn(cmd) else try self.run_ctx.dispatch(ctx, cmd);
+        },
         .pane_focus, .pane_select, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
 
         .window_select => |target| try win.selectWindow(target),

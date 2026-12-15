@@ -18,6 +18,7 @@
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
 - [ ] Application window corner radius
+- [ ] Static snapshots
 
 ## Command Palette
 - [ ] Get a list of support commands

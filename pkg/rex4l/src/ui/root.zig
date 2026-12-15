@@ -8,8 +8,10 @@ const MainWindow = @import("application_window.zig").MainWindow;
 const SessionOverview = @import("../rex/root.zig").SessionOverview;
 pub const RunCtx = @import("RunCtx.zig");
 
+const Appearance = @import("../config.zig").Appearance;
 const UiContext = struct {
     run_ctx: RunCtx,
+    appearance: *const Appearance,
     app: *gtk.Application,
     io: std.Io,
     alloc: std.mem.Allocator,
@@ -65,11 +67,11 @@ pub const PaneUpdate = union(enum) {
 
 pub const PaneQueue = std.Io.Queue(PaneUpdate);
 
-pub fn run(run_ctx: RunCtx, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue) void {
+pub fn run(run_ctx: RunCtx, appearance: *const Appearance, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue) void {
     const app = gtk.Application.new("com.github.f3lixding.Rex4L", .{});
     defer app.unref();
 
-    var ctx: UiContext = .{ .run_ctx = run_ctx, .app = app, .io = io, .alloc = alloc, .updates = updates };
+    var ctx: UiContext = .{ .run_ctx = run_ctx, .appearance = appearance, .app = app, .io = io, .alloc = alloc, .updates = updates };
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
     // Drain the local handoff queue on the GTK thread; network I/O stays on the worker.
@@ -79,12 +81,12 @@ pub fn run(run_ctx: RunCtx, io: std.Io, alloc: std.mem.Allocator, updates: *Pane
     _ = app.as(gio.Application).run(0, null);
 }
 
-fn activate(application: *gtk.Application, _: *UiContext) callconv(.c) void {
+fn activate(application: *gtk.Application, ctx: *UiContext) callconv(.c) void {
     if (application.getActiveWindow()) |window| {
         window.present();
         return;
     }
-    const window = MainWindow.new(application);
+    const window = MainWindow.new(application, ctx.appearance);
     window.present();
 }
 

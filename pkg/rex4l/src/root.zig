@@ -22,7 +22,7 @@ const App = struct {
     commands: CommandQueue = undefined,
 
     fn runCtx(self: *App) ui.RunCtx {
-        return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings, .border = self.config.border };
+        return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings };
     }
 
     pub fn init(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !App {
@@ -143,7 +143,7 @@ const App = struct {
 
         // Main ui thread
         // GTK lives here
-        ui.run(self.runCtx(), self.io, self.alloc, &updates);
+        ui.run(self.runCtx(), &self.config.appearance, self.io, self.alloc, &updates);
     }
 
     fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {

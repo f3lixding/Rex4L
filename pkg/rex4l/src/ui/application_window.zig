@@ -3,6 +3,7 @@ const gtk = @import("gtk");
 const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const RunCtx = @import("RunCtx.zig");
+const Appearance = @import("../config.zig").Appearance;
 const TerminalArea = @import("TerminalArea.zig");
 const SessionSidebar = @import("SessionSidebar.zig");
 const Row = SessionSidebar.WindowRow;
@@ -14,6 +15,7 @@ pub const MainWindow = extern struct {
 
     pub const Parent = gtk.ApplicationWindow;
     parent_instance: Parent,
+    appearance: *const Appearance,
     status: *gtk.Label,
     content: *gtk.Box,
     layout: *gtk.Box,
@@ -36,7 +38,7 @@ pub const MainWindow = extern struct {
         .name = "Rex4LMainWindow",
     });
 
-    pub fn new(app: *gtk.Application) *Self {
+    pub fn new(app: *gtk.Application, appearance: *const Appearance) *Self {
         const self = gobject.ext.newInstance(Self, .{
             .application = app,
         });
@@ -44,6 +46,7 @@ pub const MainWindow = extern struct {
         window.setTitle("Rex4L");
         window.setDefaultSize(800, 600);
 
+        self.appearance = appearance;
         self.terminal_area = null;
         self.displayed = null;
         self.windows = null;
@@ -70,6 +73,8 @@ pub const MainWindow = extern struct {
             self.context = ctx;
             gobject.ext.as(gobject.Object, self).setDataFull("rex4l-window-context", ctx, destroyContext);
         }
+        // This is the new sidebar to be built from the new info fetched
+        // For the duration of this function, there exists two sets of `WindowRow`
         var sidebar = try SessionSidebar.new(alloc, model, .{
             .context = self,
             .callback = activateWindow,
@@ -86,7 +91,6 @@ pub const MainWindow = extern struct {
                 ctx.pending = null;
             }
         }
-        var old_cursor = self.windows;
         // Plan removals before transferring any state (allocation may fail).
         const start = ctx.retired.items.len;
         {
@@ -94,18 +98,23 @@ pub const MainWindow = extern struct {
                 for (ctx.retired.items[start..]) |k| k.deinit(alloc);
                 ctx.retired.shrinkRetainingCapacity(start);
             }
-            while (old_cursor) |old| : (old_cursor = old.next) for (old.panes, old.subscribed) |pane, subscribed| {
+            var old_rows = self.windows;
+            while (old_rows) |old| : (old_rows = old.next) for (old.panes, old.subscribed) |pane, subscribed| {
                 if (!subscribed or findPane(sidebar.windows, old.session_id, pane.id) != null) continue;
                 try ctx.retired.ensureUnusedCapacity(alloc, 1);
                 ctx.retired.appendAssumeCapacity(try @import("PaneKey.zig").fromParts(alloc, old.session_id, pane.id));
             };
         }
-        old_cursor = self.windows;
-        while (old_cursor) |old| : (old_cursor = old.next) {
+        var old_rows = self.windows;
+        while (old_rows) |old| : (old_rows = old.next) {
             preservePanes(old, sidebar.windows);
-            var cursor = sidebar.windows;
-            while (cursor) |row| : (cursor = row.next) {
-                if (!sameLayout(old, row)) continue;
+            var new_rows = sidebar.windows;
+            while (new_rows) |row| : (new_rows = row.next) {
+                if (!std.mem.eql(u8, old.session_id, row.session_id) or !std.mem.eql(u8, old.window_id, row.window_id)) continue;
+                if (!sameLayout(old, row) or old.area == null) {
+                    row.scrolling.restore(row.panes, if (old.area) |area| area.scrolling else old.scrolling, old.panes);
+                    break;
+                }
                 row.area = old.area;
                 old.area = null;
                 break;
@@ -279,7 +288,7 @@ pub const MainWindow = extern struct {
         const ctx = self.context orelse return;
         try self.subscribe(row);
         const area = row.area orelse blk: {
-            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, row.panes[0..row.visible_count], row.focus_index);
+            const a = try TerminalArea.new(ctx.alloc, ctx.run_ctx, self.appearance, row.panes[0..row.visible_count], row.focus_index, row.scrolling);
             _ = a.asWidget().as(gobject.Object).refSink();
             @constCast(row).area = a;
             break :blk a;

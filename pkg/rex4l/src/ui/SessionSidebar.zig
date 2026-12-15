@@ -29,6 +29,7 @@ pub const WindowRow = struct {
     panes: []const Pane,
     visible_count: usize,
     focus_index: usize,
+    scrolling: @import("Scrolling.zig"),
     button: *gtk.Button,
     activate: Activate,
     arena: std.heap.ArenaAllocator,
@@ -148,7 +149,7 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     @memset(subscribed, false);
     const closed = try a.alloc(bool, panes.items.len);
     @memset(closed, false);
-    row.* = .{ .window_label = title, .closed = closed, .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    row.* = .{ .scrolling = try .init(a, panes.items.len), .window_label = title, .closed = closed, .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));

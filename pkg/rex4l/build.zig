@@ -95,6 +95,7 @@ fn addGTKToModule(mod: *std.Build.Module, gobject: *std.Build.Dependency) void {
         .{ "pango", "pango1" },
         .{ "pangocairo", "pangocairo1" },
         .{ "gdk", "gdk4" },
+        .{ "gsk", "gsk4" },
         .{ "glib", "glib2" },
         .{ "gio", "gio2" },
         .{ "gobject", "gobject2" },

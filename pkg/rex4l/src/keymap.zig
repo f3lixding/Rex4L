@@ -11,11 +11,29 @@ pub const Matcher = struct {
     // Match the produced character rather than assuming ':' lives on Shift+;
     // in every keyboard layout. An explicit binding always wins.
     pub fn pressKey(self: *Matcher, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
-        const palette = self.prefix.len == 0 and eql(u8, self.mode, "tmux") and
-            codepoint == ':' and !chord.ctrl and !chord.alt and !chord.super;
+        const leader = self.prefix.len == 0 and eql(u8, self.mode, "tmux");
+        const normal = self.prefix.len == 0 and self.mode.len == 0;
         const result = self.press(bindings, chord);
-        if (palette and result == .pass) return .{ .command = .palette_open };
-        return result;
+        if (result != .pass or chord.alt or chord.super) return result;
+        if (normal and chord.ctrl and !chord.shift and chord.key == .character and chord.key.character == 'b') {
+            for (bindings) |b| {
+                if (b.command == .input_enter_mode and eql(u8, b.command.input_enter_mode, "tmux")) return .pass;
+            }
+            self.* = .{ .mode = "tmux", .once = true };
+            return .consumed;
+        }
+        if (!leader or chord.ctrl) return .pass;
+        if (codepoint == ':') return .{ .command = .palette_open };
+        if (chord.shift) return .pass;
+        return .{ .command = switch (codepoint) {
+            'u' => .{ .layout_cycle = .next },
+            'y' => .layout_center,
+            'h' => .{ .pane_focus = .left },
+            'j' => .{ .pane_focus = .down },
+            'k' => .{ .pane_focus = .up },
+            'l' => .{ .pane_focus = .right },
+            else => return .pass,
+        } };
     }
 
     pub fn press(self: *Matcher, bindings: []const Binding, chord: Chord) Result {
@@ -139,6 +157,8 @@ fn action(b: Wire.Binding) ?commands.Command {
     if (eql(u8, a, "client.palette.toggle")) return .palette_open;
     if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;
     if (eql(u8, a, "session.rename")) return .prompt_session_rename;
+    if (eql(u8, a, "layout.center")) return .layout_center;
+    if (eql(u8, a, "layout.toggle")) return .{ .layout_cycle = .next };
     if (eql(u8, a, "pane.focus_previous")) return .{ .pane_select = .previous };
     if (eql(u8, a, "pane.paste")) return .clipboard_paste;
     if (eql(u8, a, "pane.rename")) return .prompt_pane_rename;
@@ -197,6 +217,23 @@ test "colon opens the palette only after the tmux leader and respects explicit b
     matcher = .{ .mode = "tmux", .once = true };
     const override = Binding{ .mode = "tmux", .keys = &.{colon}, .command = .session_new, .once = false };
     try std.testing.expect(matcher.pressKey(&.{override}, colon, ':').command == .session_new);
+}
+
+test "leader defaults are one-shot and respect explicit overrides" {
+    var matcher: Matcher = .{};
+    const leader = Chord.parse("ctrl+b").?;
+    const expected = [_]commands.Command{ .{ .layout_cycle = .next }, .layout_center, .{ .pane_focus = .left }, .{ .pane_focus = .down }, .{ .pane_focus = .up }, .{ .pane_focus = .right } };
+    for ("uyhjkl", expected) |key, cmd| {
+        const chord = Chord.parse(&.{key}).?;
+        try std.testing.expect(matcher.pressKey(&.{}, chord, key) == .pass);
+        try std.testing.expect(matcher.pressKey(&.{}, leader, 'b') == .consumed);
+        try std.testing.expect(std.meta.eql(cmd, matcher.pressKey(&.{}, chord, key).command));
+        try std.testing.expectEqualStrings("", matcher.mode);
+    }
+    const u = Chord.parse("u").?;
+    const override = Binding{ .mode = "tmux", .keys = &.{u}, .command = .session_new, .once = false };
+    matcher = .{ .mode = "tmux", .once = true };
+    try std.testing.expect(matcher.pressKey(&.{override}, u, 'u').command == .session_new);
 }
 
 test "tmux split shortcuts resolve to the requested pane direction" {
