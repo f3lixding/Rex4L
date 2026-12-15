@@ -5,7 +5,7 @@ pub fn main(init: std.process.Init) !void {
     try core.globals.init(.{ .tool = init.minimal });
     defer core.globals.deinit();
     const alloc = init.gpa;
-    var host = try core.Host.init(alloc);
+    var host = try core.Host.init(alloc, "");
     defer host.deinit();
     var pane = try core.Pane.init(&host, 1);
     defer pane.deinit();

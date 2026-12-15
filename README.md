@@ -23,6 +23,16 @@ zig build run
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
+## Terminal fonts
+
+Set `REX4L_FONT_FAMILY` when launching Rex4L to select an installed monospace font. Use the font’s family name, not its filename. For Nerd Font icons, choose the patched `Mono` variant to keep icons within the terminal cell grid:
+
+```sh
+REX4L_FONT_FAMILY='JetBrainsMono Nerd Font Mono' zig build run
+```
+
+You can list fallback families separated by commas, for example `JetBrains Mono,Symbols Nerd Font Mono`. Without an override, Rex4L uses Menlo on macOS and Ghostty’s default on Linux. The macOS renderer also tries `Symbols Nerd Font Mono` and `JetBrainsMono Nerd Font Mono` for missing glyphs when those fonts are installed.
+
 ## Nix package
 
 ```sh

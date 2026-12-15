@@ -91,6 +91,8 @@ fn addGTKToModule(mod: *std.Build.Module, gobject: *std.Build.Dependency) void {
     const gtk_imports = .{
         .{ "gtk", "gtk4" },
         .{ "cairo", "cairo1" },
+        .{ "pango", "pango1" },
+        .{ "pangocairo", "pangocairo1" },
         .{ "gdk", "gdk4" },
         .{ "glib", "glib2" },
         .{ "gio", "gio2" },

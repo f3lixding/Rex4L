@@ -43,7 +43,10 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, replica: *Replica, session
     const block = try alloc.dupe(u8, block_id);
     errdefer alloc.free(block);
 
-    if (gpu == null) gpu = try vt.Host.init(alloc);
+    if (gpu == null) {
+        const families = if (glib.getenv("REX4L_FONT_FAMILY")) |value| std.mem.span(value) else "";
+        gpu = try vt.Host.init(alloc, families);
+    }
     self.* = .{
         .surface = renderer.RenderSurface.new(),
         .trace_frames = if (glib.getenv("REX4L_TRACE_FRAMES")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false,
@@ -196,7 +199,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     views -= 1;
 
     if (views == 0) {
-        if (!macos) if (gpu) |*instance| instance.deinit();
+        if (gpu) |*instance| instance.deinit();
         gpu = null;
     }
 }

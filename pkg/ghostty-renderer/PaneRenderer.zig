@@ -20,12 +20,24 @@ pub const Host = struct {
     config: Config,
     alloc: std.mem.Allocator,
 
-    pub fn init(alloc: std.mem.Allocator) !Host {
+    pub fn init(alloc: std.mem.Allocator, families: []const u8) !Host {
         var grids = try font.SharedGridSet.init(alloc);
         errdefer grids.deinit();
         const device = try r.Device.init(alloc, .{});
         errdefer device.deinit(alloc);
-        return .{ .alloc = alloc, .grids = grids, .device = device, .config = try Config.default(alloc) };
+        var config = try Config.default(alloc);
+        errdefer config.deinit();
+        var names = std.mem.splitScalar(u8, families, ',');
+        while (names.next()) |name| {
+            const family = std.mem.trim(u8, name, " \t");
+            if (family.len == 0) continue;
+            try config.@"font-family".parseCLI(config.arenaAlloc(), family);
+        }
+        // Use the same family preferences for each style; Ghostty resolves the faces.
+        config.@"font-family-bold" = config.@"font-family";
+        config.@"font-family-italic" = config.@"font-family";
+        config.@"font-family-bold-italic" = config.@"font-family";
+        return .{ .alloc = alloc, .grids = grids, .device = device, .config = config };
     }
     pub fn deinit(self: *Host) void {
         self.config.deinit();
