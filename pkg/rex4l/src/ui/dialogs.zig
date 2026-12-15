@@ -5,6 +5,7 @@ const gtk = @import("gtk");
 const gdk = @import("gdk");
 const gobject = @import("gobject");
 const commands = @import("../command.zig");
+const palette = @import("palette.zig");
 const View = @import("TerminalView.zig");
 const Window = @import("application_window.zig").MainWindow;
 
@@ -37,7 +38,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     } else {
         frame.setHalign(.center);
         frame.setValign(.center);
-        frame.setSizeRequest(320, -1);
+        frame.setSizeRequest(if (cmd == .palette_open) 420 else 320, -1);
     }
     const box = gtk.Box.new(.vertical, 10);
     const inner = box.as(gtk.Widget);
@@ -47,6 +48,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     inner.setMarginBottom(14);
     panel.append(inner);
     const title = gtk.Label.new(switch (cmd) {
+        .palette_open => "Command Palette",
         .session_pick => "Switch session",
         .copy_mode_enter => "Copy mode — v select · y copy · q exit",
         .prompt_session_rename => "Rename session",
@@ -59,6 +61,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     title.setEllipsize(.end);
     box.append(title.as(gtk.Widget));
     const focus: *gtk.Widget = switch (cmd) {
+        .palette_open => self.commandList(box),
         .session_pick => try self.sessionList(box),
         .copy_mode_enter => try self.copyView(box, view),
         else => blk: {
@@ -80,6 +83,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     buttons.as(gtk.Widget).setHalign(.end);
     const cancel = gtk.Button.newWithLabel("Cancel");
     const accept = gtk.Button.newWithLabel(switch (cmd) {
+        .palette_open => "Run",
         .session_pick => "Switch",
         .copy_mode_enter => "Copy",
         else => "Rename",
@@ -112,6 +116,79 @@ const Dialog = struct {
     selecting: bool = false,
     sessions: ?*gtk.ListBox = null,
     pending_g: bool = false,
+    results: ?*gtk.ListBox = null,
+    result_scroll: ?*gtk.ScrolledWindow = null,
+    matches: [palette.items.len]usize = undefined,
+    count: usize = 0,
+
+    fn commandList(self: *Dialog, box: *gtk.Box) *gtk.Widget {
+        const entry = gtk.Entry.new();
+        self.entry = entry;
+        entry.setPlaceholderText("Search commands…");
+        entry.as(gtk.Widget).addCssClass("dialog-input");
+        box.append(entry.as(gtk.Widget));
+        const list = gtk.ListBox.new();
+        self.results = list;
+        list.as(gtk.Widget).addCssClass("command-palette");
+        list.setSelectionMode(.browse);
+        list.setPlaceholder(gtk.Label.new("No matching commands").as(gtk.Widget));
+        _ = gtk.ListBox.signals.row_activated.connect(list, *Dialog, activateRow, self, .{});
+        const scroll = gtk.ScrolledWindow.new();
+        scroll.setPolicy(.never, .automatic);
+        self.result_scroll = scroll;
+        scroll.setMinContentHeight(260);
+        scroll.setChild(list.as(gtk.Widget));
+        box.append(scroll.as(gtk.Widget));
+        _ = gtk.Editable.signals.changed.connect(entry.as(gtk.Editable), *Dialog, filterCommands, self, .{});
+        _ = gtk.Entry.signals.activate.connect(entry, *Dialog, enter, self, .{});
+        filterCommands(entry.as(gtk.Editable), self);
+        return entry.as(gtk.Widget);
+    }
+
+    fn filterCommands(entry: *gtk.Editable, self: *Dialog) callconv(.c) void {
+        const query = std.mem.span(entry.getText());
+        const list = self.results.?;
+        while (list.getRowAtIndex(0)) |row| list.remove(row.as(gtk.Widget));
+        self.count = 0;
+        for (palette.items, 0..) |item, index| {
+            if (!item.matches(query)) continue;
+            self.matches[self.count] = index;
+            self.count += 1;
+            const label = gtk.Label.new(item.title.ptr);
+            label.setXalign(0);
+            label.as(gtk.Widget).setMarginTop(5);
+            label.as(gtk.Widget).setMarginBottom(5);
+            list.append(label.as(gtk.Widget));
+        }
+        list.selectRow(list.getRowAtIndex(0));
+        self.result_scroll.?.getVadjustment().setValue(0);
+    }
+
+    fn paletteKey(self: *Dialog, key: c_uint, mods: gdk.ModifierType) c_int {
+        const list = self.results.?;
+        const down = key == gdk.KEY_Down or (mods.control_mask and (key == gdk.KEY_n or key == gdk.KEY_j));
+        const up = key == gdk.KEY_Up or (mods.control_mask and (key == gdk.KEY_p or key == gdk.KEY_k));
+        if (!down and !up) return 0;
+        const selected = list.getSelectedRow() orelse return 1;
+        const next = selected.getIndex() + @as(c_int, if (down) 1 else -1);
+        if (next < 0 or next >= self.count) return 1;
+        const row = list.getRowAtIndex(next) orelse return 1;
+        list.selectRow(row);
+        _ = row.as(gtk.Widget).grabFocus();
+        _ = self.entry.?.grabFocusWithoutSelecting();
+        return 1;
+    }
+
+    fn runSelected(self: *Dialog) void {
+        const row = self.results.?.getSelectedRow() orelse return;
+        const cmd = palette.items[self.matches[@intCast(row.getIndex())]].command;
+        const win = self.win;
+        // Resolve the original pane again: the layout can change while typing.
+        const view = win.findActiveView(self.session, self.block);
+        win.dismissOverlay(self.widget);
+        // Dismiss first so commands such as Rename can open another overlay.
+        if (view) |v| v.handleCommand(cmd) catch |err| win.showError(err);
+    }
 
     fn sessionList(self: *Dialog, box: *gtk.Box) !*gtk.Widget {
         const a = self.arena.allocator();
@@ -192,6 +269,7 @@ const Dialog = struct {
             self.close(false);
             return 1;
         }
+        if (self.results != null) return self.paletteKey(key, mods);
         if (mods.control_mask or mods.alt_mask or mods.super_mask) return 0;
         if (self.sessions) |list| {
             const selected = list.getSelectedRow() orelse return 0;
@@ -265,6 +343,7 @@ const Dialog = struct {
     }
 
     fn close(self: *Dialog, apply: bool) void {
+        if (apply and self.results != null) return self.runSelected();
         defer self.win.dismissOverlay(self.widget);
         if (!apply) return;
         if (self.text) |text| {

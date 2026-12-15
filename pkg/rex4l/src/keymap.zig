@@ -8,6 +8,16 @@ pub const Matcher = struct {
 
     pub const Result = union(enum) { pass, consumed, command: commands.Command };
 
+    // Match the produced character rather than assuming ':' lives on Shift+;
+    // in every keyboard layout. An explicit binding always wins.
+    pub fn pressKey(self: *Matcher, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
+        const palette = self.prefix.len == 0 and eql(u8, self.mode, "tmux") and
+            codepoint == ':' and !chord.ctrl and !chord.alt and !chord.super;
+        const result = self.press(bindings, chord);
+        if (palette and result == .pass) return .{ .command = .palette_open };
+        return result;
+    }
+
     pub fn press(self: *Matcher, bindings: []const Binding, chord: Chord) Result {
         const prefix = self.prefix;
         self.prefix = &.{};
@@ -126,6 +136,7 @@ fn action(b: Wire.Binding) ?commands.Command {
         .{ "pane.focus_next", .{ .pane_select = .next } },   .{ "pane.copy", .clipboard_copy },                           .{ "pane.copy_mode.enter", .copy_mode_enter },
     });
     if (simple.get(a)) |cmd| return cmd;
+    if (eql(u8, a, "client.palette.toggle")) return .palette_open;
     if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;
     if (eql(u8, a, "session.rename")) return .prompt_session_rename;
     if (eql(u8, a, "pane.focus_previous")) return .{ .pane_select = .previous };
@@ -174,6 +185,18 @@ fn action(b: Wire.Binding) ?commands.Command {
         if (key == .string) return .{ .input_send_key = key.string };
     }
     return null;
+}
+
+test "colon opens the palette only after the tmux leader and respects explicit bindings" {
+    const colon = Chord.parse("shift+;").?;
+    var matcher = Matcher{};
+    try std.testing.expect(matcher.pressKey(&.{}, colon, ':') == .pass);
+    matcher = .{ .mode = "tmux", .once = true };
+    try std.testing.expect(matcher.pressKey(&.{}, colon, ':').command == .palette_open);
+    try std.testing.expect(matcher.mode.len == 0);
+    matcher = .{ .mode = "tmux", .once = true };
+    const override = Binding{ .mode = "tmux", .keys = &.{colon}, .command = .session_new, .once = false };
+    try std.testing.expect(matcher.pressKey(&.{override}, colon, ':').command == .session_new);
 }
 
 test "tmux split shortcuts resolve to the requested pane direction" {

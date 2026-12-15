@@ -23,6 +23,12 @@ zig build run
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
+## Command palette
+
+In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type to filter commands, move with `↑`/`↓` or `Ctrl+P`/`Ctrl+N`, and press Enter to run or Esc to dismiss. For example, search for `new session` and press Enter to create a session. This is an action picker, not a tmux command interpreter.
+
+An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
+
 ## Terminal theme
 
 Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, otherwise `~/.config/rex/init.lua`. Add a guarded preference so the Rex server skips it:

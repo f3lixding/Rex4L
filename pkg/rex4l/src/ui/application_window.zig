@@ -362,6 +362,14 @@ pub const MainWindow = extern struct {
         return null;
     }
 
+    pub fn findActiveView(self: *Self, session: []const u8, block: []const u8) ?*TerminalView {
+        const row = self.active_window orelse return null;
+        const index = slot(row, session, block) orelse return null;
+        if (index >= row.visible_count or row.closed[index]) return null;
+        const area = self.terminal_area orelse return null;
+        return area.slots[index].view;
+    }
+
     const Target = struct { replica: *@import("Replica.zig"), view: ?*TerminalView };
     pub fn terminal(self: *Self, key: @import("PaneKey.zig")) ?Target {
         const dest = findPane(self.windows, key.session(), key.block()) orelse return null;

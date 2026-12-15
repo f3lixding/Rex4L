@@ -279,7 +279,7 @@ fn onKeyPressed(
         const display = self.asWidget().getDisplay();
         if (display.translateKey(keycode, .{}, @intCast(controller.getGroup()), &base, null, null, null) == 0) base = keyval;
         if (chordFromKey(base, modifiers)) |chord| {
-            switch (self.matcher.press(self.run_ctx.bindings, chord)) {
+            switch (self.matcher.pressKey(self.run_ctx.bindings, chord, gdk.keyvalToUnicode(keyval))) {
                 .pass => {},
                 .consumed => return 1,
                 .command => |cmd| {
@@ -365,6 +365,7 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
 
         .session_select => |target| try win.selectSession(target),
 
+        .palette_open,
         .prompt_window_rename,
         .prompt_session_rename,
         .prompt_pane_rename,
