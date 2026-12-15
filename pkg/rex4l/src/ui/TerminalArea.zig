@@ -1,5 +1,6 @@
 const std = @import("std");
 const gtk = @import("gtk");
+const cairo = @import("cairo");
 const gdk = @import("gdk");
 const gobject = @import("gobject");
 const RunCtx = @import("RunCtx.zig");
@@ -55,6 +56,7 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, panes: []const Pane, focus
     };
     const base = gtk.DrawingArea.new();
     base.as(gtk.Widget).setCanTarget(0);
+    base.setDrawFunc(drawBorders, self, null);
     self.widget.setChild(base.as(gtk.Widget));
     const fixed_widget = self.fixed.as(gtk.Widget);
     self.widget.addOverlay(fixed_widget);
@@ -83,6 +85,7 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     self.slots[index].view = view;
     const widget = view.asWidget();
     widget.setVexpand(1);
+    _ = gobject.Object.signals.notify.connect(widget, *Self, onFocus, self, .{ .detail = "has-focus" });
     const click = gtk.GestureClick.new();
     click.as(gtk.GestureSingle).setButton(gdk.BUTTON_PRIMARY);
     _ = gtk.GestureClick.signals.pressed.connect(click, *Self, onPanePressed, self, .{});
@@ -100,6 +103,48 @@ fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self
         if (view.asWidget() != widget) continue;
         if (widget.grabFocus() != 0) self.focus_index = index;
         return;
+    }
+}
+
+fn onFocus(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
+    if (self.widget.getChild()) |base| base.queueDraw();
+}
+
+// Both panes use the same pixel band at a split. At the window edges
+// shift the entire band inside the allocation instead of centering it.
+fn bandStart(pos: c_int, extent: c_int, thickness: c_int) c_int {
+    return std.math.clamp(pos - @divTrunc(thickness, 2), 0, @max(0, extent - thickness));
+}
+
+fn contentRect(r: PixelRect, w: c_int, h: c_int, t: c_int) PixelRect {
+    const x = bandStart(r.x, w, t) + t;
+    const y = bandStart(r.y, h, t) + t;
+    return .{ .x = x, .y = y, .width = @max(0, bandStart(r.x + r.width, w, t) - x), .height = @max(0, bandStart(r.y + r.height, h, t) - y) };
+}
+
+fn drawBorders(_: *gtk.DrawingArea, cr: *cairo.Context, w: c_int, h: c_int, data: ?*anyopaque) callconv(.c) void {
+    const self: *Self = @ptrCast(@alignCast(data.?));
+    const b = self.run_ctx.border;
+    // Paint focus last so the shared divider takes the active color.
+    for ([_]bool{ false, true }) |active| {
+        const t = if (active) b.active_width else b.width;
+        const color = if (active) b.active_color else b.color;
+        var rgb: [3]f64 = undefined;
+        for (&rgb, 0..) |*channel, i| {
+            const byte = std.fmt.parseInt(u8, color[1 + 2 * i ..][0..2], 16) catch unreachable;
+            channel.* = @as(f64, @floatFromInt(byte)) / 255;
+        }
+        cr.setSourceRgb(rgb[0], rgb[1], rgb[2]);
+        const line: f64 = @floatFromInt(t);
+        cr.setLineWidth(line);
+        for (self.slots) |slot| {
+            const focused = if (slot.view) |v| v.asWidget().hasFocus() != 0 else false;
+            if (focused != active) continue;
+            const r = contentRect(pixels(slot.rect, w, h), w, h, t);
+            if (r.width == 0 or r.height == 0) continue;
+            cr.rectangle(@as(f64, @floatFromInt(r.x)) - line / 2, @as(f64, @floatFromInt(r.y)) - line / 2, @as(f64, @floatFromInt(r.width)) + line, @as(f64, @floatFromInt(r.height)) + line);
+            cr.stroke();
+        }
     }
 }
 
@@ -123,8 +168,8 @@ pub fn stage(self: *Self, other: *Self) void {
 pub fn ready(self: *Self) bool {
     if (self.width <= 0 or self.height <= 0) return false;
     for (self.slots) |slot| {
-        const r = pixels(slot.rect, self.width, self.height);
-        if (r.width <= 0 or r.height <= 0) continue;
+        const r = contentRect(pixels(slot.rect, self.width, self.height), self.width, self.height, self.run_ctx.border.inset());
+        if (r.width == 0 or r.height == 0) continue;
         const view = slot.view orelse return false;
         if (!view.has_frame) return false;
     }
@@ -139,9 +184,11 @@ pub fn refresh(self: *Self) void {
 fn place(self: *Self, index: usize) void {
     const slot = &self.slots[index];
     const view = slot.view orelse return;
-    const r = pixels(slot.rect, self.width, self.height);
-    view.setViewport(r.width, r.height, self.scale);
-    const visible = r.width > 0 and r.height > 0;
+    const r = contentRect(pixels(slot.rect, self.width, self.height), self.width, self.height, self.run_ctx.border.inset());
+    const width = r.width;
+    const height = r.height;
+    view.setViewport(width, height, self.scale);
+    const visible = width > 0 and height > 0;
     if (slot.position == null or !std.meta.eql(slot.position.?, r)) {
         const widget = slot.container.as(gtk.Widget);
         widget.setVisible(@intFromBool(visible));
@@ -154,8 +201,8 @@ fn place(self: *Self, index: usize) void {
     if (!visible) return;
     const cell = view.cellSize(self.scale) catch return;
     const size: RunCtx.Size = .{
-        .columns = count((r.width - 2 * TerminalView.padding_x) *| self.scale, cell[0]),
-        .rows = count((r.height - 2 * TerminalView.padding_y) *| self.scale, cell[1]),
+        .columns = count((width - 2 * TerminalView.padding_x) *| self.scale, cell[0]),
+        .rows = count((height - 2 * TerminalView.padding_y) *| self.scale, cell[1]),
         .cell_width_px = @intCast(cell[0]),
         .cell_height_px = @intCast(cell[1]),
     };
@@ -173,6 +220,17 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
     self.alloc.free(self.slots);
     self.alloc.destroy(self);
+}
+
+test "outer borders stay inside and odd and even dividers occupy one band" {
+    for ([_]c_int{ 1, 2, 3, 4 }) |t| {
+        const a = contentRect(pixels(.{ 0, 0, 0.5, 1 }, 801, 500), 801, 500, t);
+        const b = contentRect(pixels(.{ 0.5, 0, 0.5, 1 }, 801, 500), 801, 500, t);
+        try std.testing.expectEqual(t, a.x);
+        try std.testing.expectEqual(t, b.x - (a.x + a.width));
+        try std.testing.expectEqual(801 - t, b.x + b.width);
+        try std.testing.expectEqual(500 - 2 * t, a.height);
+    }
 }
 
 test "fractional splits remain adjacent at different sizes" {

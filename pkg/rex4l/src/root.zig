@@ -22,7 +22,7 @@ const App = struct {
     commands: CommandQueue = undefined,
 
     fn runCtx(self: *App) ui.RunCtx {
-        return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings };
+        return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings, .border = self.config.border };
     }
 
     pub fn init(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !App {

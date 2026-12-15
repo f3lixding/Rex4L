@@ -29,15 +29,23 @@ In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type 
 
 An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
 
-## Terminal theme
+## Terminal theme and block borders
 
 Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, otherwise `~/.config/rex/init.lua`. Add a guarded preference so the Rex server skips it:
 
 ```lua
 if rex4l then
     rex4l.theme = "Gruvbox Light"
+    rex4l.set_border {
+        width = 1,
+        color = "#d0d0d0",
+        active_width = 3,
+        active_color = "#ffa500",
+    }
 end
 ```
+
+The example shows the default borders. `active_` settings apply to the focused block. All border options are optional. Widths are whole pixels from 1 to 32, and colors use `#RRGGBB`.
 
 Available themes are `Gruvbox Dark` (default) and `Gruvbox Light`. Restart Rex4L to apply changes. Missing or invalid configuration falls back to the default.
 

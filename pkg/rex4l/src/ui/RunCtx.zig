@@ -7,6 +7,7 @@ pub const OpenMode = commands.OpenMode;
 pub const Size = commands.Size;
 
 ptr: *anyopaque,
+border: @import("../config.zig").Border = .{},
 bindings: []const @import("../keymap.zig").Binding = &.{},
 enqueue: *const fn (*anyopaque, commands.Context, commands.Command) RunCtxError!void,
 

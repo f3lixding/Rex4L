@@ -7,23 +7,25 @@
 - [ ] run function fds array optimization
 
 ## Config layer
-- [ ] Codify config data structure
+- [ ] Mode input window / debounce
 
 ## sidebar / tabs
 - [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 - [ ] Cosmetic changes
 
 ## Displays
-- [ ] Highlight active pane
 - [ ] Scrolling tiles
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
+- [ ] Application window corner radius
 
 ## Command Palette
 - [ ] Get a list of support commands
 - [ ] Auto filtering
 
 # DONE
+- [x] Codify config data structure
+- [x] Highlight active pane
 - [x] Full nerd font support
 - [x] Tabs key is not being sent to the vt owned by the server
 - [x] Lua scripting layer

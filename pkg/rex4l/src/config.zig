@@ -4,6 +4,19 @@ const Config = @This();
 
 theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 
+border: Border = .{},
+
+pub const Border = struct {
+    width: c_int = 1,
+    color: [7]u8 = "#d0d0d0".*,
+    active_width: c_int = 1,
+    active_color: [7]u8 = "#ffa500".*,
+
+    pub fn inset(self: Border) c_int {
+        return @max(self.width, self.active_width);
+    }
+};
+
 pub fn load(io: std.Io, alloc: std.mem.Allocator, env: *const std.process.Environ.Map) !Config {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
@@ -23,7 +36,7 @@ fn nonempty(value: ?[]const u8) ?[]const u8 {
     return if (value != null and value.?.len != 0) value else null;
 }
 
-// Only static theme data escapes the VM. Keep script execution and validation
+// Only copied values and static theme data escape the VM. Keep validation
 // inside a protected call, including all reads of user-controlled tables.
 fn evaluate(source: []const u8, path: []const u8) !Config {
     const L = luaL_newstate() orelse return error.OutOfMemory;
@@ -39,13 +52,21 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 1, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 5, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
     var len: usize = 0;
-    const name = lua_tolstring(L, -1, &len) orelse return .{};
-    return .{ .theme = themes.named(name[0..len]) orelse return error.UnknownTheme };
+    var config: Config = .{};
+    if (lua_tolstring(L, 1, &len)) |name| config.theme = themes.named(name[0..len]) orelse return error.UnknownTheme;
+    const b = &config.border;
+    const width = lua_tointegerx(L, 2, null);
+    if (width != 0) b.width = @intCast(width);
+    if (lua_tolstring(L, 3, null)) |color| b.color = color[0..7].*;
+    const active_width = lua_tointegerx(L, 4, null);
+    if (active_width != 0) b.active_width = @intCast(active_width);
+    if (lua_tolstring(L, 5, null)) |color| b.active_color = color[0..7].*;
+    return config;
 }
 
 // Lua 5.4+ C ABI. No native callbacks or Lua references outlive evaluate().
@@ -63,7 +84,15 @@ extern fn lua_settop(*State, c_int) void;
 extern fn luaL_loadbufferx(*State, [*]const u8, usize, [*:0]const u8, [*:0]const u8) c_int;
 extern fn lua_pushlstring(*State, [*]const u8, usize) ?[*:0]const u8;
 extern fn lua_pcallk(*State, c_int, c_int, c_int, isize, ?*const fn (*State, c_int, isize) callconv(.c) c_int) c_int;
+extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 extern fn lua_tolstring(*State, c_int, ?*usize) ?[*:0]const u8;
+
+test "border overrides survive Lua shutdown without a theme" {
+    const config = try evaluate("rex4l.set_border { width=2, color='#abcdef', active_width=4, active_color='#FEDCBA' }", "init.lua");
+    try std.testing.expectEqual(Border{ .width = 2, .color = "#abcdef".*, .active_width = 4, .active_color = "#FEDCBA".* }, config.border);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.set_border {width=1.5}", "init.lua"));
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.set_border {color='bad'}", "init.lua"));
+}
 
 test "shared Lua ignores server registrations and reads guarded client preferences" {
     const config = try evaluate(
