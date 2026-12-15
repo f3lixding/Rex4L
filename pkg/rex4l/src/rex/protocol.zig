@@ -312,6 +312,23 @@ test "split creates a focused shell beside an explicit block and refreshes layou
     try std.testing.expect(LayoutEvent.classify(.{ .seq = 1, .payload = .{ .type = "block_created" } }) == .refresh);
 }
 
+pub const TerminalSetTheme = struct {
+    pub const name = "com.superlogical.terminal.set_theme";
+    pub const Args = struct {
+        background: []const u8,
+        foreground: []const u8,
+        cursor: []const u8,
+        scheme: enum { light, dark },
+        palette: [16][]const u8,
+    };
+    pub const Params = struct {
+        session_id: []const u8,
+        block_id: []const u8,
+        args: Args,
+    };
+    pub const Result = struct {};
+};
+
 pub const TerminalResize = struct {
     pub const name = "com.superlogical.terminal.resize";
     pub const Params = struct {

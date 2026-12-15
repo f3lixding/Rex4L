@@ -58,6 +58,7 @@ const App = struct {
     fn fetchKeymap(self: *App) !std.json.Parsed(rex.protocol.Response) {
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
+
         return client.call(rex.protocol.ClientKeymap, .{});
     }
 
@@ -224,7 +225,18 @@ const App = struct {
     fn paneTicket(self: *App, session_id: []const u8, block_id: []const u8) !std.json.Parsed(rex.protocol.DataConnect.Result) {
         const protocol = rex.protocol;
 
-        const data_reply = try (try self.sessionClient(session_id)).call(protocol.DataConnect, .{ .session_id = session_id, .block_id = block_id });
+        const client = try self.sessionClient(session_id);
+        // Use the ownership connection before requesting the initial snapshot.
+        // Rex defers the preference if another client owns this block.
+        callChecked(client, protocol.TerminalSetTheme, .{
+            .session_id = session_id,
+            .block_id = block_id,
+            .args = @import("theme.zig").gruvbox_dark,
+        }) catch |err| switch (err) {
+            error.RexRejectedRequest => {}, // Older servers can still stream the pane.
+            else => return err,
+        };
+        const data_reply = try client.call(protocol.DataConnect, .{ .session_id = session_id, .block_id = block_id });
         defer data_reply.deinit();
 
         // parseResult can borrow the reply's string storage.
