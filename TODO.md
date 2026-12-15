@@ -19,13 +19,13 @@
 - [ ] cursor shaders (take ghostty's config?)
 - [ ] Scrolling tiles
 - [ ] Full nerd font support
-- [ ] Apply themes upon pane / block creation
 
 ## Command Palette
 - [ ] Get a list of support commands
 - [ ] Auto filtering
 
 # DONE
+- [x] Apply themes upon pane / block creation
 - [x] Codify actions
 - [x] Emulate cursor
 - [x] Add to Emulator such that it is on par with a normal Emulator in terms of display capabilities

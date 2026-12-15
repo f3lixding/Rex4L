@@ -15,13 +15,27 @@ zig build run
 Install the Xcode command line tools (`xcode-select --install`), Zig 0.17.0, and the Homebrew dependencies:
 
 ```sh
-brew install gtk4 pkgconf
+brew install gtk4 pkgconf lua
 zig build
 zig build test
 zig build run
 ```
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
+
+## Terminal theme
+
+Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CONFIG_HOME/rex/init.lua`, otherwise `~/.config/rex/init.lua`. Add a guarded preference so the Rex server skips it:
+
+```lua
+if rex4l then
+    rex4l.theme = "Gruvbox Light"
+end
+```
+
+Available themes are `Gruvbox Dark` (default) and `Gruvbox Light`. Restart Rex4L to apply changes. Missing or invalid configuration falls back to the default.
+
+Rex4L evaluates the file independently using system Lua 5.4+ (`lua` via pkg-config). Calls such as `rex.bind` and `rex.mode` are no-ops; the server still supplies the keymap. Arguments and other top-level code still run. Guard server-only code that uses `require`, file I/O or Rex API return values with `if not rex4l then ... end`.
 
 ## Terminal fonts
 

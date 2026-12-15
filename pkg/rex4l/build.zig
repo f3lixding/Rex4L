@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
 
     const mod = b.addModule("Rex4L", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
     mod.link_libc = true;
+    mod.linkSystemLibrary("lua", .{ .use_pkg_config = .force });
     addGTKToModule(mod, bindings);
     mod.addImport("ghostty-renderer", renderer.module("ghostty-renderer"));
     mod.addImport("ghostty-vt", vt);

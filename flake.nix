@@ -59,7 +59,7 @@
             pkgs.pkg-config
             pkgs.makeWrapper
           ];
-          buildInputs = [ pkgs.gtk4 pkgs.libglvnd pkgs.fontconfig pkgs.freetype pkgs.harfbuzz ];
+          buildInputs = [ pkgs.gtk4 pkgs.lua pkgs.libglvnd pkgs.fontconfig pkgs.freetype pkgs.harfbuzz ];
           dontConfigure = true;
 
           preBuild = libcSetup + ''
@@ -99,6 +99,7 @@
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
               gtk4
+              lua
               fontconfig
               freetype
               harfbuzz

@@ -4,7 +4,9 @@ const terminal = @import("terminal/root.zig");
 const rex = @import("rex/root.zig");
 const pane_reader = @import("pane_reader.zig");
 
+pub const Config = @import("config.zig");
 pub const commands = @import("command.zig");
+
 const QueuedCommand = commands.QueuedCommand;
 const CommandQueue = std.Io.Queue(QueuedCommand);
 
@@ -13,6 +15,7 @@ const App = struct {
     alloc: std.mem.Allocator,
     clients: std.StringHashMapUnmanaged(*rex.Client) = .empty,
     socket_path: []const u8,
+    config: Config = .{},
     bindings: []const @import("keymap.zig").Binding = &.{},
     // initialized in run before GTK can enqueue keys this is because otherwise
     // the backing memory would need to initialized as a field or on the heap
@@ -231,7 +234,7 @@ const App = struct {
         callChecked(client, protocol.TerminalSetTheme, .{
             .session_id = session_id,
             .block_id = block_id,
-            .args = @import("theme.zig").gruvbox_dark,
+            .args = self.config.theme,
         }) catch |err| switch (err) {
             error.RexRejectedRequest => {}, // Older servers can still stream the pane.
             else => return err,
@@ -410,8 +413,9 @@ const App = struct {
     }
 };
 
-pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !void {
+pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8, config: Config) !void {
     var app: App = try .init(io, alloc, socket_path);
+    app.config = config;
     defer app.deinit();
 
     try app.run();

@@ -1,7 +1,25 @@
 const std = @import("std");
 const SetTheme = @import("rex/protocol.zig").TerminalSetTheme;
 
-// Temporary default until Rex4L has a theme preference.
+pub fn named(name: []const u8) ?SetTheme.Args {
+    if (std.ascii.eqlIgnoreCase(name, "Gruvbox Dark")) return gruvbox_dark;
+    if (std.ascii.eqlIgnoreCase(name, "Gruvbox Light")) return gruvbox_light;
+    return null;
+}
+
+pub const gruvbox_light: SetTheme.Args = .{
+    .background = "#fbf1c7",
+    .foreground = "#3c3836",
+    .cursor = "#3c3836",
+    .scheme = .light,
+    .palette = indexed(.{
+        "#fbf1c7", "#cc241d", "#98971a", "#d79921",
+        "#458588", "#b16286", "#689d6a", "#7c6f64",
+        "#928374", "#9d0006", "#79740e", "#b57614",
+        "#076678", "#8f3f71", "#427b58", "#3c3836",
+    }),
+};
+
 pub const gruvbox_dark: SetTheme.Args = .{
     .background = "#282828",
     .foreground = "#ebdbb2",
