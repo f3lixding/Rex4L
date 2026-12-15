@@ -345,6 +345,7 @@ const App = struct {
                         if (err != error.RexRejectedRequest) return;
                     };
                 },
+
                 else => std.log.warn("unhandled {s} command: {s}", .{ @tagName(queued.command.destination()), @tagName(queued.command) }),
             }
         }

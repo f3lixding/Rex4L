@@ -27,6 +27,7 @@ viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
 has_frame: bool = false,
 selected: bool = true,
+matcher: @import("../keymap.zig").Matcher = .{},
 closed: bool = false,
 replica: *Replica,
 pane: ?vt.Pane = null,
@@ -204,15 +205,63 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     }
 }
 
+const Chord = @import("../keymap.zig").Chord;
+
+fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
+    const named: ?Chord.Named = switch (keyval) {
+        gdk.KEY_Up => .up,
+        gdk.KEY_Down => .down,
+        gdk.KEY_Left => .left,
+        gdk.KEY_Right => .right,
+        gdk.KEY_Return, gdk.KEY_KP_Enter => .enter,
+        gdk.KEY_Tab, gdk.KEY_ISO_Left_Tab => .tab,
+        gdk.KEY_BackSpace => .backspace,
+        gdk.KEY_Escape => .escape,
+        gdk.KEY_Delete => .delete,
+        gdk.KEY_Insert => .insert,
+        gdk.KEY_Home => .home,
+        gdk.KEY_End => .end,
+        gdk.KEY_Page_Up => .page_up,
+        gdk.KEY_Page_Down => .page_down,
+        else => null,
+    };
+    const cp = gdk.keyvalToUnicode(keyval);
+    if (named == null and (cp < 32 or cp > 0x10ffff)) return null;
+    return .{
+        .key = if (named) |n| .{ .named = n } else .{ .character = @intCast(cp) },
+        .shift = mods.shift_mask,
+        .ctrl = mods.control_mask,
+        .alt = mods.alt_mask,
+        .super = mods.super_mask or mods.meta_mask,
+    };
+}
+
 fn onKeyPressed(
-    _: *gtk.EventControllerKey,
+    controller: *gtk.EventControllerKey,
     keyval: c_uint,
     keycode: c_uint,
     modifiers: gdk.ModifierType,
     self: *Self,
 ) callconv(.c) c_int {
-    _ = keycode;
     if (!self.selected or self.closed) return 0;
+
+    if (self.run_ctx.bindings.len != 0) {
+        // Translate in the current layout without Shift: '%' is shift+5, not shift+%.
+        var base = keyval;
+        const display = self.asWidget().getDisplay();
+        if (display.translateKey(keycode, .{}, @intCast(controller.getGroup()), &base, null, null, null) == 0) base = keyval;
+        if (chordFromKey(base, modifiers)) |chord| {
+            switch (self.matcher.press(self.run_ctx.bindings, chord)) {
+                .pass => {},
+                .consumed => return 1,
+                .command => |cmd| {
+                    self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, cmd) catch return 0;
+                    return 1;
+                },
+            }
+        }
+    }
+
     if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
 
     if (modifiers.control_mask) {

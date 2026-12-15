@@ -1,10 +1,60 @@
 const std = @import("std");
 const commands = @import("command.zig");
+
+pub const Matcher = struct {
+    mode: []const u8 = "",
+    once: bool = false,
+    prefix: []const Chord = &.{},
+
+    pub const Result = union(enum) { pass, consumed, command: commands.Command };
+
+    pub fn press(self: *Matcher, bindings: []const Binding, chord: Chord) Result {
+        const prefix = self.prefix;
+        self.prefix = &.{};
+        next: for (bindings) |b| {
+            if (!eql(u8, self.mode, b.mode) or b.keys.len <= prefix.len) continue;
+            if (!std.meta.eql(chord, b.keys[prefix.len])) continue;
+            for (prefix, b.keys[0..prefix.len]) |a, key| {
+                if (!std.meta.eql(a, key)) continue :next;
+            }
+            if (b.keys.len > prefix.len + 1) {
+                self.prefix = b.keys[0 .. prefix.len + 1];
+                return .consumed;
+            }
+            if (self.once) self.* = .{};
+            switch (b.command) {
+                .input_enter_mode => |mode| self.* = .{ .mode = mode, .once = b.once },
+                .input_cancel => self.* = .{},
+                else => return .{ .command = b.command },
+            }
+            return .consumed;
+        }
+        if (self.once) self.* = .{};
+        return .pass;
+    }
+};
+
 const Wire = @import("rex/protocol.zig").ClientKeymap;
 const eql = std.mem.eql;
 
 pub const Chord = struct {
-    pub const Named = enum { up, down, left, right, enter, escape, tab, backspace, delete, home, end, page_up, page_down, insert };
+    pub const Named = enum {
+        up,
+        down,
+        left,
+        right,
+        enter,
+        escape,
+        tab,
+        backspace,
+        delete,
+        home,
+        end,
+        page_up,
+        page_down,
+        insert,
+    };
+
     key: union(enum) { character: u21, named: Named },
     ctrl: bool = false,
     shift: bool = false,
@@ -41,6 +91,7 @@ pub const Binding = struct {
 // Strings borrow the snapshot; chords and the ordered list belong to the arena.
 pub fn resolve(arena: std.mem.Allocator, raw: []const Wire.Binding) ![]const Binding {
     var bindings: std.ArrayList(Binding) = .empty;
+
     next: for (raw) |b| {
         if (b.keys.len == 0) continue;
         const cmd = action(b) orelse continue;
@@ -49,6 +100,7 @@ pub fn resolve(arena: std.mem.Allocator, raw: []const Wire.Binding) ![]const Bin
         const once = arg(b, "once");
         try bindings.append(arena, .{ .keys = keys, .mode = b.mode, .command = cmd, .once = once == .bool and once.bool });
     }
+
     return bindings.items;
 }
 
@@ -107,6 +159,12 @@ test "resolve server bindings in order, keeping modes and typed arguments" {
     , .{});
     const bindings = try resolve(alloc, raw.bindings.?);
     try std.testing.expectEqual(2, bindings.len);
+    var matcher = Matcher{};
+    const h = Chord.parse("shift+h").?;
+    try std.testing.expect(matcher.press(bindings, h) == .pass);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("ctrl+b").?) == .consumed);
+    try std.testing.expect(matcher.press(bindings, h).command.pane_resize.direction == .left);
+    try std.testing.expect(matcher.press(bindings, h) == .pass);
     try std.testing.expect(bindings[0].once and bindings[0].keys[0].ctrl);
     try std.testing.expectEqualStrings(bindings[0].command.input_enter_mode, bindings[1].mode);
     try std.testing.expectEqual(5, bindings[1].command.pane_resize.cells.?);
