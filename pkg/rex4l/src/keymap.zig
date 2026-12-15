@@ -1,0 +1,115 @@
+const std = @import("std");
+const commands = @import("command.zig");
+const Wire = @import("rex/protocol.zig").ClientKeymap;
+const eql = std.mem.eql;
+
+pub const Chord = struct {
+    pub const Named = enum { up, down, left, right, enter, escape, tab, backspace, delete, home, end, page_up, page_down, insert };
+    key: union(enum) { character: u21, named: Named },
+    ctrl: bool = false,
+    shift: bool = false,
+    alt: bool = false,
+    super: bool = false,
+
+    pub fn parse(text: []const u8) ?Chord {
+        var chord = Chord{ .key = undefined };
+        var rest = text;
+        while (rest.len > 1) {
+            const i = std.mem.indexOfScalar(u8, rest, '+') orelse break;
+            const mod = rest[0..i];
+            if (eql(u8, mod, "ctrl")) chord.ctrl = true else if (eql(u8, mod, "shift")) chord.shift = true else if (eql(u8, mod, "alt")) chord.alt = true else if (eql(u8, mod, "super") or eql(u8, mod, "cmd")) chord.super = true else return null;
+            rest = rest[i + 1 ..];
+        }
+        if (eql(u8, rest, "space")) rest = " ";
+        if (std.meta.stringToEnum(Named, rest)) |name| {
+            chord.key = .{ .named = name };
+        } else {
+            if (rest.len == 0 or rest.len > 4 or (std.unicode.utf8ByteSequenceLength(rest[0]) catch return null) != rest.len) return null;
+            chord.key = .{ .character = std.unicode.utf8Decode(rest) catch return null };
+        }
+        return chord;
+    }
+};
+
+pub const Binding = struct {
+    mode: []const u8,
+    keys: []const Chord,
+    command: commands.Command,
+    once: bool,
+};
+
+// Strings borrow the snapshot; chords and the ordered list belong to the arena.
+pub fn resolve(arena: std.mem.Allocator, raw: []const Wire.Binding) ![]const Binding {
+    var bindings: std.ArrayList(Binding) = .empty;
+    next: for (raw) |b| {
+        if (b.keys.len == 0) continue;
+        const cmd = action(b) orelse continue;
+        const keys = try arena.alloc(Chord, b.keys.len);
+        for (keys, b.keys) |*key, text| key.* = Chord.parse(text) orelse continue :next;
+        const once = arg(b, "once");
+        try bindings.append(arena, .{ .keys = keys, .mode = b.mode, .command = cmd, .once = once == .bool and once.bool });
+    }
+    return bindings.items;
+}
+
+fn arg(b: Wire.Binding, name: []const u8) std.json.Value {
+    if (b.args != .object) return .null;
+    return b.args.object.get(name) orelse .null;
+}
+
+fn action(b: Wire.Binding) ?commands.Command {
+    const a = b.action;
+    const simple = std.StaticStringMap(commands.Command).initComptime([_]struct { []const u8, commands.Command }{
+        .{ "client.mode.exit", .input_cancel },              .{ "client.tab.new", .window_new },                          .{ "client.tab.close", .window_close },
+        .{ "client.tab.next", .{ .window_select = .next } }, .{ "client.tab.previous", .{ .window_select = .previous } }, .{ "session.switch", .session_pick },
+        .{ "pane.balance", .layout_equalize },               .{ "pane.zoom", .pane_toggle_zoom },                         .{ "pane.close", .pane_close },
+        .{ "pane.focus_next", .{ .pane_select = .next } },   .{ "pane.copy", .clipboard_copy },                           .{ "pane.copy_mode.enter", .copy_mode_enter },
+    });
+    if (simple.get(a)) |cmd| return cmd;
+    inline for ([_]commands.Direction{ .left, .right, .up, .down }) |d| {
+        const field = .{ .name = @tagName(d) };
+        if (eql(u8, a, "pane.focus." ++ field.name)) return .{ .pane_focus = d };
+        if (eql(u8, a, "pane.move." ++ field.name)) return .{ .pane_move = d };
+        if (eql(u8, a, "pane.split." ++ field.name)) return .{ .pane_split = .{ .direction = d } };
+    }
+    if (eql(u8, a, "pane.resize")) {
+        const dir = arg(b, "direction");
+        const amount = arg(b, "amount");
+        if (dir != .string) return null;
+        return .{ .pane_resize = .{ .direction = std.meta.stringToEnum(commands.Direction, dir.string) orelse return null, .cells = switch (amount) {
+            .null => null,
+            .integer => |n| std.math.cast(u16, n) orelse return null,
+            else => return null,
+        } } };
+    }
+    if (eql(u8, a, "client.tab.goto")) {
+        const index = arg(b, "index");
+        if (index == .integer) return .{ .window_select = .{ .index = std.math.cast(usize, index.integer) orelse return null } };
+    }
+    if (eql(u8, a, "client.mode.enter")) {
+        const name = arg(b, "name");
+        if (name == .string) return .{ .input_enter_mode = name.string };
+    }
+    if (eql(u8, a, "pane.send_key")) {
+        const key = arg(b, "key");
+        if (key == .string) return .{ .input_send_key = key.string };
+    }
+    return null;
+}
+
+test "resolve server bindings in order, keeping modes and typed arguments" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const raw = try std.json.parseFromSliceLeaky(Wire.Result, alloc,
+        \\{"config":{"hash":"test"},"bindings":[{"keys":["ctrl+b"],"action":"client.mode.enter","args":{"name":"tmux","once":true}},
+        \\{"keys":["x"],"action":"unknown"},{"mode":"tmux","keys":["shift+h"],"action":"pane.resize","args":{"direction":"left","amount":5}}]}
+    , .{});
+    const bindings = try resolve(alloc, raw.bindings.?);
+    try std.testing.expectEqual(2, bindings.len);
+    try std.testing.expect(bindings[0].once and bindings[0].keys[0].ctrl);
+    try std.testing.expectEqualStrings(bindings[0].command.input_enter_mode, bindings[1].mode);
+    try std.testing.expectEqual(5, bindings[1].command.pane_resize.cells.?);
+    try std.testing.expect(Chord.parse("ctrl++").?.key.character == '+');
+    try std.testing.expect(Chord.parse("bad+x") == null);
+}

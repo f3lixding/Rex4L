@@ -13,12 +13,13 @@ const App = struct {
     alloc: std.mem.Allocator,
     clients: std.StringHashMapUnmanaged(*rex.Client) = .empty,
     socket_path: []const u8,
+    bindings: []const @import("keymap.zig").Binding = &.{},
     // initialized in run before GTK can enqueue keys this is because otherwise
     // the backing memory would need to initialized as a field or on the heap
     commands: CommandQueue = undefined,
 
     fn runCtx(self: *App) ui.RunCtx {
-        return .{ .ptr = self, .enqueue = enqueue };
+        return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings };
     }
 
     pub fn init(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !App {
@@ -71,6 +72,10 @@ const App = struct {
             break :blk null;
         } else null;
         defer if (snapshot) |s| s.deinit();
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        defer self.bindings = &.{};
+        if (snapshot) |s| self.bindings = try @import("keymap.zig").resolve(arena.allocator(), s.value.bindings orelse &.{});
         // A queue for events to be ingested by GTK UI thread
         // It is being written to by all other threads
         var storage: [4]ui.PaneUpdate = undefined;
