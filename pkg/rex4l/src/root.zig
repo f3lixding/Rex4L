@@ -528,7 +528,7 @@ test "key queue copies text and reports full or closed without waiting" {
 test {
     if (@import("builtin").os.tag == .macos) _ = @import("ui/MacPane.zig");
     _ = @import("rex/PaneActions.zig");
-    _ = @import("ui/Shortcuts.zig");
+    _ = @import("ui/command_handler.zig");
     _ = @import("ui/TerminalArea.zig");
     _ = @import("ui/application_window.zig");
     _ = terminal.Emulator;

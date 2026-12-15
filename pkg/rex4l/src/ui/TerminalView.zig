@@ -281,7 +281,7 @@ fn onKeyPressed(
                 .pass => {},
                 .consumed => return 1,
                 .command => |cmd| {
-                    @import("Shortcuts.zig").handle(self, cmd) catch |err| {
+                    @import("command_handler.zig").handle(self, cmd) catch |err| {
                         std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
                     };
                     return 1;

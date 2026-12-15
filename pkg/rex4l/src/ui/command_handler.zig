@@ -1,4 +1,4 @@
-//! GTK-only shortcut handling. Server mutations still go through RunCtx.
+//! Execute UI commands on the GTK thread and dispatch server operations through RunCtx.
 const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
