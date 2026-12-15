@@ -302,6 +302,21 @@ pub const TerminalResize = struct {
     pub const Result = struct {};
 };
 
+pub const ClientKeymap = struct {
+    pub const name = "client.keymap";
+    pub const Params = struct {};
+    pub const Binding = struct {
+        keys: []const []const u8,
+        mode: []const u8 = "",
+        action: []const u8,
+        args: std.json.Value = .null,
+    };
+    pub const Result = struct {
+        config: struct { hash: []const u8 },
+        bindings: ?[]const Binding = null,
+    };
+};
+
 pub const ClientKey = struct {
     pub const name = "client.key";
     pub const Params = struct {

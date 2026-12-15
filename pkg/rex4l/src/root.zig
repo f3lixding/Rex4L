@@ -53,7 +53,24 @@ const App = struct {
     /// - A control worker thread owns the Rex connection and is the main control loop.
     /// - An egress worker to transport GTK events into server events for the server
     /// - GTK runs on the main thread.
+    // Fetch once from the local control socket, independently of session clients.
+    fn fetchKeymap(self: *App) !std.json.Parsed(rex.protocol.Response) {
+        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        defer client.deinit();
+        return client.call(rex.protocol.ClientKeymap, .{});
+    }
+
     pub fn run(self: *App) !void {
+        const reply = self.fetchKeymap() catch |err| blk: {
+            std.log.warn("local keymap unavailable: {s}", .{@errorName(err)});
+            break :blk null;
+        };
+        defer if (reply) |r| r.deinit();
+        const snapshot = if (reply) |r| r.value.parseResult(rex.protocol.ClientKeymap, self.alloc) catch |err| blk: {
+            std.log.warn("invalid keymap: {s}", .{@errorName(err)});
+            break :blk null;
+        } else null;
+        defer if (snapshot) |s| s.deinit();
         // A queue for events to be ingested by GTK UI thread
         // It is being written to by all other threads
         var storage: [4]ui.PaneUpdate = undefined;
