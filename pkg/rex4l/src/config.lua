@@ -30,6 +30,54 @@ function preferences.set_border(options)
   end
 end
 
+local font = {}
+local font_keys = {
+  size = 'size', feature = 'list', codepoint_map = 'list', synthetic_style = 'string',
+  thicken = 'boolean', thicken_strength = 'byte', shaping_break = 'string', freetype_load_flags = 'string',
+}
+for _, suffix in ipairs({'', '_bold', '_italic', '_bold_italic'}) do
+  font_keys['family' .. suffix] = 'list'
+  font_keys['style' .. suffix] = 'style'
+  font_keys['variation' .. suffix] = 'list'
+end
+for _, metric in ipairs({'cell_width', 'cell_height', 'font_baseline', 'underline_position',
+  'underline_thickness', 'strikethrough_position', 'strikethrough_thickness', 'overline_position',
+  'overline_thickness', 'cursor_thickness', 'cursor_height', 'box_thickness', 'icon_height'}) do
+  font_keys['adjust_' .. metric] = 'metric'
+end
+
+function preferences.set_font(options)
+  assert(type(options) == 'table', 'rex4l.set_font expects a table')
+  for key, value in pairs(options) do
+    local kind = assert(font_keys[key], 'unknown font option: ' .. tostring(key))
+    local msg = 'invalid font option: ' .. key
+    if kind == 'size' then
+      assert(type(value) == 'number' and value >= 1 and value <= 128, msg)
+    elseif kind == 'metric' then
+      local n = tonumber((tostring(value):gsub('%%$', '')))
+      assert(n and n % 1 == 0 and n >= -99 and n <= 500, msg)
+      value = tostring(math.tointeger(n)) .. (match(tostring(value), '%%$') or '')
+    elseif kind == 'byte' then
+      assert(type(value) == 'number' and value % 1 == 0 and value >= 0 and value <= 255, msg)
+      value = math.tointeger(value)
+    elseif kind == 'boolean' then
+      assert(type(value) == 'boolean', msg)
+    elseif kind == 'list' and type(value) == 'table' then
+      assert(#value > 0, msg)
+    else
+      assert(type(value) == 'string' or (kind == 'style' and value == false), msg)
+    end
+    local name = key:gsub('_', '-')
+    if not match(key, '^adjust_') and key ~= 'freetype_load_flags' then name = 'font-' .. name end
+    local entries = {}
+    for _, item in ipairs(type(value) == 'table' and value or {tostring(value)}) do
+      assert(type(item) == 'string' and match(item, '%S') and not match(item, '%z'), msg)
+      entries[#entries + 1] = name .. '=' .. item .. '\0'
+    end
+    font[key] = table.concat(entries)
+  end
+end
+
 local env = {
   rex = ignore,
   rex4l = preferences,
@@ -60,4 +108,8 @@ assert(preferences.theme == nil or type(preferences.theme) == 'string', 'rex4l.t
 local hidden = preferences.session_picker_hidden
 assert(hidden == nil or type(hidden) == 'boolean', 'rex4l.session_picker_hidden must be a boolean')
 
-return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden
+local entries = {}
+for _, entry in pairs(font) do entries[#entries + 1] = entry end
+local settings = table.concat(entries)
+assert(#settings <= 8192, 'font settings exceed 8192 bytes')
+return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings

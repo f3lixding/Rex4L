@@ -35,11 +35,12 @@ closed: bool = false,
 replica: *Replica,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
+font_size: f32,
 run_ctx: RunCtx,
 session_id: []const u8,
 block_id: []const u8,
 
-pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, replica: *Replica, session_id: []const u8, block_id: []const u8) !*Self {
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../Font.zig"), replica: *Replica, session_id: []const u8, block_id: []const u8) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const session = try alloc.dupe(u8, session_id);
@@ -49,12 +50,13 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, replica: *Replica, session
 
     if (gpu == null) {
         const families = if (glib.getenv("REX4L_FONT_FAMILY")) |value| std.mem.span(value) else "";
-        gpu = try vt.Host.init(alloc, families);
+        gpu = try vt.Host.init(alloc, families, font.data[0..font.len]);
     }
     self.* = .{
         .surface = renderer.RenderSurface.new(),
         .trace_frames = if (glib.getenv("REX4L_TRACE_FRAMES")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false,
         .replica = replica.ref(),
+        .font_size = font.size,
         .run_ctx = run_ctx,
         .session_id = session,
         .block_id = block,
@@ -162,7 +164,7 @@ pub fn cellSize(self: *Self, scale: c_int) ![2]c_int {
     if (self.pane_scale != scale) {
         const gtk_context = releaseGtkContext();
         defer if (gtk_context) |ctx| ctx.makeCurrent();
-        const next = try vt.Pane.init(&gpu.?, @intCast(scale));
+        const next = try vt.Pane.init(&gpu.?, @intCast(scale), self.font_size);
         if (self.pane) |*old| old.deinit();
         self.pane = next;
         self.pane_scale = scale;

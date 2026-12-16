@@ -7,6 +7,7 @@ theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 appearance: Appearance = .{},
 
 pub const Appearance = struct {
+    font: @import("Font.zig") = .{},
     session_picker_hidden: bool = false,
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
@@ -58,7 +59,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 7, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 8, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -74,6 +75,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (lua_tolstring(L, 5, null)) |color| b.active_color = color[0..7].*;
     if (lua_tolstring(L, 6, null)) |color| config.appearance.scroll_background = color[0..7].*;
     config.appearance.session_picker_hidden = lua_toboolean(L, 7) != 0;
+    if (lua_tolstring(L, 8, &len)) |raw| config.appearance.font = try @import("Font.zig").parse(raw[0..len]);
     return config;
 }
 
@@ -95,6 +97,23 @@ extern fn lua_pcallk(*State, c_int, c_int, c_int, isize, ?*const fn (*State, c_i
 extern fn lua_toboolean(*State, c_int) c_int;
 extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 extern fn lua_tolstring(*State, c_int, ?*usize) ?[*:0]const u8;
+
+test "font options retain family order, fractional points and relative metrics" {
+    const cfg = try evaluate("rex4l.set_font {family={'Mono','Symbols'}, size=13.5, adjust_cell_width='-10%', adjust_cell_height=2, feature='ss01=1'}", "init.lua");
+    const font = &cfg.appearance.font;
+    const families = (try font.joined(std.testing.allocator, "font-family")).?;
+    defer std.testing.allocator.free(families);
+    try std.testing.expectEqualStrings("Mono,Symbols", families);
+    try std.testing.expectEqual(13.5, font.size);
+    try std.testing.expectEqual(9, font.adjust("cell-width", 10));
+    try std.testing.expectEqual(22, font.adjust("cell-height", 20));
+    try std.testing.expectEqualStrings("ss01=1", font.get("font-feature").?);
+    for ([_][]const u8{ "size=0", "size='12'", "family={false}", "adjust_cell_width='bad'", "bogus=true" }) |bad| {
+        const src = try std.fmt.allocPrint(std.testing.allocator, "rex4l.set_font {{{s}}}", .{bad});
+        defer std.testing.allocator.free(src);
+        try std.testing.expectError(error.InvalidLuaConfig, evaluate(src, "init.lua"));
+    }
+}
 
 test "session picker starts visible unless explicitly hidden" {
     try std.testing.expect(!(try evaluate("", "init.lua")).appearance.session_picker_hidden);

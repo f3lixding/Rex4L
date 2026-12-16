@@ -10,20 +10,102 @@ const cursor = @import("ghostty-renderer").cursor;
 // CoreText's generic fallback can select an unrelated font for private-use glyphs.
 const symbol_families = "Symbols Nerd Font Mono,JetBrainsMono Nerd Font Mono,monospace";
 
-pub const Host = struct {
-    alloc: std.mem.Allocator,
+const Font = @import("../Font.zig");
+const Face = struct {
+    family: [:0]const u8,
+    style: ?[:0]const u8,
+    variations: ?[:0]const u8,
+};
+
+const Mapping = struct {
+    first: u21,
+    last: u21,
     family: [:0]const u8,
 
-    pub fn init(alloc: std.mem.Allocator, family: [:0]const u8) !Host {
-        const primary = if (family.len == 0) "Menlo" else family;
+    fn codepoint(raw: []const u8) ?u21 {
+        if (!std.mem.startsWith(u8, raw, "U+")) return null;
+        return std.fmt.parseInt(u21, raw[2..], 16) catch null;
+    }
+};
+
+pub const Host = struct {
+    arena: std.heap.ArenaAllocator,
+    settings: Font,
+    faces: [4]Face,
+    features: ?[:0]const u8,
+    mappings: []const Mapping,
+    thicken: f64,
+
+    pub fn init(alloc: std.mem.Allocator, family: []const u8, raw: []const u8) !Host {
+        var arena = std.heap.ArenaAllocator.init(alloc);
+        errdefer arena.deinit();
+        const a = arena.allocator();
+        const settings = try Font.parse(raw);
+        const primary = if (family.len != 0) family else try settings.joined(a, "font-family") orelse "Menlo";
+        var faces: [4]Face = undefined;
+        inline for (.{ "", "-bold", "-italic", "-bold-italic" }, 0..) |suffix, i| {
+            const names = if (i == 0) primary else try settings.joined(a, "font-family" ++ suffix) orelse primary;
+            faces[i] = .{
+                .family = try a.printSentinel("{s}," ++ symbol_families, .{names}, 0),
+                .style = try settings.joined(a, "font-style" ++ suffix),
+                .variations = try settings.joined(a, "font-variation" ++ suffix),
+            };
+        }
+        const features = try settings.joined(a, "font-feature");
+        var mappings: std.ArrayList(Mapping) = .empty;
+        var entries = settings.entries();
+        const prefix = "font-codepoint-map=";
+        while (entries.next()) |entry| {
+            if (!std.mem.startsWith(u8, entry, prefix)) continue;
+            const map = entry[prefix.len..];
+            const sep = std.mem.indexOfScalar(u8, map, '=') orelse continue;
+            const name = try a.dupeSentinel(u8, map[sep + 1 ..], 0);
+            var ranges = std.mem.splitScalar(u8, map[0..sep], ',');
+            while (ranges.next()) |range| {
+                var ends = std.mem.splitScalar(u8, range, '-');
+                const first = Mapping.codepoint(ends.first()) orelse continue;
+                const last = if (ends.next()) |end| Mapping.codepoint(end) orelse continue else first;
+                try mappings.append(a, .{ .first = first, .last = last, .family = name });
+            }
+        }
+        const thicken = std.mem.eql(u8, settings.get("font-thicken") orelse "false", "true");
+        const strength = std.fmt.parseInt(u8, settings.get("font-thicken-strength") orelse "255", 10) catch 255;
         return .{
-            .alloc = alloc,
-            .family = try alloc.printSentinel("{s}," ++ symbol_families, .{primary}, 0),
+            .arena = arena,
+            .settings = settings,
+            .faces = faces,
+            .features = features,
+            .mappings = mappings.items,
+            .thicken = if (thicken) (num(strength) + 1) / 256 else 0,
         };
     }
 
+    fn font(self: *const Host, index: usize, size: f64) *pango.FontDescription {
+        const face = self.faces[index];
+        if (face.style) |style| {
+            if (index != 0 and std.mem.eql(u8, style, "false")) return self.font(0, size);
+        }
+        const desc = if (face.style) |style| pango.FontDescription.fromString(style) else pango.FontDescription.new();
+        if (face.style == null) {
+            desc.setStyle(if (index & 2 != 0) .italic else .normal);
+            desc.setWeight(if (index & 1 != 0) .bold else .normal);
+        }
+        if (face.variations) |v| desc.setVariations(v);
+        desc.setFamily(face.family);
+        desc.setAbsoluteSize(size * pango.SCALE);
+        return desc;
+    }
+
+    fn configure(self: *const Host, layout: *pango.Layout) void {
+        const features = self.features orelse return;
+        const attrs = pango.AttrList.new();
+        defer attrs.unref();
+        attrs.insert(pango.AttrFontFeatures.new(features));
+        layout.setAttributes(attrs);
+    }
+
     pub fn deinit(self: *Host) void {
-        self.alloc.free(self.family);
+        self.arena.deinit();
     }
 };
 
@@ -32,7 +114,7 @@ pub const Pane = struct {
     state: vt.RenderState = .empty,
     cell: [2]c_int,
     font_size: f64,
-    family: [:0]const u8,
+    host: *Host,
     baseline: f64,
     // GTK can retain old textures; only draw into this private backing store.
     backing: []u8 = &.{},
@@ -41,28 +123,32 @@ pub const Pane = struct {
     row_ids: []vt.RenderState.Row.Id = &.{},
     rows_painted: usize = 0,
 
-    pub fn init(host: *Host, scale: u16) !Pane {
+    pub fn init(host: *Host, scale: u16, points: f32) !Pane {
         const surface = cairo.Surface.imageCreate(.argb32, 1, 1);
         defer surface.destroy();
         const cr = cairo.Context.create(surface);
         defer cr.destroy();
-        const size = 14 * num(scale);
+        const size = @as(f64, points) * (96.0 / 72.0) * num(scale);
         if (cr.status() != .success) return error.CairoFontMetrics;
         const layout = pangocairo.createLayout(cr);
         defer layout.as(gobject.Object).unref();
-        const desc = font(host.family, size);
+        host.configure(layout);
+        const desc = host.font(0, size);
         defer desc.free();
         layout.setFontDescription(desc);
         layout.setText("M", 1);
         var width: c_int = 0;
         var height: c_int = 0;
         layout.getPixelSize(&width, &height);
+        const cell_height = @max(1, host.settings.adjust("cell-height", height));
+        const baseline = @divTrunc(layout.getBaseline(), pango.SCALE);
+        const offset = host.settings.adjust("font-baseline", height - baseline) - (height - baseline);
         return .{
-            .alloc = host.alloc,
-            .cell = .{ @max(1, width), @max(1, height) },
+            .alloc = host.arena.child_allocator,
+            .cell = .{ @max(1, host.settings.adjust("cell-width", width)), cell_height },
             .font_size = size,
-            .family = host.family,
-            .baseline = num(layout.getBaseline()) / pango.SCALE,
+            .host = host,
+            .baseline = num(layout.getBaseline()) / pango.SCALE + num(cell_height - height) / 2 - num(offset),
         };
     }
 
@@ -90,9 +176,10 @@ pub const Pane = struct {
         const text_layout = pangocairo.createLayout(cr);
         defer text_layout.as(gobject.Object).unref();
         text_layout.setSingleParagraphMode(1);
-        const desc = font(self.family, self.font_size);
-        defer desc.free();
-        var current_font: ?[2]bool = null;
+        self.host.configure(text_layout);
+        var current_font: ?usize = null;
+        var fonts: [4]?*pango.FontDescription = @splat(null);
+        defer for (fonts) |desc| if (desc) |d| d.free();
         const colors = self.state.colors;
         if (full) {
             rgb(cr, colors.background);
@@ -100,6 +187,10 @@ pub const Pane = struct {
         }
         const cw = num(self.cell[0]);
         const ch = num(self.cell[1]);
+        const settings = &self.host.settings;
+        const cursor_width = num(@max(1, settings.adjust("cursor-thickness", 2)));
+        const cursor_height = num(@max(1, settings.adjust("cursor-height", self.cell[1])));
+        const icon_height = num(@max(1, settings.adjust("icon-height", self.cell[1])));
         const cursor_style = cursor.style(&self.state, .{ .focused = focused, .blink_visible = true });
         var text: std.ArrayList(u8) = .empty;
         defer text.deinit(self.alloc);
@@ -150,11 +241,18 @@ pub const Pane = struct {
                         try appendCodepoint(&text, self.alloc, cp);
                         if (cell.raw.content_tag == .codepoint_grapheme) for (cell.grapheme) |extra| try appendCodepoint(&text, self.alloc, extra);
                         try text.append(self.alloc, 0);
-                        const face = [2]bool{ style.flags.italic, style.flags.bold };
-                        if (current_font == null or !std.meta.eql(current_font.?, face)) {
-                            desc.setStyle(if (face[0]) .italic else .normal);
-                            desc.setWeight(if (face[1]) .bold else .normal);
-                            text_layout.setFontDescription(desc);
+                        const face = @as(usize, @intFromBool(style.flags.italic)) * 2 + @intFromBool(style.flags.bold);
+                        if (fonts[face] == null) fonts[face] = self.host.font(face, self.font_size);
+                        for (self.host.mappings) |map| {
+                            if (cp < map.first or cp > map.last) continue;
+                            const mapped = fonts[face].?.copy() orelse return error.OutOfMemory;
+                            defer mapped.free();
+                            mapped.setFamily(map.family);
+                            text_layout.setFontDescription(mapped);
+                            current_font = null;
+                            break;
+                        } else if (current_font != face) {
+                            text_layout.setFontDescription(fonts[face]);
                             current_font = face;
                         }
                         rgb(cr, fg);
@@ -162,18 +260,32 @@ pub const Pane = struct {
                         // Shape each grapheme with fallback without changing the VT grid advance.
                         const layout_y = self.baseline - num(text_layout.getBaseline()) / pango.SCALE;
                         if (isPrivateUse(cp)) {
-                            drawIcon(cr, text_layout, left, top, if (cell.raw.wide == .wide) 2 * cw else cw, ch, layout_y);
+                            drawIcon(cr, text_layout, left, top, if (cell.raw.wide == .wide) 2 * cw else cw, icon_height, layout_y);
                         } else {
                             cr.moveTo(left, top + layout_y);
                             pangocairo.showLayout(cr, text_layout);
+                            if (self.host.thicken > 0) {
+                                cr.moveTo(left, top + layout_y);
+                                pangocairo.layoutPath(cr, text_layout);
+                                cr.setLineWidth(self.host.thicken * self.font_size / 28);
+                                cr.stroke();
+                            }
+                        }
+                    }
+                    if (!style.flags.invisible) {
+                        inline for (.{ "underline", "strikethrough", "overline" }, .{ style.flags.underline != .none, style.flags.strikethrough, style.flags.overline }, .{ self.cell[1] - 2, @divTrunc(self.cell[1], 2), 0 }) |name, enabled, pos| {
+                            if (enabled) {
+                                rgb(cr, fg);
+                                rect(cr, left, top + num(settings.adjust(name ++ "-position", pos)), cw, num(@max(1, settings.adjust(name ++ "-thickness", 1))));
+                            }
                         }
                     }
                     if (shape) |s| {
                         rgb(cr, cc);
                         switch (s) {
                             .block => {},
-                            .bar => rect(cr, left, top, 2, ch),
-                            .underline => rect(cr, left, top + ch - 2, cw, 2),
+                            .bar => rect(cr, left, top + (ch - cursor_height) / 2, cursor_width, cursor_height),
+                            .underline => rect(cr, left, top + ch - cursor_width, cw, cursor_width),
                             .block_hollow => {
                                 cr.rectangle(left + 0.5, top + 0.5, cw - 1, ch - 1);
                                 cr.setLineWidth(1);
@@ -196,14 +308,32 @@ pub const Pane = struct {
     }
 };
 
+test "configured font metrics drive the actual cell grid" {
+    const alloc = std.testing.allocator;
+    var host = try Host.init(alloc, "", "font-family=Menlo\x00adjust-cell-width=2\x00adjust-cell-height=3\x00font-feature=ss01=1\x00font-codepoint-map=U+E000-U+E001=Menlo");
+    defer host.deinit();
+    try std.testing.expectEqual(0xe001, host.mappings[0].last);
+    var base = try Host.init(alloc, "", "");
+    defer base.deinit();
+    var small = try Pane.init(&base, 1, 10.5);
+    defer small.deinit();
+    var adjusted = try Pane.init(&host, 1, 10.5);
+    defer adjusted.deinit();
+    try std.testing.expectEqual(small.cell[0] + 2, adjusted.cell[0]);
+    try std.testing.expectEqual(small.cell[1] + 3, adjusted.cell[1]);
+    var large = try Pane.init(&host, 1, 20);
+    defer large.deinit();
+    try std.testing.expect(large.cell[0] > adjusted.cell[0] and large.cell[1] > adjusted.cell[1]);
+}
+
 test "native pane renders VT foreground and background into opaque BGRA" {
     const alloc = std.testing.allocator;
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 8, .rows = 2 });
     defer emulator.deinit();
     emulator.stream.nextSlice("\x1b[48;2;255;0;0mX");
-    var host = try Host.init(alloc, "");
+    var host = try Host.init(alloc, "", "");
     defer host.deinit();
-    var pane = try Pane.init(&host, 1);
+    var pane = try Pane.init(&host, 1, 10.5);
     defer pane.deinit();
     const pixels = try pane.frame(emulator.terminal, 128, 64, 0, 0, false);
     defer alloc.free(pixels);
@@ -214,9 +344,9 @@ test "incremental frames match full redraws for typing, cursor movement, scrolli
     const alloc = std.testing.allocator;
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 12, .rows = 5 });
     defer emulator.deinit();
-    var host = try Host.init(alloc, "Menlo");
+    var host = try Host.init(alloc, "Menlo", "");
     defer host.deinit();
-    var pane = try Pane.init(&host, 1);
+    var pane = try Pane.init(&host, 1, 10.5);
     defer pane.deinit();
     for ([_][]const u8{
         "first\r\nsecond\r\nthird",
@@ -235,7 +365,7 @@ test "incremental frames match full redraws for typing, cursor movement, scrolli
         defer alloc.free(got);
         if (i == 1) try std.testing.expectEqual(@as(usize, 1), pane.rows_painted);
         if (i == 2) try std.testing.expectEqual(@as(usize, 2), pane.rows_painted);
-        var reference = try Pane.init(&host, 1);
+        var reference = try Pane.init(&host, 1, 10.5);
         defer reference.deinit();
         const expected = try reference.frame(emulator.terminal, width, 160, 4, 3, i != 7);
         defer alloc.free(expected);
@@ -271,13 +401,6 @@ fn drawIcon(cr: *cairo.Context, layout: *pango.Layout, left: f64, top: f64, cw: 
 
 fn num(x: anytype) f64 {
     return @floatFromInt(x);
-}
-
-fn font(family: [:0]const u8, size: f64) *pango.FontDescription {
-    const desc = pango.FontDescription.new();
-    desc.setFamily(family);
-    desc.setAbsoluteSize(size * pango.SCALE);
-    return desc;
 }
 
 fn rgb(cr: *cairo.Context, color: vt.color.RGB) void {

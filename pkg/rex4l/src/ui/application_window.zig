@@ -214,7 +214,7 @@ pub const MainWindow = extern struct {
 
     fn install(self: *Self, area: *TerminalArea, index: usize) !void {
         const block = area.window.visible()[index];
-        const view = try TerminalView.new(self.context.alloc, self.context.subscriptions.run_ctx, block.replica.?, area.window.session_id, block.id);
+        const view = try TerminalView.new(self.context.alloc, self.context.subscriptions.run_ctx, &self.appearance.font, block.replica.?, area.window.session_id, block.id);
         area.install(index, view);
         self.status.as(gtk.Widget).setVisible(0);
     }

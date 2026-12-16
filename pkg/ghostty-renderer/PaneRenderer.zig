@@ -20,7 +20,7 @@ pub const Host = struct {
     config: Config,
     alloc: std.mem.Allocator,
 
-    pub fn init(alloc: std.mem.Allocator, families: []const u8) !Host {
+    pub fn init(alloc: std.mem.Allocator, families: []const u8, settings: []const u8) !Host {
         var grids = try font.SharedGridSet.init(alloc);
         errdefer grids.deinit();
         const device = try r.Device.init(alloc, .{});
@@ -33,10 +33,20 @@ pub const Host = struct {
             if (family.len == 0) continue;
             try config.@"font-family".parseCLI(config.arenaAlloc(), family);
         }
-        // Use the same family preferences for each style; Ghostty resolves the faces.
-        config.@"font-family-bold" = config.@"font-family";
-        config.@"font-family-italic" = config.@"font-family";
-        config.@"font-family-bold-italic" = config.@"font-family";
+        var options = std.mem.tokenizeScalar(u8, settings, 0);
+        while (options.next()) |entry| {
+            const sep = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+            const key = entry[0..sep];
+            if (families.len != 0 and std.mem.eql(u8, key, "font-family")) continue;
+            if (!std.mem.startsWith(u8, key, "font-") and !std.mem.startsWith(u8, key, "adjust-") and !std.mem.eql(u8, key, "freetype-load-flags")) continue;
+            @import("cli/args.zig").parseIntoField(Config, config.arenaAlloc(), &config, key, entry[sep + 1 ..]) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                std.log.warn("Ignoring invalid Ghostty setting {s}: {s}", .{ key, @errorName(err) });
+            };
+        }
+        inline for (.{ "font-family-bold", "font-family-italic", "font-family-bold-italic" }) |key| {
+            if (@field(config, key).list.items.len == 0) @field(config, key) = config.@"font-family";
+        }
         return .{ .alloc = alloc, .grids = grids, .device = device, .config = config };
     }
     pub fn deinit(self: *Host) void {
@@ -51,10 +61,10 @@ pub const Pane = struct {
     key: font.SharedGridSet.Key,
     renderer: r.Renderer,
     mutex: std.Io.Mutex = .init,
-    pub fn init(host: *Host, scale: u16) !Pane {
+    pub fn init(host: *Host, scale: u16, points: f32) !Pane {
         var fc = try font.SharedGridSet.DerivedConfig.init(host.alloc, &host.config);
         defer fc.deinit();
-        const key, const grid = try host.grids.ref(&fc, .{ .points = 11, .xdpi = scale * 96, .ydpi = scale * 96 });
+        const key, const grid = try host.grids.ref(&fc, .{ .points = points, .xdpi = scale * 96, .ydpi = scale * 96 });
         errdefer host.grids.deref(key);
         var config = try r.Renderer.DerivedConfig.init(host.alloc, &host.config);
         errdefer config.deinit();

@@ -5,9 +5,9 @@ pub fn main(init: std.process.Init) !void {
     try core.globals.init(.{ .tool = init.minimal });
     defer core.globals.deinit();
     const alloc = init.gpa;
-    var host = try core.Host.init(alloc, "");
+    var host = try core.Host.init(alloc, "", "adjust-cell-width=1\x00font-feature=ss01");
     defer host.deinit();
-    var pane = try core.Pane.init(&host, 1);
+    var pane = try core.Pane.init(&host, 1, 11);
     defer pane.deinit();
     var term = try core.Terminal.init(init.io, alloc, .{ .cols = 8, .rows = 3 });
     defer term.deinit(alloc);
