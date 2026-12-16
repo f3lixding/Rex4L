@@ -336,7 +336,8 @@ const App = struct {
 
                     callChecked(client, protocol.SessionOwnBlock, .{ .session_id = window.session_id, .block_ids = window.blocks, .mode = if (window.mode == .take) .take else .request }) catch |err| {
                         self.postPaneFailure(updates, window.session_id, window.blocks[0], err) catch return;
-                        if (err != error.RexRejectedRequest) return;
+                        // A failed ownership request belongs to this session, not the queue.
+                        if (err == error.Canceled) return;
                     };
                 },
 
@@ -376,7 +377,8 @@ const App = struct {
                         });
                     result catch |err| {
                         self.postPaneFailure(updates, session, block, err) catch return;
-                        if (err != error.RexRejectedRequest) return;
+                        // Never replay an ambiguous key write or shut down other sessions.
+                        if (err == error.Canceled) return;
                     };
                 },
 
@@ -460,6 +462,42 @@ pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8, config
     defer app.deinit();
 
     try app.run();
+}
+
+test "failed ownership and key writes do not stop egress for another session" {
+    const alloc = std.testing.allocator;
+    const io = std.testing.io;
+    var app = try App.init(io, alloc, "");
+    defer app.deinit();
+    // Disconnected clients produce deterministic errors without a live server.
+    for ([_][]const u8{ "a", "b" }) |session| {
+        try app.clients.put(alloc, try alloc.dupe(u8, session), try rex.Client.init(alloc));
+    }
+    var storage: [3]QueuedCommand = undefined;
+    app.commands = .init(&storage);
+    var messages: [3]ui.PaneUpdate = undefined;
+    var updates = ui.PaneQueue.init(&messages);
+    defer {
+        updates.close(io);
+        while (updates.getOneUncancelable(io)) |msg| msg.deinit(alloc) else |_| {}
+    }
+    var reader_storage: [1]pane_reader.Command = undefined;
+    var inbox = try pane_reader.Inbox.init(&reader_storage);
+    defer inbox.deinit();
+    const ctx = app.runCtx();
+    const open: commands.Command = .{ .open_window = .{ .blocks = &.{"block"}, .mode = .request } };
+    try ctx.dispatch(.{ .session_id = "a" }, open);
+    try ctx.dispatch(.{ .session_id = "a", .block_id = "block" }, .{ .send_key = .{ .key = "key_x" } });
+    try ctx.dispatch(.{ .session_id = "b" }, open);
+    app.commands.close(io);
+    app.egress(&inbox, &updates);
+    updates.close(io);
+    for ([_][]const u8{ "a", "a", "b" }) |session| {
+        const msg = try updates.getOne(io);
+        defer msg.deinit(alloc);
+        try std.testing.expectEqualStrings(session, msg.pane_failed.key.session());
+        try std.testing.expectEqual(error.NotConnected, msg.pane_failed.err);
+    }
 }
 
 test "queued window owns the block list and its IDs" {

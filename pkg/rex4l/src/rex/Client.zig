@@ -15,6 +15,7 @@ welcome: ?std.json.Parsed(protocol.Incoming) = null,
 next_id: u64 = 1,
 reader: ?std.Io.Future(void) = null,
 reader_error: anyerror = error.NotConnected,
+disconnected: std.atomic.Value(bool) = .init(false),
 replies: std.Io.Queue(Message) = undefined,
 reply_storage: [1]Message = undefined,
 
@@ -74,6 +75,7 @@ fn readReplies(self: *Self) void {
 fn pump(self: *Self) anyerror {
     const io = self.socket.io;
     defer self.replies.close(io);
+    defer self.disconnected.store(true, .release);
     const limit = @min(max_incoming_bytes, self.welcome.?.value.welcome.limits.max_message_bytes);
     while (true) {
         const message = self.readMessage(limit) catch |err| return err;
@@ -106,7 +108,12 @@ pub fn deinit(self: *Self) void {
     alloc.destroy(self);
 }
 
+pub fn isDisconnected(self: *Self) bool {
+    return self.disconnected.load(.acquire);
+}
+
 pub fn send(self: *Self, comptime Method: type, params: Method.Params) !u64 {
+    if (self.isDisconnected()) return error.NotConnected;
     const welcome = self.welcome orelse return error.NotConnected;
     const id = self.next_id;
     const next_id = std.math.add(u64, id, 1) catch return error.RequestIdExhausted;
@@ -115,7 +122,11 @@ pub fn send(self: *Self, comptime Method: type, params: Method.Params) !u64 {
     const bytes = try protocol.encodeRequest(self.alloc, Method, id_text, params);
     defer self.alloc.free(bytes);
     if (bytes.len > welcome.value.welcome.limits.max_message_bytes) return error.RexRequestTooLarge;
-    try self.socket.sendText(bytes);
+    self.socket.sendText(bytes) catch |err| {
+        // The buffered writer may contain a partial frame. Never reuse it.
+        self.disconnected.store(true, .release);
+        return err;
+    };
     self.next_id = next_id;
 
     return id;
