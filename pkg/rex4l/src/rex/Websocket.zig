@@ -9,12 +9,14 @@ input: std.Io.net.Stream.Reader,
 output: std.Io.net.Stream.Writer,
 read_buffer: [4096]u8,
 write_buffer: [4096]u8,
+write_lock: std.Io.Mutex = .init,
 
 pub fn connect(self: *Self, io: std.Io, path: []const u8, comptime route: []const u8, comptime subprotocol: []const u8) !void {
     const address = try std.Io.net.UnixAddress.init(path);
     const socket = try address.connect(io);
     errdefer socket.close(io);
     self.io = io;
+    self.write_lock = .init;
     self.socket = socket;
     // The readers borrow these buffers, so Self must stay at a stable address.
     self.input = socket.reader(io, &self.read_buffer);
@@ -89,6 +91,9 @@ pub fn sendBinary(self: *Self, bytes: []const u8) !void {
 }
 
 fn sendFrame(self: *Self, opcode: u8, bytes: []const u8) !void {
+    // An RPC write and the reader's pong must never share a partial frame.
+    try self.write_lock.lock(self.io);
+    defer self.write_lock.unlock(self.io);
     const writer = &self.output.interface;
     var mask: [4]u8 = undefined;
     try self.io.randomSecure(&mask);

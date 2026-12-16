@@ -6,12 +6,17 @@ const protocol = @import("protocol.zig");
 const Self = @This();
 const Allocator = std.mem.Allocator;
 
+const Message = std.json.Parsed(protocol.Incoming);
 const max_incoming_bytes = 16 * 1024 * 1024;
 
 alloc: Allocator,
 socket: WebSocket = undefined,
 welcome: ?std.json.Parsed(protocol.Incoming) = null,
 next_id: u64 = 1,
+reader: ?std.Io.Future(void) = null,
+reader_error: anyerror = error.NotConnected,
+replies: std.Io.Queue(Message) = undefined,
+reply_storage: [1]Message = undefined,
 
 /// Allocate a disconnected client. This does not perform any I/O.
 /// The heap allocation keeps the socket's reader/writer buffers stationary.
@@ -53,8 +58,47 @@ pub fn open(self: *Self, io: std.Io, path: []const u8) !void {
     self.welcome = message;
 }
 
+/// Long-lived RPC sockets must answer WebSocket pings even between calls.
+/// The session-event socket instead has its own continuous receive loop.
+pub fn startRpcReader(self: *Self) !void {
+    if (self.welcome == null) return error.NotConnected;
+    std.debug.assert(self.reader == null);
+    self.replies = .init(&self.reply_storage);
+    self.reader = try self.socket.io.concurrent(readReplies, .{self});
+}
+
+fn readReplies(self: *Self) void {
+    self.reader_error = self.pump();
+}
+
+fn pump(self: *Self) anyerror {
+    const io = self.socket.io;
+    defer self.replies.close(io);
+    const limit = @min(max_incoming_bytes, self.welcome.?.value.welcome.limits.max_message_bytes);
+    while (true) {
+        const message = self.readMessage(limit) catch |err| return err;
+        switch (message.value) {
+            .response => self.replies.putOne(io, message) catch |err| {
+                message.deinit();
+                return err;
+            },
+            .event, .unknown => message.deinit(),
+            .welcome => {
+                message.deinit();
+                return error.UnexpectedRexWelcome;
+            },
+        }
+    }
+}
+
 pub fn deinit(self: *Self) void {
     const alloc = self.alloc;
+    if (self.reader) |*reader| {
+        const io = self.socket.io;
+        self.replies.close(io);
+        reader.cancel(io);
+        while (self.replies.getOneUncancelable(io)) |msg| msg.deinit() else |_| {}
+    }
     if (self.welcome) |welcome| {
         welcome.deinit();
         self.socket.close();
@@ -79,6 +123,15 @@ pub fn send(self: *Self, comptime Method: type, params: Method.Params) !u64 {
 
 pub fn receive(self: *Self) !std.json.Parsed(protocol.Incoming) {
     const welcome = self.welcome orelse return error.NotConnected;
+    if (self.reader) |*reader| {
+        return self.replies.getOne(self.socket.io) catch |err| switch (err) {
+            error.Closed => {
+                reader.await(self.socket.io);
+                return self.reader_error;
+            },
+            error.Canceled => return err,
+        };
+    }
     return self.readMessage(@min(max_incoming_bytes, welcome.value.welcome.limits.max_message_bytes));
 }
 
@@ -113,6 +166,42 @@ fn readMessage(self: *Self, limit: usize) !std.json.Parsed(protocol.Incoming) {
     defer self.alloc.free(bytes);
 
     return protocol.decodeIncoming(self.alloc, bytes);
+}
+
+test "idle RPC socket answers ping without a pending call and forwards the next response" {
+    const io = std.testing.io;
+    const c = std.c;
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(c.E.SUCCESS, c.errno(c.socketpair(c.AF.UNIX, c.SOCK.STREAM, 0, &fds)));
+    defer _ = c.close(fds[1]);
+    const client = try init(std.testing.allocator);
+    defer client.deinit();
+    const ws = &client.socket;
+    ws.io = io;
+    ws.write_lock = .init;
+    ws.socket = .{ .socket = .{ .handle = fds[0], .address = undefined } };
+    ws.input = ws.socket.reader(io, &ws.read_buffer);
+    ws.output = ws.socket.writer(io, &ws.write_buffer);
+    client.welcome = try protocol.decodeIncoming(client.alloc,
+        \\{"type":"welcome","protocol":"rex.control.v1","api_revision":14,"limits":{"max_message_bytes":1048576}}
+    );
+    try client.startRpcReader();
+    const ping = "\x89\x01p";
+    try std.testing.expectEqual(3, c.write(fds[1], ping.ptr, ping.len));
+    var poll = [1]c.pollfd{.{ .fd = fds[1], .events = c.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(1, c.poll(&poll, 1, 2000));
+    var pong: [7]u8 = undefined;
+    try std.testing.expectEqual(7, c.read(fds[1], &pong, pong.len));
+    try std.testing.expectEqualSlices(u8, "\x8a\x81", pong[0..2]);
+    try std.testing.expectEqual('p', pong[6] ^ pong[2]);
+    const response =
+        \\{"type":"response","id":"1","payload":{}}
+    ;
+    const frame = [_]u8{ 0x81, response.len } ++ response.*;
+    try std.testing.expectEqual(@as(isize, frame.len), c.write(fds[1], &frame, frame.len));
+    const msg = try client.receive();
+    defer msg.deinit();
+    try std.testing.expectEqualStrings("1", msg.value.response.id);
 }
 
 test "client starts disconnected" {

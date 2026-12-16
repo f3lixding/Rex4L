@@ -46,6 +46,7 @@ const App = struct {
         if (self.clients.get(id)) |c| return c;
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         errdefer client.deinit();
+        try client.startRpcReader();
         try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = id });
         const owned = try self.alloc.dupe(u8, id);
         errdefer self.alloc.free(owned);
@@ -175,6 +176,7 @@ const App = struct {
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
 
+        try client.startRpcReader();
         try callChecked(client, protocol.SessionAttachAll, .{ .event_scope = .session });
         var previous: ?u64 = null;
         try self.discoverSessions(client, updates, &previous);
