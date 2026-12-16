@@ -32,7 +32,7 @@ pub fn setActive(self: Self, window: ?*const Window) void {
     }
 }
 
-/// Returns a sidebar with one owned GTK reference.
+/// Returns a session picker with one owned GTK reference.
 pub fn new(state: *const AppState, activate: Activate) !Self {
     const scroll = gtk.ScrolledWindow.new();
     const widget = scroll.as(gtk.Widget);
@@ -52,7 +52,7 @@ pub fn new(state: *const AppState, activate: Activate) !Self {
     group_widget.setMarginBottom(8);
     scroll.setChild(group_widget);
 
-    var sidebar = Self{ .widget = widget };
+    var picker = Self{ .widget = widget };
     if (state.sessions.items.len == 0) appendMessage(groups, "No sessions on this Rex server.");
     for (state.sessions.items) |session| {
         const group = gtk.Expander.new(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
@@ -62,10 +62,10 @@ pub fn new(state: *const AppState, activate: Activate) !Self {
         rows.as(gtk.Widget).setMarginStart(14);
         group.setChild(rows.as(gtk.Widget));
         if (session.windows.items.len == 0) appendMessage(rows, if (session.load_failed) "Could not load windows" else "No windows");
-        for (session.windows.items) |window| try sidebar.appendWindow(state.alloc, rows, window, activate);
+        for (session.windows.items) |window| try picker.appendWindow(state.alloc, rows, window, activate);
     }
-    sidebar.setActive(state.active_window);
-    return sidebar;
+    picker.setActive(state.active_window);
+    return picker;
 }
 
 fn appendMessage(box: *gtk.Box, text: [*:0]const u8) void {

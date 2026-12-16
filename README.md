@@ -29,6 +29,18 @@ In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type 
 
 An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
 
+## SessionPicker
+
+Press **Ctrl+T** (no leader) to hide or show the session and window list, or choose **Toggle SessionPicker** in the command palette. Explicit terminal bindings take precedence.
+
+The SessionPicker starts visible. To start hidden, add this to your Rex `init.lua`:
+
+```lua
+if rex4l then rex4l.session_picker_hidden = true end
+```
+
+Toggling affects only the current window and does not change the startup preference.
+
 ## Scrolling view
 
 Press your Rex leader (default **Ctrl+B**), release it, then press:

@@ -15,6 +15,7 @@ pub const Matcher = struct {
         const normal = self.prefix.len == 0 and self.mode.len == 0;
         const result = self.press(bindings, chord);
         if (result != .pass or chord.alt or chord.super) return result;
+        if (normal and chord.isSessionPickerToggle()) return .{ .command = .session_picker_toggle };
         if (normal and chord.ctrl and !chord.shift and chord.key == .character and chord.key.character == 'b') {
             for (bindings) |b| {
                 if (b.command == .input_enter_mode and eql(u8, b.command.input_enter_mode, "tmux")) return .pass;
@@ -96,6 +97,10 @@ pub const Chord = struct {
     shift: bool = false,
     alt: bool = false,
     super: bool = false,
+
+    pub fn isSessionPickerToggle(self: Chord) bool {
+        return std.meta.eql(self, comptime Chord.parse("ctrl+t").?);
+    }
 
     pub fn parse(text: []const u8) ?Chord {
         var chord = Chord{ .key = undefined };
@@ -205,6 +210,17 @@ fn action(b: Wire.Binding) ?commands.Command {
         if (key == .string) return .{ .input_send_key = key.string };
     }
     return null;
+}
+
+test "Ctrl+T toggles the session picker only as an unbound normal shortcut" {
+    var matcher: Matcher = .{};
+    const toggle = Chord.parse("ctrl+t").?;
+    try std.testing.expect(matcher.pressKey(&.{}, toggle, 't').command == .session_picker_toggle);
+    try std.testing.expect(matcher.pressKey(&.{}, Chord.parse("ctrl+shift+t").?, 'T') == .pass);
+    const override = Binding{ .mode = "", .keys = &.{toggle}, .command = .window_new, .once = false };
+    try std.testing.expect(matcher.pressKey(&.{override}, toggle, 't').command == .window_new);
+    matcher = .{ .mode = "tmux", .once = true };
+    try std.testing.expect(matcher.pressKey(&.{}, toggle, 't') == .pass);
 }
 
 test "colon opens the palette only after the tmux leader and respects explicit bindings" {

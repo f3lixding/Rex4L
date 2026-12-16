@@ -218,7 +218,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
 
 const Chord = @import("../keymap.zig").Chord;
 
-fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
+pub fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
     const named: ?Chord.Named = switch (keyval) {
         gdk.KEY_Up => .up,
         gdk.KEY_Down => .down,
@@ -379,6 +379,7 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
         .window_select => |target| try win.selectWindow(target),
 
         .session_select => |target| try win.selectSession(target),
+        .session_picker_toggle => win.toggleSessionPicker(),
 
         .palette_open,
         .prompt_window_rename,

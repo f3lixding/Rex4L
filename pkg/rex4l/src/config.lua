@@ -57,4 +57,7 @@ init()
 assert(env.rex4l == preferences, 'set rex4l.theme instead of replacing rex4l')
 assert(preferences.theme == nil or type(preferences.theme) == 'string', 'rex4l.theme must be a string')
 
-return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background
+local hidden = preferences.session_picker_hidden
+assert(hidden == nil or type(hidden) == 'boolean', 'rex4l.session_picker_hidden must be a boolean')
+
+return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden

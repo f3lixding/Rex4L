@@ -7,6 +7,7 @@ theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 appearance: Appearance = .{},
 
 pub const Appearance = struct {
+    session_picker_hidden: bool = false,
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
 };
@@ -57,7 +58,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 6, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 7, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -72,6 +73,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (active_width != 0) b.active_width = @intCast(active_width);
     if (lua_tolstring(L, 5, null)) |color| b.active_color = color[0..7].*;
     if (lua_tolstring(L, 6, null)) |color| config.appearance.scroll_background = color[0..7].*;
+    config.appearance.session_picker_hidden = lua_toboolean(L, 7) != 0;
     return config;
 }
 
@@ -90,8 +92,16 @@ extern fn lua_settop(*State, c_int) void;
 extern fn luaL_loadbufferx(*State, [*]const u8, usize, [*:0]const u8, [*:0]const u8) c_int;
 extern fn lua_pushlstring(*State, [*]const u8, usize) ?[*:0]const u8;
 extern fn lua_pcallk(*State, c_int, c_int, c_int, isize, ?*const fn (*State, c_int, isize) callconv(.c) c_int) c_int;
+extern fn lua_toboolean(*State, c_int) c_int;
 extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 extern fn lua_tolstring(*State, c_int, ?*usize) ?[*:0]const u8;
+
+test "session picker starts visible unless explicitly hidden" {
+    try std.testing.expect(!(try evaluate("", "init.lua")).appearance.session_picker_hidden);
+    try std.testing.expect((try evaluate("rex4l.session_picker_hidden = true", "init.lua")).appearance.session_picker_hidden);
+    try std.testing.expect(!(try evaluate("rex4l.session_picker_hidden = false", "init.lua")).appearance.session_picker_hidden);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.session_picker_hidden = 'false'", "init.lua"));
+}
 
 test "scroll background is a validated RGB color" {
     const config = try evaluate("rex4l.set_scroll_background('#223344')", "init.lua");

@@ -4,7 +4,8 @@ const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const Appearance = @import("../config.zig").Appearance;
 const TerminalArea = @import("TerminalArea.zig");
-const SessionSidebar = @import("SessionSidebar.zig");
+const SessionPicker = @import("SessionPicker.zig");
+const gdk = @import("gdk");
 const commands = @import("../command.zig");
 const AppState = @import("../model/AppState.zig");
 const Window = @import("../model/Window.zig");
@@ -27,7 +28,8 @@ pub const MainWindow = extern struct {
     const Context = struct {
         alloc: std.mem.Allocator,
         subscriptions: Subscriptions,
-        sidebar: ?SessionSidebar = null,
+        session_picker: ?SessionPicker = null,
+        session_picker_hidden: bool,
         areas: std.ArrayList(*TerminalArea) = .empty,
     };
 
@@ -41,7 +43,7 @@ pub const MainWindow = extern struct {
     pub fn new(app: *gtk.Application, appearance: *const Appearance, subscriptions: Subscriptions) !*Self {
         const alloc = subscriptions.state.alloc;
         const ctx = try alloc.create(Context);
-        ctx.* = .{ .alloc = alloc, .subscriptions = subscriptions };
+        ctx.* = .{ .alloc = alloc, .subscriptions = subscriptions, .session_picker_hidden = appearance.session_picker_hidden };
         const self = gobject.ext.newInstance(Self, .{ .application = app });
         self.context = ctx;
         self.state = subscriptions.state;
@@ -62,6 +64,10 @@ pub const MainWindow = extern struct {
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
         window.setChild(self.overlay.as(gtk.Widget));
+        // Bubble unhandled keys so the picker also works without a focused terminal.
+        const keys = gtk.EventControllerKey.new();
+        _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
+        window.as(gtk.Widget).addController(keys.as(gtk.EventController));
         return self;
     }
 
@@ -107,13 +113,29 @@ pub const MainWindow = extern struct {
         }
     }
 
+    fn onKeyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
+        if (self.layout.as(gtk.Widget).getSensitive() == 0) return 0;
+        const chord = TerminalView.chordFromKey(key, mods) orelse return 0;
+        if (!chord.isSessionPickerToggle()) return 0;
+        self.toggleSessionPicker();
+        return 1;
+    }
+
+    pub fn toggleSessionPicker(self: *Self) void {
+        const ctx = self.context;
+        ctx.session_picker_hidden = !ctx.session_picker_hidden;
+        if (ctx.session_picker) |picker| picker.widget.setVisible(@intFromBool(!ctx.session_picker_hidden));
+        if (ctx.session_picker_hidden) if (self.terminal_area) |area| restoreFocus(area);
+    }
+
     pub fn showSessions(self: *Self) !void {
         self.pruneAreas();
-        const sidebar = try SessionSidebar.new(self.state, .{ .context = self, .callback = activateWindow });
-        defer sidebar.widget.as(gobject.Object).unref();
-        if (self.context.sidebar) |old| self.layout.remove(old.widget);
-        self.layout.prepend(sidebar.widget);
-        self.context.sidebar = sidebar;
+        const picker = try SessionPicker.new(self.state, .{ .context = self, .callback = activateWindow });
+        defer picker.widget.as(gobject.Object).unref();
+        picker.widget.setVisible(@intFromBool(!self.context.session_picker_hidden));
+        if (self.context.session_picker) |old| self.layout.remove(old.widget);
+        self.layout.prepend(picker.widget);
+        self.context.session_picker = picker;
         self.status.as(gtk.Widget).setVisible(0);
         if (self.state.active_window) |window| {
             if (self.terminal_area == null or self.terminal_area.?.window != window) try self.openWindow(window, false);
@@ -182,7 +204,7 @@ pub const MainWindow = extern struct {
         for (area.slots) |slot| if (slot.view) |v| v.setSelected(true);
         self.terminal_area = area;
         self.state.active_window = window;
-        if (self.context.sidebar) |sidebar| sidebar.setActive(window);
+        if (self.context.session_picker) |picker| picker.setActive(window);
         self.status.setText(if (area.slots.len == 0) "No terminals in this window" else "Loading terminals…");
         self.status.as(gtk.Widget).setVisible(@intFromBool(area.slots.len == 0 and self.displayed == area));
         for (window.visible(), 0..) |block, i| {

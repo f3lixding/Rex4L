@@ -1,5 +1,5 @@
 //! In-window prompts. The overlay owns its state; GTK continues to receive
-//! session updates, so never retain a sidebar row or terminal view here.
+//! session updates, so never retain a SessionPicker row or terminal view here.
 const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
