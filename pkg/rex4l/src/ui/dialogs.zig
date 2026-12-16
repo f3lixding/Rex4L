@@ -10,7 +10,8 @@ const View = @import("TerminalView.zig");
 const Window = @import("application_window.zig").MainWindow;
 
 pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
-    const row = win.active_window orelse return error.NotReady;
+    const window = win.state.active_window orelse return error.NotReady;
+    const session = win.state.sessionById(window.session_id) orelse return error.NotReady;
     if (win.layout.as(gtk.Widget).getSensitive() == 0) return;
     const alloc = view.replica.emulator.alloc;
     const self = try alloc.create(Dialog);
@@ -22,8 +23,8 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     self.* = .{ .win = win, .arena = .init(alloc), .action = cmd, .widget = widget };
     obj.setDataFull("rex4l-dialog", self, Dialog.destroy);
     const a = self.arena.allocator();
-    self.session = try a.dupe(u8, row.session_id);
-    self.window = try a.dupe(u8, row.window_id);
+    self.session = try a.dupe(u8, window.session_id);
+    self.window = try a.dupe(u8, window.window_id);
     self.block = try a.dupe(u8, view.block_id);
     widget.addCssClass("dialog-backdrop");
     backdrop.setChild(gtk.Box.new(.vertical, 0).as(gtk.Widget));
@@ -69,8 +70,8 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
             self.entry = entry;
             entry.as(gtk.Widget).addCssClass("dialog-input");
             entry.as(gtk.Editable).setText(switch (cmd) {
-                .prompt_session_rename => row.session_label.ptr,
-                .prompt_window_rename => row.window_label.ptr,
+                .prompt_session_rename => session.label.ptr,
+                .prompt_window_rename => window.window_label.ptr,
                 else => "",
             });
             _ = gtk.Entry.signals.activate.connect(entry, *Dialog, Dialog.enter, self, .{});
@@ -197,22 +198,17 @@ const Dialog = struct {
         list.as(gtk.Widget).addCssClass("session-picker");
         list.setSelectionMode(.browse);
         list.setActivateOnSingleClick(0);
-        // Sidebar links run backwards. Copy the IDs in display order so a
-        // refresh cannot retarget the selected item while the list is open.
-        var cursor = self.win.windows;
-        var last: ?[]const u8 = null;
-        while (cursor) |item| : (cursor = item.next) {
-            if (last) |id| if (std.mem.eql(u8, item.session_id, id)) continue;
-            last = item.session_id;
-            const label = gtk.Label.new(if (item.session_label.len == 0) "Unnamed session" else item.session_label.ptr);
+        // Copy IDs so a model refresh cannot retarget an open dialog.
+        for (self.win.state.sessions.items) |item| {
+            if (item.windows.items.len == 0) continue;
+            const label = gtk.Label.new(if (item.label.len == 0) "Unnamed session" else item.label.ptr);
             label.setXalign(0);
             label.setEllipsize(.end);
             label.as(gtk.Widget).setMarginTop(6);
             label.as(gtk.Widget).setMarginBottom(6);
-            list.prepend(label.as(gtk.Widget));
-            try self.choices.append(a, try a.dupe(u8, item.session_id));
+            list.append(label.as(gtk.Widget));
+            try self.choices.append(a, try a.dupe(u8, item.id));
         }
-        std.mem.reverse([]const u8, self.choices.items);
         const current = for (self.choices.items, 0..) |id, i| {
             if (std.mem.eql(u8, id, self.session)) break i;
         } else return error.NotReady;
@@ -350,7 +346,7 @@ const Dialog = struct {
             text.getBuffer().copyClipboard(text.as(gtk.Widget).getClipboard());
         } else if (self.entry) |entry| {
             const label = std.mem.span(entry.as(gtk.Editable).getText());
-            const ctx = self.win.context orelse return;
+            const ctx = self.win.context.subscriptions;
             const command: commands.Command = switch (self.action) {
                 .prompt_session_rename => .{ .session_rename = label },
                 .prompt_pane_rename => .{ .pane_rename = label },

@@ -1,0 +1,146 @@
+const std = @import("std");
+const AppState = @import("AppState.zig");
+const PaneKey = @import("PaneKey.zig");
+const Overview = @import("../rex/SessionOverview.zig");
+const View = @import("../rex/protocol.zig").View;
+const expect = std.testing.expect;
+const alloc = std.testing.allocator;
+const rect = [4]f64{ 0, 0, 1, 1 };
+const single: View.Window = .{
+    .window_id = "w",
+    .layers = &.{.{
+        .layout = .{ .rect = rect, .block_id = "p" },
+        .blocks = &.{.{ .block_id = "p", .creator_name = "com.superlogical.terminal" }},
+    }},
+};
+const split: View.Window = .{
+    .window_id = "w",
+    .layers = &.{.{
+        .layout = .{ .rect = rect, .split = &.{
+            .direction = .horizontal,
+            .ratio = 0.5,
+            .before = .{ .rect = rect, .block_id = "sibling" },
+            .after = .{ .rect = rect, .block_id = "p" },
+        } },
+        .blocks = &.{
+            .{ .block_id = "p", .creator_name = "com.superlogical.terminal" },
+            .{ .block_id = "sibling", .creator_name = "com.superlogical.terminal" },
+        },
+    }},
+};
+
+// Reconcile a borrowed snapshot. No GTK widgets or server connections required.
+fn reconcile(state: *AppState, windows: []const View.Window) !void {
+    var entries = [_]Overview.Entry{.{
+        .session = .{ .session_id = "s", .label = "session" },
+        .details = .{ .view = .{ .session_id = "s", .revision = 1, .windows = windows } },
+        .backing = undefined,
+    }};
+    try state.reconcile(.{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) });
+}
+
+test "adding a sibling preserves a hidden pane's subscription, replica, and queued output destination" {
+    const io = std.testing.io;
+    const vt = @import("ghostty-vt");
+    var source = try @import("../terminal/Emulator.zig").initPreview(io, alloc, .{ .cols = 12, .rows = 3 });
+    defer source.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(alloc);
+    defer bytes.deinit();
+    try vt.snapshot.encode(alloc, &bytes.writer, source.terminal, .{ .continuation = .ground });
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reconcile(&state, &.{ .{ .window_id = "other" }, single });
+    const first = (try state.snapshot(io, "s", "p", bytes.written())).?;
+    try expect(first.window != state.active_window);
+    first.block().subscribed = true;
+    const rep = first.block().replica.?;
+    const key = try PaneKey.init(alloc, "sp", 1);
+    defer key.deinit(alloc);
+    var a = [_]u8{'A'};
+    var b = [_]u8{'B'};
+    _ = try state.apply(io, .{ .output = .{ .key = key, .bytes = &a } });
+    _ = try state.apply(io, .{ .resize = .{ .key = key, .size = .{ .columns = 20, .rows = 4, .cell_width_px = 0, .cell_height_px = 0 } } });
+    try reconcile(&state, &.{ .{ .window_id = "other" }, split });
+    const loc = state.lookup(key).?;
+    try expect(loc.index == 1 and loc.block().subscribed);
+    try expect(!loc.window.tiled.blocks[0].subscribed);
+    try expect(loc.block().replica == rep);
+    const change = try state.apply(io, .{ .output = .{ .key = key, .bytes = &b } });
+    try expect(change.output.location.block() == loc.block());
+    var render: vt.RenderState = .empty;
+    defer render.deinit(alloc);
+    try rep.emulator.updateRenderState(&render);
+    const cells = render.row_data.items(.cells)[0];
+    try std.testing.expectEqual(@as(u21, 'A'), cells.get(0).raw.codepoint());
+    try std.testing.expectEqual(@as(u21, 'B'), cells.get(1).raw.codepoint());
+    try std.testing.expectEqual(@as(u16, 20), rep.emulator.terminal.cols);
+    _ = try state.apply(io, .{ .stream_closed = key });
+    try expect(loc.block().retry_stream);
+    state.sessionReconnected("s");
+    try expect(!loc.block().subscribed and !loc.block().retry_stream);
+    try expect(state.active_window.?.renew_ownership and !loc.window.renew_ownership);
+    _ = try state.snapshot(io, "s", "p", bytes.written());
+    try expect(state.lookup(key).?.block().replica == rep);
+    try std.testing.expectEqual(@as(u16, 12), rep.emulator.terminal.cols);
+}
+
+test "unchanged windows retain identity and local layout; replacement can coexist with staged presentation" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reconcile(&state, &.{split});
+    const original = state.active_window.?.ref();
+    defer original.unref();
+    original.focus_index = 1;
+    original.scrolling.enabled = true;
+    original.scrolling.offset = 150;
+    original.scrolling.column(1).fraction = 0.75;
+    original.swapColumns(0);
+    original.tiled.blocks[0].subscribed = true;
+    var renamed = split;
+    renamed.label = "renamed";
+    try reconcile(&state, &.{renamed});
+    try expect(state.active_window == original);
+    try std.testing.expectEqualStrings("renamed", original.window_label);
+    try expect(original.focus_index == 1 and original.scrolling.columns[0].index == 1);
+    try reconcile(&state, &.{single});
+    const replacement = state.active_window.?;
+    try expect(!state.contains(original));
+    try expect(original.visible().len == 2 and replacement.visible().len == 1);
+    try expect(replacement.scrolling.enabled and replacement.scrolling.offset == 150);
+    try expect(replacement.scrolling.column(0).fraction == 0.75);
+    try expect(state.retired.items.len == 1);
+    try std.testing.expectEqualStrings("sibling", state.retired.items[0].block());
+}
+
+test "pending selection, tab numbers and wrap in server order" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try expect(try state.selectCreated("b") == null);
+    try reconcile(&state, &.{ .{ .window_id = "a" }, .{ .window_id = "b" }, .{ .window_id = "c" } });
+    const session = state.sessionById("s").?;
+    const windows = session.windows.items;
+    try expect(state.pending == null and state.active_window == windows[1]);
+    try expect(session.target(windows[0], .next) == windows[1]);
+    try expect(session.target(windows[0], .previous) == windows[2]);
+    try expect(session.target(windows[2], .next) == windows[0]);
+    try expect(session.target(windows[1], .{ .index = 0 }) == windows[0]);
+    try expect(session.target(windows[1], .{ .index = 3 }) == null);
+}
+
+fn reconcileFailure(a: std.mem.Allocator) !void {
+    var state = AppState.init(a);
+    defer state.deinit();
+    try reconcile(&state, &.{split});
+    const before = state.active_window.?;
+    before.tiled.blocks[0].subscribed = true;
+    _ = try state.selectCreated("pending");
+    reconcile(&state, &.{single}) catch |err| {
+        try expect(state.active_window == before and before.visible().len == 2);
+        try expect(state.retired.items.len == 0 and state.pending != null);
+        return err;
+    };
+}
+
+test "failed reconciliation does not partially retire blocks or invalidate the active window" {
+    try std.testing.checkAllAllocationFailures(alloc, reconcileFailure, .{});
+}

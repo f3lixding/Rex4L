@@ -1,0 +1,25 @@
+const std = @import("std");
+const Window = @import("Window.zig");
+const WindowTarget = @import("../command.zig").WindowTarget;
+
+id: []const u8,
+label: [:0]const u8,
+windows: std.ArrayList(*Window) = .empty,
+load_failed: bool = false,
+
+pub fn find(self: *const @This(), id: []const u8) ?*Window {
+    for (self.windows.items) |window| if (std.mem.eql(u8, window.window_id, id)) return window;
+    return null;
+}
+
+pub fn target(self: *const @This(), current: *Window, choice: WindowTarget) ?*Window {
+    const windows = self.windows.items;
+    const pos = std.mem.indexOfScalar(*Window, windows, current) orelse return null;
+    return switch (choice) {
+        .next => windows[(pos + 1) % windows.len],
+        .previous => windows[(pos + windows.len - 1) % windows.len],
+        .index => |i| if (i < windows.len) windows[i] else null,
+        .id => |id| self.find(id),
+        .last => windows[windows.len - 1],
+    };
+}

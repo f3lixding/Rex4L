@@ -2,12 +2,12 @@
 const std = @import("std");
 const posix = std.c;
 const rex = @import("rex/root.zig");
-const ui = @import("ui/root.zig");
+const events = @import("updates.zig");
 const Stream = rex.TerminalStream;
 const Allocator = std.mem.Allocator;
 
 pub const Command = union(enum) {
-    retire: ui.PaneKey,
+    retire: events.PaneKey,
     add: *Pane,
 };
 
@@ -82,7 +82,7 @@ pub const Pane = struct {
     ended: bool = false,
     closing: bool = false,
     reply: ?Stream.ControlReply = null,
-    pending: std.ArrayList(ui.PaneUpdate) = .empty,
+    pending: std.ArrayList(events.PaneUpdate) = .empty,
     sent: usize = 0,
 
     // Connection setup still blocks, so this runs on the control worker
@@ -121,7 +121,7 @@ pub const Pane = struct {
         alloc.destroy(self);
     }
 
-    fn flushUpdates(self: *Pane, io: std.Io, updates: *ui.PaneQueue) !bool {
+    fn flushUpdates(self: *Pane, io: std.Io, updates: *events.PaneQueue) !bool {
         self.sent += try updates.put(io, self.pending.items[self.sent..], 0);
         if (self.sent != self.pending.items.len) return false;
         self.pending.clearRetainingCapacity();
@@ -176,7 +176,7 @@ pub const Pane = struct {
     pub fn output(self: *Pane, bytes: []const u8) !void {
         const owned = try self.alloc.dupe(u8, bytes);
         errdefer self.alloc.free(owned);
-        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
+        const key = try events.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .output = .{ .key = key, .bytes = owned } });
     }
@@ -195,7 +195,7 @@ pub const Pane = struct {
         const cols = data.cols orelse return;
         const rows = data.rows orelse return;
         if (cols == 0 or rows == 0) return;
-        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
+        const key = try events.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .resize = .{
             .key = key,
@@ -206,7 +206,7 @@ pub const Pane = struct {
     fn fail(self: *Pane, err: anyerror) !void {
         self.ended = true;
         self.reply = null;
-        const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
+        const key = try events.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, switch (err) {
             error.WebSocketClosed, error.EndOfStream, error.ConnectionResetByPeer, error.BrokenPipe, error.WriteFailed, error.ReadFailed => .{ .stream_closed = key },
@@ -215,7 +215,7 @@ pub const Pane = struct {
     }
 };
 
-pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) !void {
+pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *events.PaneQueue) !void {
     var panes: std.ArrayList(*Pane) = .empty;
     defer {
         for (panes.items) |pane| pane.destroy();
@@ -341,8 +341,8 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
 test "pane keeps output and resize updates in order under backpressure" {
     const io = std.testing.io;
     const alloc = std.testing.allocator;
-    var storage: [1]ui.PaneUpdate = undefined;
-    var updates = ui.PaneQueue.init(&storage);
+    var storage: [1]events.PaneUpdate = undefined;
+    var updates = events.PaneQueue.init(&storage);
     defer {
         updates.close(io);
         while (updates.getOneUncancelable(io)) |item| item.deinit(alloc) else |_| {}

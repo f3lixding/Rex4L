@@ -9,8 +9,8 @@ const gtk = @import("gtk");
 const gdk = @import("gdk");
 const macos = @import("builtin").os.tag == .macos;
 const vt = if (macos) @import("MacPane.zig") else @import("ghostty-vt");
-const Replica = @import("Replica.zig");
-const RunCtx = @import("RunCtx.zig");
+const Replica = @import("../model/Replica.zig");
+const RunCtx = @import("../RunCtx.zig");
 const commands = @import("../command.zig");
 const MainWindow = @import("application_window.zig").MainWindow;
 
@@ -372,7 +372,7 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
         .layout_center => (win.terminal_area orelse return error.NotReady).centerFocused(),
         .pane_resize, .layout_equalize => {
             const area = win.terminal_area orelse return error.NotReady;
-            if (area.scrolling.enabled) area.resizeColumn(cmd) else try self.run_ctx.dispatch(ctx, cmd);
+            if (area.window.scrolling.enabled) area.resizeColumn(cmd) else try self.run_ctx.dispatch(ctx, cmd);
         },
         .pane_focus, .pane_select, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
 

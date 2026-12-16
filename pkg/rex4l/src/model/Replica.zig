@@ -1,7 +1,7 @@
-//! GTK-thread terminal state, shared by the window cache and any attached view.
+//! Main-thread terminal state. Views can retain a replica while being replaced.
 const std = @import("std");
 const Emulator = @import("../terminal/Emulator.zig");
-const Size = @import("RunCtx.zig").Size;
+const Size = @import("../command.zig").Size;
 const Self = @This();
 
 emulator: Emulator,

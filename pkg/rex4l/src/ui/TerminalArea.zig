@@ -3,14 +3,14 @@ const gtk = @import("gtk");
 const gdk = @import("gdk");
 const gsk = @import("gsk");
 const gobject = @import("gobject");
-const RunCtx = @import("RunCtx.zig");
+const RunCtx = @import("../RunCtx.zig");
 const Appearance = @import("../config.zig").Appearance;
 const commands = @import("../command.zig");
 const TerminalView = @import("TerminalView.zig");
 const Self = @This();
-const Scrolling = @import("Scrolling.zig");
-
-pub const Pane = struct { id: []const u8, rect: [4]f64 };
+const Scrolling = @import("../layout/Scrolling.zig");
+const Animation = @import("Animation.zig");
+const Window = @import("../model/Window.zig");
 
 pub const PixelRect = struct { x: c_int, y: c_int, width: c_int, height: c_int };
 
@@ -34,8 +34,7 @@ slots: []Slot,
 width: c_int = 0,
 height: c_int = 0,
 scale: c_int = 1,
-focus_index: usize = 0,
-scrolling: Scrolling,
+window: *Window,
 tick_id: c_uint = 0,
 started: ?i64 = null,
 tick_count: u32 = 0,
@@ -62,7 +61,6 @@ const Frame = struct {
 };
 
 const Slot = struct {
-    rect: [4]f64,
     container: *gtk.Box,
     position: ?PixelRect = null,
     preview: ?PixelRect = null,
@@ -76,18 +74,12 @@ pub fn new(
     alloc: std.mem.Allocator,
     run_ctx: RunCtx,
     appearance: *const Appearance,
-    panes: []const Pane,
-    focus_index: usize,
-    cached: Scrolling,
+    window: *Window,
 ) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
-    // A staged area may outlive the sidebar arena that created it.
-    var scrolling = cached;
-    scrolling.columns = try alloc.dupe(Scrolling.Column, cached.columns);
-    errdefer alloc.free(scrolling.columns);
-    const slots = try alloc.alloc(Slot, panes.len);
-    for (slots, panes) |*slot, pane| slot.* = .{ .rect = pane.rect, .container = gtk.Box.new(.vertical, 0) };
+    const slots = try alloc.alloc(Slot, window.visible().len);
+    for (slots) |*slot| slot.* = .{ .container = gtk.Box.new(.vertical, 0) };
     self.* = .{
         .alloc = alloc,
         .widget = gtk.Overlay.new(),
@@ -95,8 +87,7 @@ pub fn new(
         .run_ctx = run_ctx,
         .appearance = appearance,
         .slots = slots,
-        .focus_index = focus_index,
-        .scrolling = scrolling,
+        .window = window.ref(),
     };
     const layer = gobject.ext.newInstance(BorderLayer, .{});
     layer.area = self;
@@ -138,7 +129,7 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     widget.addController(click.as(gtk.EventController));
     self.slots[index].container.append(widget);
     self.place(index);
-    if (index == self.focus_index) _ = widget.grabFocus();
+    if (index == self.window.focus_index) _ = widget.grabFocus();
 }
 
 fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {
@@ -211,7 +202,7 @@ fn fill(snap: *gtk.Snapshot, color: gdk.RGBA, x: c_int, y: c_int, w: c_int, h: c
 
 fn drawBorders(self: *Self, snap: *gtk.Snapshot) void {
     const b = self.appearance.border;
-    if (self.scrolling.enabled or self.progress < 1) {
+    if (self.window.scrolling.enabled or self.progress < 1) {
         fill(snap, rgba(self.appearance.scroll_background), 0, 0, self.width, self.height);
     }
     // Paint focus last so the shared divider takes the active color.
@@ -266,32 +257,32 @@ fn setSize(self: *Self, width: c_int, height: c_int) void {
 }
 
 pub fn toggleScrolling(self: *Self) void {
-    self.scrolling.enabled = !self.scrolling.enabled;
-    self.layout(true, self.scrolling.enabled);
+    self.window.scrolling.enabled = !self.window.scrolling.enabled;
+    self.layout(true, self.window.scrolling.enabled);
     self.transitioning = self.tick_id != 0;
 }
 
 pub fn centerFocused(self: *Self) void {
-    if (self.scrolling.enabled) self.layout(true, true);
+    if (self.window.scrolling.enabled) self.layout(true, true);
 }
 
 fn focus(self: *Self, index: usize) void {
-    if (index == self.focus_index) return;
-    self.focus_index = index;
-    if (self.scrolling.enabled) self.layout(true, false);
+    if (index == self.window.focus_index) return;
+    self.window.focus_index = index;
+    if (self.window.scrolling.enabled) self.layout(true, false);
 }
 
 pub fn resizeColumn(self: *Self, cmd: commands.Command) void {
     if (self.width <= 0 or self.slots.len == 0) return;
     if (cmd == .layout_equalize) {
-        for (self.scrolling.columns) |*col| col.fraction = 0.5;
+        for (self.window.scrolling.columns) |*col| col.fraction = 0.5;
     } else {
         const resize = cmd.pane_resize;
         if (resize.direction == .up or resize.direction == .down) return;
-        const view = self.slots[self.focus_index].view orelse return;
+        const view = self.slots[self.window.focus_index].view orelse return;
         const cell = view.cellSize(self.scale) catch return;
         const delta = @as(f64, @floatFromInt(resize.cells orelse 5)) * @as(f64, @floatFromInt(cell[0])) / @as(f64, @floatFromInt(self.scale * self.width));
-        const col = self.scrolling.column(self.focus_index);
+        const col = self.window.scrolling.column(self.window.focus_index);
         col.fraction = std.math.clamp(col.fraction + if (resize.direction == .left) -delta else delta, 0.1, 3);
     }
     self.layout(true, false);
@@ -302,17 +293,17 @@ pub fn resizeColumn(self: *Self, cmd: commands.Command) void {
 fn stripRect(self: *Self, col: Scrolling.Column, t: c_int) PixelRect {
     const band = self.appearance.border.inset();
     const pad = @divTrunc(band - t, 2);
-    return .{ .x = col.x - self.scrolling.offset + pad + t, .y = t, .width = @max(0, col.width - band - t), .height = @max(0, self.height - 2 * t) };
+    return .{ .x = col.x - self.window.scrolling.offset + pad + t, .y = t, .width = @max(0, col.width - band - t), .height = @max(0, self.height - 2 * t) };
 }
 
 fn layout(self: *Self, animate: bool, center: bool) void {
     const b = self.appearance.border;
     for (self.slots) |*slot| slot.from = slot.from.interpolate(slot.goal, self.progress);
 
-    if (self.scrolling.enabled) {
-        self.scrolling.arrange(self.width, b.inset(), self.slots.len, self.focus_index, center);
+    if (self.window.scrolling.enabled) {
+        self.window.scrolling.arrange(self.width, b.inset(), self.slots.len, self.window.focus_index, center);
 
-        for (self.scrolling.columns) |col| {
+        for (self.window.scrolling.columns) |col| {
             if (col.index >= self.slots.len) continue;
             self.slots[col.index].goal = .{
                 .content = self.stripRect(col, b.inset()),
@@ -321,8 +312,8 @@ fn layout(self: *Self, animate: bool, center: bool) void {
             };
         }
     } else {
-        for (self.slots) |*slot| {
-            const rect = pixels(slot.rect, self.width, self.height);
+        for (self.slots, self.window.visible()) |*slot, block| {
+            const rect = pixels(block.rect, self.width, self.height);
             slot.goal = .{
                 .content = contentRect(rect, self.width, self.height, b.inset()),
                 .normal = contentRect(rect, self.width, self.height, b.width),
@@ -359,13 +350,13 @@ fn tick(_: *gtk.Widget, clock: *gdk.FrameClock, data: ?*anyopaque) callconv(.c) 
     if (self.started == null) self.started = now;
     const elapsed = now - self.started.?;
     self.tick_count += 1;
-    self.progress = if (self.transitioning) Scrolling.transitionProgress(elapsed) else Scrolling.progress(elapsed);
+    self.progress = if (self.transitioning) Animation.transitionProgress(elapsed) else Animation.progress(elapsed);
     self.present();
 
     if (self.progress < 1) return 1;
 
-    if (self.transitioning and self.focus_index < self.slots.len and elapsed > 0) {
-        if (self.slots[self.focus_index].view) |view| {
+    if (self.transitioning and self.window.focus_index < self.slots.len and elapsed > 0) {
+        if (self.slots[self.window.focus_index].view) |view| {
             if (view.trace_frames) std.debug.print("frame-trace transition ticks={d} elapsed_us={d} tick_hz={d}\n", .{ self.tick_count, elapsed, @divTrunc(@as(i64, self.tick_count - 1) * 1_000_000, elapsed) });
         }
     }
@@ -445,7 +436,7 @@ fn count(pixels_count: c_int, cell: c_int) u16 {
 
 fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
-    self.alloc.free(self.scrolling.columns);
+    self.window.unref();
     self.alloc.free(self.slots);
     self.alloc.destroy(self);
 }
@@ -470,79 +461,21 @@ test "fractional splits remain adjacent at different sizes" {
     }
 }
 
-pub fn navigate(self: *Self, panes: []const Pane, ctx: commands.Context, cmd: commands.Command) !void {
-    if (panes.len < 2) return;
-    // Full-height columns have no vertical neighbors. Keep the original
-    // split-tree relationships for up/down focus in either view.
-    const vertical = cmd == .pane_focus and (cmd.pane_focus == .up or cmd.pane_focus == .down);
-    if (self.scrolling.enabled and !vertical) {
-        const left = switch (cmd) {
-            .pane_select => |target| target == .previous,
-            .pane_focus, .pane_move, .pane_swap => |dir| switch (dir) {
-                .left => true,
-                .right => false,
-                else => return,
-            },
-            else => unreachable,
-        };
-        const index = self.scrolling.adjacent(self.focus_index, panes.len, left, cmd == .pane_select) orelse return;
-        if (cmd == .pane_move or cmd == .pane_swap) {
-            std.mem.swap(Scrolling.Column, self.scrolling.column(index), self.scrolling.column(self.focus_index));
+pub fn navigate(self: *Self, ctx: commands.Context, cmd: commands.Command) !void {
+    const panes = self.window.visible();
+    const index = self.window.navigationTarget(cmd) orelse return;
+    if (cmd == .pane_move or cmd == .pane_swap) {
+        if (self.window.scrolling.enabled) {
+            self.window.swapColumns(index);
             self.layout(true, false);
             return;
         }
-        return self.select(panes, ctx, index);
-    }
-    const block = ctx.block_id orelse return error.MissingTarget;
-    const current = for (panes, 0..) |pane, i| {
-        if (std.mem.eql(u8, pane.id, block)) break i;
-    } else return;
-    const index = switch (cmd) {
-        .pane_focus, .pane_move, .pane_swap => |dir| neighbor(panes, current, dir) orelse return,
-        .pane_select => |target| if (target == .previous) (current + panes.len - 1) % panes.len else (current + 1) % panes.len,
-        else => unreachable,
-    };
-    if (cmd == .pane_move or cmd == .pane_swap) {
         var origin = ctx;
         origin.other_block_id = panes[index].id;
         return self.run_ctx.dispatch(origin, cmd);
     }
-    return self.select(panes, ctx, index);
-}
-
-fn select(self: *Self, panes: []const Pane, ctx: commands.Context, index: usize) !void {
     const target = self.slots[index].view orelse return;
     try self.run_ctx.dispatch(ctx, .{ .pane_select = .{ .id = panes[index].id } });
     self.focus(index);
     _ = target.asWidget().grabFocus();
-}
-
-fn neighbor(panes: []const Pane, current: usize, dir: commands.Direction) ?usize {
-    const axis: usize = if (dir == .left or dir == .right) 0 else 1;
-    const cross = 1 - axis;
-    const from = panes[current].rect;
-    var best: ?usize = null;
-    var score: f64 = std.math.inf(f64);
-    for (panes, 0..) |pane, i| {
-        const to = pane.rect;
-        const gap = if (dir == .left or dir == .up) from[axis] - (to[axis] + to[axis + 2]) else to[axis] - (from[axis] + from[axis + 2]);
-        if (gap < -0.000001 or @max(from[cross], to[cross]) >= @min(from[cross] + from[cross + 2], to[cross] + to[cross + 2])) continue;
-        const distance = gap + @abs(from[cross] + from[cross + 2] / 2 - to[cross] - to[cross + 2] / 2);
-        if (distance < score) {
-            score = distance;
-            best = i;
-        }
-    }
-    return best;
-}
-
-test "directional focus skips diagonal panes and stops at the edge" {
-    const panes = [_]Pane{
-        .{ .id = "a", .rect = .{ 0, 0, 0.5, 1 } },
-        .{ .id = "b", .rect = .{ 0.5, 0, 0.5, 0.5 } },
-        .{ .id = "c", .rect = .{ 0.5, 0.5, 0.5, 0.5 } },
-    };
-    try std.testing.expectEqual(0, neighbor(&panes, 2, .left).?);
-    try std.testing.expectEqual(1, neighbor(&panes, 2, .up).?);
-    try std.testing.expect(neighbor(&panes, 2, .right) == null);
 }

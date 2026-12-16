@@ -1,5 +1,7 @@
 const std = @import("std");
 const ui = @import("ui/root.zig");
+const RunCtx = @import("RunCtx.zig");
+const events = @import("updates.zig");
 const terminal = @import("terminal/root.zig");
 const rex = @import("rex/root.zig");
 const pane_reader = @import("pane_reader.zig");
@@ -21,7 +23,7 @@ const App = struct {
     // the backing memory would need to initialized as a field or on the heap
     commands: CommandQueue = undefined,
 
-    fn runCtx(self: *App) ui.RunCtx {
+    fn runCtx(self: *App) RunCtx {
         return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings };
     }
 
@@ -62,7 +64,7 @@ const App = struct {
 
     // Only the command worker touches the client map. The periodic check is
     // local: healthy connections never generate a keepalive RPC.
-    fn repairConnections(self: *App, updates: *ui.PaneQueue) !void {
+    fn repairConnections(self: *App, updates: *events.PaneQueue) !void {
         var clients = self.clients.iterator();
         while (clients.next()) |entry| {
             const old = entry.value_ptr.*;
@@ -105,19 +107,23 @@ const App = struct {
             break :blk null;
         };
         defer if (reply) |r| r.deinit();
+
         const snapshot = if (reply) |r| r.value.parseResult(rex.protocol.ClientKeymap, self.alloc) catch |err| blk: {
             std.log.warn("invalid keymap: {s}", .{@errorName(err)});
             break :blk null;
         } else null;
         defer if (snapshot) |s| s.deinit();
+
         var arena = std.heap.ArenaAllocator.init(self.alloc);
         defer arena.deinit();
+
         defer self.bindings = &.{};
+
         if (snapshot) |s| self.bindings = try @import("keymap.zig").resolve(arena.allocator(), s.value.bindings orelse &.{});
         // A queue for events to be ingested by GTK UI thread
         // It is being written to by all other threads
-        var storage: [4]ui.PaneUpdate = undefined;
-        var updates = ui.PaneQueue.init(&storage);
+        var storage: [4]events.PaneUpdate = undefined;
+        var updates = events.PaneQueue.init(&storage);
 
         var command_storage: [64]QueuedCommand = undefined;
         self.commands = CommandQueue.init(&command_storage);
@@ -139,6 +145,7 @@ const App = struct {
         var reader_storage: [32]pane_reader.Command = undefined;
         var reader_inbox = try pane_reader.Inbox.init(&reader_storage);
         defer reader_inbox.deinit();
+
         defer {
             reader_inbox.close(self.io);
             while (reader_inbox.queue.getOneUncancelable(self.io)) |command| {
@@ -177,10 +184,14 @@ const App = struct {
 
         // Main ui thread
         // GTK lives here
-        ui.run(self.runCtx(), &self.config.appearance, self.io, self.alloc, &updates);
+        // Only the main thread owns the model. Workers exchange queue messages,
+        // never references to sessions, windows or terminal replicas.
+        var state = @import("model/AppState.zig").init(self.alloc);
+        defer state.deinit();
+        ui.run(&state, self.runCtx(), &self.config.appearance, self.io, self.alloc, &updates);
     }
 
-    fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
+    fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *events.PaneQueue) void {
         defer inbox.close(self.io);
 
         // Currently this is one thread handling all of the ingress for every pane
@@ -189,12 +200,12 @@ const App = struct {
         pane_reader.run(self.io, self.alloc, inbox, updates) catch |err| reportFailure(self.io, updates, err);
     }
 
-    fn reportFailure(io: std.Io, updates: *ui.PaneQueue, err: anyerror) void {
+    fn reportFailure(io: std.Io, updates: *events.PaneQueue, err: anyerror) void {
         if (err == error.Canceled or err == error.Closed) return;
         updates.putOne(io, .{ .failed = err }) catch {};
     }
 
-    fn watchSessions(self: *App, updates: *ui.PaneQueue) void {
+    fn watchSessions(self: *App, updates: *events.PaneQueue) void {
         var delay: i64 = 1;
         while (true) {
             self.followSessions(updates, &delay) catch |err| {
@@ -211,14 +222,14 @@ const App = struct {
         }
     }
 
-    fn followSessions(self: *App, updates: *ui.PaneQueue, delay: *i64) !void {
+    fn followSessions(self: *App, updates: *events.PaneQueue, delay: *i64) !void {
         const protocol = rex.protocol;
         // Subscribe before querying the initial view. Keep RPC replies on a
         // different socket: Client.call discards interleaved unsolicited events.
-        const events = try rex.Client.connect(self.io, self.alloc, self.socket_path);
-        defer events.deinit();
+        const event_client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        defer event_client.deinit();
 
-        try callChecked(events, protocol.SessionAttachAll, .{ .event_scope = .all });
+        try callChecked(event_client, protocol.SessionAttachAll, .{ .event_scope = .all });
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
 
@@ -229,7 +240,7 @@ const App = struct {
         delay.* = 1;
 
         while (true) {
-            const message = try events.receive();
+            const message = try event_client.receive();
             defer message.deinit();
 
             if (message.value != .event) continue;
@@ -238,7 +249,7 @@ const App = struct {
                 .ignore => {},
                 .refresh => try self.discoverSessions(client, updates, &previous),
                 .closed => |c| {
-                    const key = try ui.PaneKey.fromParts(self.alloc, c.session, c.block);
+                    const key = try events.PaneKey.fromParts(self.alloc, c.session, c.block);
                     errdefer key.deinit(self.alloc);
                     try updates.putOne(self.io, .{ .block_closed = key });
                 },
@@ -246,7 +257,7 @@ const App = struct {
         }
     }
 
-    fn discoverSessions(self: *App, client: *rex.Client, updates: *ui.PaneQueue, previous: *?u64) !void {
+    fn discoverSessions(self: *App, client: *rex.Client, updates: *events.PaneQueue, previous: *?u64) !void {
         const protocol = rex.protocol;
 
         const list = try client.call(protocol.SessionList, .{});
@@ -313,18 +324,18 @@ const App = struct {
         return false;
     }
 
-    fn postPaneFailure(self: *App, updates: *ui.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
+    fn postPaneFailure(self: *App, updates: *events.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
         if (err == error.Canceled or err == error.Closed) return;
-        const key = try ui.PaneKey.fromParts(self.alloc, session, block);
+        const key = try events.PaneKey.fromParts(self.alloc, session, block);
         errdefer key.deinit(self.alloc);
         try updates.putOne(self.io, .{ .pane_failed = .{ .key = key, .err = err } });
     }
 
-    fn streamOpenFailed(self: *App, updates: *ui.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
+    fn streamOpenFailed(self: *App, updates: *events.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
         switch (err) {
             error.Canceled, error.Closed => return err,
             error.WebSocketClosed, error.EndOfStream, error.ReadFailed, error.WriteFailed, error.ConnectionRefused, error.ConnectionResetByPeer, error.BrokenPipe, error.FileNotFound, error.NotConnected => {
-                const key = try ui.PaneKey.fromParts(self.alloc, session, block);
+                const key = try events.PaneKey.fromParts(self.alloc, session, block);
                 errdefer key.deinit(self.alloc);
                 try updates.putOne(self.io, .{ .stream_closed = key });
             },
@@ -332,7 +343,7 @@ const App = struct {
         }
     }
 
-    fn enqueue(ctx: *anyopaque, origin: commands.Context, command: commands.Command) ui.RunCtx.RunCtxError!void {
+    fn enqueue(ctx: *anyopaque, origin: commands.Context, command: commands.Command) RunCtx.RunCtxError!void {
         const self: *App = @ptrCast(@alignCast(ctx));
         var queued = try QueuedCommand.init(self.alloc, origin, command);
         errdefer queued.deinit();
@@ -340,7 +351,7 @@ const App = struct {
         if (count == 0) return error.QueueFull;
     }
 
-    fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *ui.PaneQueue) void {
+    fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *events.PaneQueue) void {
         defer self.commands.close(self.io);
         var active: ?QueuedCommand = null;
         defer if (active) |*window| window.deinit();
@@ -369,7 +380,7 @@ const App = struct {
 
                     if (window.mode == .retire) {
                         for (window.blocks) |block| {
-                            const key = ui.PaneKey.fromParts(self.alloc, window.session_id, block) catch return;
+                            const key = events.PaneKey.fromParts(self.alloc, window.session_id, block) catch return;
                             inbox.putOne(self.io, .{ .retire = key }) catch {
                                 key.deinit(self.alloc);
                                 return;
@@ -450,7 +461,7 @@ const App = struct {
         }
     }
 
-    fn tmuxCommand(self: *App, updates: *ui.PaneQueue, ctx: commands.Context, cmd: commands.Command) !void {
+    fn tmuxCommand(self: *App, updates: *events.PaneQueue, ctx: commands.Context, cmd: commands.Command) !void {
         const Actions = @import("rex/PaneActions.zig");
         const session = ctx.session_id orelse return error.MissingTarget;
         const client = try self.sessionClient(session);
@@ -486,7 +497,7 @@ const App = struct {
         }
     }
 
-    fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, session: []const u8, blocks: []const []const u8) !void {
+    fn openReaders(self: *App, updates: *events.PaneQueue, inbox: *pane_reader.Inbox, session: []const u8, blocks: []const []const u8) !void {
         for (blocks) |block_id| {
             const ticket = self.paneTicket(session, block_id) catch |err| {
                 try self.streamOpenFailed(updates, session, block_id, err);
@@ -533,8 +544,8 @@ test "failed ownership and key writes do not stop egress for another session" {
     }
     var storage: [3]QueuedCommand = undefined;
     app.commands = .init(&storage);
-    var messages: [3]ui.PaneUpdate = undefined;
-    var updates = ui.PaneQueue.init(&messages);
+    var messages: [3]events.PaneUpdate = undefined;
+    var updates = events.PaneQueue.init(&messages);
     defer {
         updates.close(io);
         while (updates.getOneUncancelable(io)) |msg| msg.deinit(alloc) else |_| {}
@@ -626,6 +637,11 @@ test "key queue copies text and reports full or closed without waiting" {
 test {
     if (@import("builtin").os.tag == .macos) _ = @import("ui/MacPane.zig");
     _ = @import("rex/PaneActions.zig");
+    _ = @import("model/tests.zig");
+    _ = @import("layout/Tiled.zig");
+    _ = @import("layout/Scrolling.zig");
+    _ = @import("ui/Animation.zig");
+    _ = @import("ui/TerminalView.zig");
     _ = @import("ui/TerminalArea.zig");
     _ = @import("ui/application_window.zig");
     _ = terminal.Emulator;

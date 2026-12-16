@@ -2,6 +2,7 @@
 //! moving a column never mutates the tiled split tree.
 const std = @import("std");
 const Self = @This();
+const Block = @import("../model/Block.zig");
 
 pub const Column = struct {
     index: usize,
@@ -22,7 +23,7 @@ pub fn init(alloc: std.mem.Allocator, count: usize) !Self {
 
 // Preserve hidden (e.g. zoomed-out) blocks too. Insert new blocks beside
 // their predecessor in split-tree order without reordering existing columns.
-pub fn restore(self: *Self, panes: anytype, old: Self, previous: @TypeOf(panes)) void {
+pub fn reconcile(self: *Self, panes: []const Block, old: *const Self, previous: []const Block) void {
     self.enabled = old.enabled;
     self.offset = old.offset;
     var n: usize = 0;
@@ -84,26 +85,6 @@ fn reveal(offset: c_int, x: c_int, width: c_int, viewport: c_int, center: bool) 
     return std.math.clamp(offset, x + width - viewport, x);
 }
 
-// Mode changes transform every pane at once. Start and finish at rest,
-// unlike directional navigation which should respond immediately.
-pub fn transitionProgress(elapsed_us: i64) f64 {
-    const t = std.math.clamp(@as(f64, @floatFromInt(elapsed_us)) / 180_000, 0, 1);
-    return t * t * (3 - 2 * t);
-}
-
-test "mode transitions ease in and out without overshooting" {
-    try std.testing.expectEqual(0, transitionProgress(-1));
-    try std.testing.expectEqual(0.5, transitionProgress(90_000));
-    try std.testing.expectEqual(1, transitionProgress(180_000));
-    try std.testing.expect(transitionProgress(8_333) < 0.01);
-    try std.testing.expect(transitionProgress(171_667) > 0.99);
-}
-
-pub fn progress(elapsed_us: i64) f64 {
-    const remaining = 1 - std.math.clamp(@as(f64, @floatFromInt(elapsed_us)) / 250_000, 0, 1);
-    return 1 - remaining * remaining * remaining;
-}
-
 test "center on entry, then reveal minimally, including oversized columns" {
     try std.testing.expectEqual(-250, reveal(0, 0, 500, 1000, true));
     try std.testing.expectEqual(250, reveal(0, 500, 500, 1000, true));
@@ -112,8 +93,6 @@ test "center on entry, then reveal minimally, including oversized columns" {
     try std.testing.expectEqual(0, reveal(500, 0, 500, 1000, false));
     try std.testing.expectEqual(500, reveal(800, 500, 1400, 1000, true));
     try std.testing.expectEqual(500, reveal(800, 500, 1400, 1000, false));
-    try std.testing.expectEqual(0, progress(0));
-    try std.testing.expectEqual(1, progress(300_000));
 }
 
 test "arrange shares one divider, leaves centered end space and keeps widths on focus" {
@@ -134,7 +113,6 @@ test "arrange shares one divider, leaves centered end space and keeps widths on 
 }
 
 test "reconcile by identity and skip hidden panes in visual order" {
-    const Pane = struct { id: []const u8 };
     var before = try init(std.testing.allocator, 3);
     defer std.testing.allocator.free(before.columns);
     before.enabled = true;
@@ -142,7 +120,7 @@ test "reconcile by identity and skip hidden panes in visual order" {
     std.mem.swap(Column, &before.columns[0], &before.columns[1]);
     var after = try init(std.testing.allocator, 3);
     defer std.testing.allocator.free(after.columns);
-    after.restore(@as([]const Pane, &.{ .{ .id = "a" }, .{ .id = "d" }, .{ .id = "b" } }), before, &.{ .{ .id = "a" }, .{ .id = "b" }, .{ .id = "c" } });
+    after.reconcile(&.{ .{ .id = "a" }, .{ .id = "d" }, .{ .id = "b" } }, &before, &.{ .{ .id = "a" }, .{ .id = "b" }, .{ .id = "c" } });
     try std.testing.expect(after.enabled);
     try std.testing.expectEqual(1.25, after.column(2).fraction);
     try std.testing.expectEqual(0, after.adjacent(2, 3, false, false).?);
