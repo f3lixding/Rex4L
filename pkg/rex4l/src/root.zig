@@ -44,14 +44,47 @@ const App = struct {
 
     fn sessionClient(self: *App, id: []const u8) !*rex.Client {
         if (self.clients.get(id)) |c| return c;
-        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        const client = try self.attachSession(id);
         errdefer client.deinit();
-        try client.startRpcReader();
-        try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = id });
         const owned = try self.alloc.dupe(u8, id);
         errdefer self.alloc.free(owned);
         try self.clients.put(self.alloc, owned, client);
         return client;
+    }
+
+    fn attachSession(self: *App, id: []const u8) !*rex.Client {
+        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        errdefer client.deinit();
+        try client.startRpcReader();
+        try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = id });
+        return client;
+    }
+
+    // Only the command worker touches the client map. The periodic check is
+    // local: healthy connections never generate a keepalive RPC.
+    fn repairConnections(self: *App, updates: *ui.PaneQueue) !void {
+        var clients = self.clients.iterator();
+        while (clients.next()) |entry| {
+            const old = entry.value_ptr.*;
+            if (!old.isDisconnected()) continue;
+            const session = entry.key_ptr.*;
+            const client = self.attachSession(session) catch |err| {
+                if (err == error.Canceled) return err;
+                // A deleted session should not be retried forever.
+                if (err == error.RexRejectedRequest) {
+                    const removed = self.clients.fetchRemove(session).?;
+                    self.alloc.free(removed.key);
+                    removed.value.deinit();
+                    return;
+                }
+                continue;
+            };
+            entry.value_ptr.* = client;
+            old.deinit();
+            const id = try self.alloc.dupe(u8, session);
+            errdefer self.alloc.free(id);
+            try updates.putOne(self.io, .{ .session_reconnected = id });
+        }
     }
 
     /// This is the entry point of the app. It does the following:
@@ -162,10 +195,23 @@ const App = struct {
     }
 
     fn watchSessions(self: *App, updates: *ui.PaneQueue) void {
-        self.followSessions(updates) catch |err| reportFailure(self.io, updates, err);
+        var delay: i64 = 1;
+        while (true) {
+            self.followSessions(updates, &delay) catch |err| {
+                if (err == error.Canceled or err == error.Closed) return;
+                // A socket read may surface cancellation as ReadFailed. Never
+                // restart discovery once the main thread has closed updates.
+                updates.putOne(self.io, .{ .failed = err }) catch return;
+                std.log.warn("Rex discovery: {s}; retrying in {d}s", .{ @errorName(err), delay });
+                self.io.sleep(.fromSeconds(delay), .awake) catch return;
+                delay = @min(15, delay * 2);
+                continue;
+            };
+            return;
+        }
     }
 
-    fn followSessions(self: *App, updates: *ui.PaneQueue) !void {
+    fn followSessions(self: *App, updates: *ui.PaneQueue, delay: *i64) !void {
         const protocol = rex.protocol;
         // Subscribe before querying the initial view. Keep RPC replies on a
         // different socket: Client.call discards interleaved unsolicited events.
@@ -180,6 +226,7 @@ const App = struct {
         try callChecked(client, protocol.SessionAttachAll, .{ .event_scope = .session });
         var previous: ?u64 = null;
         try self.discoverSessions(client, updates, &previous);
+        delay.* = 1;
 
         while (true) {
             const message = try events.receive();
@@ -254,7 +301,7 @@ const App = struct {
     }
 
     fn hasBlock(self: *App, session: []const u8, block: []const u8) !bool {
-        const client = self.clients.get(session) orelse return error.NotConnected;
+        const client = try self.sessionClient(session);
         const reply = try client.call(rex.protocol.SessionView, .{ .session_id = session });
         defer reply.deinit();
         if (reply.value.@"error") |failure| if (std.mem.eql(u8, failure.code, "not_found")) return false;
@@ -271,6 +318,18 @@ const App = struct {
         const key = try ui.PaneKey.fromParts(self.alloc, session, block);
         errdefer key.deinit(self.alloc);
         try updates.putOne(self.io, .{ .pane_failed = .{ .key = key, .err = err } });
+    }
+
+    fn streamOpenFailed(self: *App, updates: *ui.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
+        switch (err) {
+            error.Canceled, error.Closed => return err,
+            error.WebSocketClosed, error.EndOfStream, error.ReadFailed, error.WriteFailed, error.ConnectionRefused, error.ConnectionResetByPeer, error.BrokenPipe, error.FileNotFound, error.NotConnected => {
+                const key = try ui.PaneKey.fromParts(self.alloc, session, block);
+                errdefer key.deinit(self.alloc);
+                try updates.putOne(self.io, .{ .stream_closed = key });
+            },
+            else => try self.postPaneFailure(updates, session, block, err),
+        }
     }
 
     fn enqueue(ctx: *anyopaque, origin: commands.Context, command: commands.Command) ui.RunCtx.RunCtxError!void {
@@ -294,15 +353,16 @@ const App = struct {
 
             const protocol = rex.protocol;
             switch (queued.command) {
+                .check_connections => self.repairConnections(updates) catch |err| reportFailure(self.io, updates, err),
                 .open_window => |request| {
                     const window = .{ .session_id = queued.context.session_id.?, .blocks = request.blocks, .mode = request.mode };
                     if (window.mode == .verify_stream_close) {
                         for (window.blocks) |block| {
                             const exists = self.hasBlock(window.session_id, block) catch |err| {
-                                self.postPaneFailure(updates, window.session_id, block, err) catch return;
+                                self.streamOpenFailed(updates, window.session_id, block, err) catch return;
                                 continue;
                             };
-                            if (exists) self.postPaneFailure(updates, window.session_id, block, error.WebSocketClosed) catch return;
+                            if (exists) self.openReaders(updates, inbox, window.session_id, &.{block}) catch |err| reportFailure(self.io, updates, err);
                         }
                         continue;
                     }
@@ -429,15 +489,13 @@ const App = struct {
     fn openReaders(self: *App, updates: *ui.PaneQueue, inbox: *pane_reader.Inbox, session: []const u8, blocks: []const []const u8) !void {
         for (blocks) |block_id| {
             const ticket = self.paneTicket(session, block_id) catch |err| {
-                if (err == error.Canceled) return err;
-                try self.postPaneFailure(updates, session, block_id, err);
+                try self.streamOpenFailed(updates, session, block_id, err);
                 continue;
             };
             defer ticket.deinit();
 
             const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, session, block_id, ticket.value.ticket) catch |err| {
-                if (err == error.Canceled) return err;
-                try self.postPaneFailure(updates, session, block_id, err);
+                try self.streamOpenFailed(updates, session, block_id, err);
                 continue;
             };
             errdefer pane.destroy();

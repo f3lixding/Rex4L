@@ -308,8 +308,10 @@ fn stripRect(self: *Self, col: Scrolling.Column, t: c_int) PixelRect {
 fn layout(self: *Self, animate: bool, center: bool) void {
     const b = self.appearance.border;
     for (self.slots) |*slot| slot.from = slot.from.interpolate(slot.goal, self.progress);
+
     if (self.scrolling.enabled) {
         self.scrolling.arrange(self.width, b.inset(), self.slots.len, self.focus_index, center);
+
         for (self.scrolling.columns) |col| {
             if (col.index >= self.slots.len) continue;
             self.slots[col.index].goal = .{
@@ -328,15 +330,22 @@ fn layout(self: *Self, animate: bool, center: bool) void {
             };
         }
     }
+
     if (animate) for (self.slots) |slot| {
         if (std.meta.eql(slot.from, slot.goal)) continue;
+
         self.started = null;
         self.tick_count = 0;
         self.progress = 0;
-        if (self.tick_id == 0) self.tick_id = self.asWidget().addTickCallback(tick, self, null);
+
+        if (self.tick_id == 0)
+            self.tick_id = self.asWidget().addTickCallback(tick, self, null);
+
         return;
     };
+
     if (self.tick_id != 0) self.asWidget().removeTickCallback(self.tick_id);
+
     self.tick_id = 0;
     self.transitioning = false;
     self.progress = 1;
@@ -346,19 +355,24 @@ fn layout(self: *Self, animate: bool, center: bool) void {
 fn tick(_: *gtk.Widget, clock: *gdk.FrameClock, data: ?*anyopaque) callconv(.c) c_int {
     const self: *Self = @ptrCast(@alignCast(data.?));
     const now = clock.getFrameTime();
+
     if (self.started == null) self.started = now;
     const elapsed = now - self.started.?;
     self.tick_count += 1;
     self.progress = if (self.transitioning) Scrolling.transitionProgress(elapsed) else Scrolling.progress(elapsed);
     self.present();
+
     if (self.progress < 1) return 1;
+
     if (self.transitioning and self.focus_index < self.slots.len and elapsed > 0) {
         if (self.slots[self.focus_index].view) |view| {
             if (view.trace_frames) std.debug.print("frame-trace transition ticks={d} elapsed_us={d} tick_hz={d}\n", .{ self.tick_count, elapsed, @divTrunc(@as(i64, self.tick_count - 1) * 1_000_000, elapsed) });
         }
     }
+
     self.transitioning = false;
     self.tick_id = 0;
+
     return 0;
 }
 

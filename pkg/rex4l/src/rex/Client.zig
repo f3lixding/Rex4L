@@ -213,6 +213,14 @@ test "idle RPC socket answers ping without a pending call and forwards the next 
     const msg = try client.receive();
     defer msg.deinit();
     try std.testing.expectEqualStrings("1", msg.value.response.id);
+
+    // An idle peer close must wake the next waiter and mark the socket for
+    // repair before any subsequent command attempts to use its writer.
+    const close = "\x88\x00";
+    try std.testing.expectEqual(2, c.write(fds[1], close.ptr, close.len));
+    try std.testing.expectError(error.WebSocketClosed, client.receive());
+    try std.testing.expect(client.isDisconnected());
+    try std.testing.expectError(error.NotConnected, client.send(protocol.ServerVersion, .{}));
 }
 
 test "client starts disconnected" {

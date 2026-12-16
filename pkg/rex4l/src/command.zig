@@ -24,6 +24,7 @@ pub const Command = union(enum) {
     send_key: @import("rex/protocol.zig").KeyEvent,
     resize_terminal: Size,
     open_window: WindowRequest,
+    check_connections,
 
     pane_focus: Direction,
     pane_select: Target,
@@ -104,6 +105,7 @@ pub const Command = union(enum) {
             .send_key,
             .resize_terminal,
             .open_window,
+            .check_connections,
             .pane_move,
             .pane_swap,
             .pane_resize,

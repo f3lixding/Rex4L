@@ -23,6 +23,7 @@ pub const PaneUpdate = union(enum) {
     /// Updated session list and block layouts from the server.
     sessions: SessionOverview,
     select_window: []const u8,
+    session_reconnected: []const u8,
     /// The server confirmed that the block closed.
     block_closed: PaneKey,
     /// The data socket closed; the block may still exist on the server.
@@ -49,7 +50,7 @@ pub const PaneUpdate = union(enum) {
         switch (self) {
             .block_closed, .stream_closed => |key| key.deinit(alloc),
             .snapshot => |snapshot| alloc.free(snapshot.storage),
-            .select_window => |id| alloc.free(id),
+            .select_window, .session_reconnected => |id| alloc.free(id),
             .sessions => |overview| {
                 var owned = overview;
                 owned.deinit();
@@ -77,6 +78,8 @@ pub fn run(run_ctx: RunCtx, appearance: *const Appearance, io: std.Io, alloc: st
     // Drain the local handoff queue on the GTK thread; network I/O stays on the worker.
     const source = glib.timeoutAdd(2, drain, &ctx);
     defer _ = glib.Source.remove(source);
+    const recovery = glib.timeoutAdd(2000, recover, &ctx);
+    defer _ = glib.Source.remove(recovery);
 
     _ = app.as(gio.Application).run(0, null);
 }
@@ -88,6 +91,14 @@ fn activate(application: *gtk.Application, ctx: *UiContext) callconv(.c) void {
     }
     const window = MainWindow.new(application, ctx.appearance);
     window.present();
+}
+
+fn recover(data: ?*anyopaque) callconv(.c) c_int {
+    const ctx: *UiContext = @ptrCast(@alignCast(data orelse return 0));
+    ctx.run_ctx.dispatch(.{}, .check_connections) catch return 1;
+    const window = gobject.ext.cast(MainWindow, ctx.app.getActiveWindow() orelse return 1) orelse return 1;
+    window.retryStreams();
+    return 1;
 }
 
 fn drain(data: ?*anyopaque) callconv(.c) c_int {
@@ -107,9 +118,9 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         switch (update) {
             .select_window => |id| window.selectCreated(id) catch |err| window.showError(err),
             .block_closed => |key| window.blockClosed(key),
-            // The data socket can close before block_closed arrives on control.
-            // Don't turn an intentional removal into a transport error.
-            .stream_closed => |key| if (window.isActivePane(key)) ctx.run_ctx.dispatch(.{ .session_id = key.session() }, .{ .open_window = .{ .blocks = &.{key.block()}, .mode = .verify_stream_close } }) catch |err| window.showError(err),
+            .session_reconnected => |id| window.sessionReconnected(id),
+            // Delay retries: block_closed can arrive later on the control socket.
+            .stream_closed => |key| window.streamClosed(key),
             .sessions => |overview| window.showSessions(ctx.alloc, ctx.run_ctx, overview) catch |err| window.showError(err),
             .snapshot => |s| window.showTerminal(ctx.io, ctx.alloc, ctx.run_ctx, s.bytes, s.session_id, s.block_id) catch |err| window.showError(err),
             .output => |out| if (window.terminal(out.key)) |t| {

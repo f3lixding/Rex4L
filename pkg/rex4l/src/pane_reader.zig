@@ -208,7 +208,10 @@ pub const Pane = struct {
         self.reply = null;
         const key = try ui.PaneKey.init(self.alloc, self.ids, self.session_len);
         errdefer key.deinit(self.alloc);
-        try self.pending.append(self.alloc, if (err == error.WebSocketClosed) .{ .stream_closed = key } else .{ .pane_failed = .{ .key = key, .err = err } });
+        try self.pending.append(self.alloc, switch (err) {
+            error.WebSocketClosed, error.EndOfStream, error.ConnectionResetByPeer, error.BrokenPipe, error.WriteFailed, error.ReadFailed => .{ .stream_closed = key },
+            else => .{ .pane_failed = .{ .key = key, .err = err } },
+        });
     }
 };
 
@@ -247,7 +250,14 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *ui.PaneQueue) 
 
                 .add => |pane| {
                     errdefer pane.destroy();
-                    try panes.append(alloc, pane);
+                    // A replacement snapshot supersedes the old stream, even if
+                    // the data socket survived a control reconnect. Never mix them.
+                    for (panes.items, 0..) |old, i| {
+                        if (old.session_len != pane.session_len or !std.mem.eql(u8, old.ids, pane.ids)) continue;
+                        old.destroy();
+                        panes.items[i] = pane;
+                        break;
+                    } else try panes.append(alloc, pane);
                 },
             }
         }

@@ -27,7 +27,12 @@ pub const MainWindow = extern struct {
     windows: ?*SessionSidebar.WindowRow,
     context: ?*Context,
 
-    const Context = struct { alloc: std.mem.Allocator, run_ctx: RunCtx, pending: ?[]const u8 = null, retired: std.ArrayList(@import("PaneKey.zig")) = .empty };
+    const Context = struct {
+        alloc: std.mem.Allocator,
+        run_ctx: RunCtx,
+        pending: ?[]const u8 = null,
+        retired: std.ArrayList(@import("PaneKey.zig")) = .empty,
+    };
 
     pub const Class = extern struct {
         pub const Instance = Self;
@@ -73,6 +78,7 @@ pub const MainWindow = extern struct {
             self.context = ctx;
             gobject.ext.as(gobject.Object, self).setDataFull("rex4l-window-context", ctx, destroyContext);
         }
+
         // This is the new sidebar to be built from the new info fetched
         // For the duration of this function, there exists two sets of `WindowRow`
         var sidebar = try SessionSidebar.new(alloc, model, .{
@@ -91,6 +97,7 @@ pub const MainWindow = extern struct {
                 ctx.pending = null;
             }
         }
+
         // Plan removals before transferring any state (allocation may fail).
         const start = ctx.retired.items.len;
         {
@@ -111,6 +118,7 @@ pub const MainWindow = extern struct {
             var new_rows = sidebar.windows;
             while (new_rows) |row| : (new_rows = row.next) {
                 if (!std.mem.eql(u8, old.session_id, row.session_id) or !std.mem.eql(u8, old.window_id, row.window_id)) continue;
+                row.renew_ownership = old.renew_ownership;
                 if (!sameLayout(old, row) or old.area == null) {
                     row.scrolling.restore(row.panes, if (old.area) |area| area.scrolling else old.scrolling, old.panes);
                     break;
@@ -208,6 +216,34 @@ pub const MainWindow = extern struct {
         }
     }
 
+    pub fn sessionReconnected(self: *Self, session: []const u8) void {
+        var rows = self.windows;
+        while (rows) |row| : (rows = row.next) {
+            if (!std.mem.eql(u8, session, row.session_id)) continue;
+            // Fresh data tickets belong to the newly attached control client.
+            @memset(row.subscribed, false);
+            @memset(row.retry_stream, false);
+            row.renew_ownership = row == self.active_window;
+        }
+    }
+
+    pub fn streamClosed(self: *Self, key: @import("PaneKey.zig")) void {
+        const loc = findPane(self.windows, key.session(), key.block()) orelse return;
+        loc.row.retry_stream[loc.index] = true;
+    }
+
+    pub fn retryStreams(self: *Self) void {
+        const ctx = self.context orelse return;
+        var rows = self.windows;
+        while (rows) |row| : (rows = row.next) {
+            for (row.panes, row.retry_stream, row.closed) |pane, *retry, closed| {
+                if (!retry.* or closed) continue;
+                ctx.run_ctx.dispatch(.{ .session_id = row.session_id }, .{ .open_window = .{ .blocks = &.{pane.id}, .mode = .verify_stream_close } }) catch return;
+                retry.* = false;
+            }
+        }
+    }
+
     pub fn subscribeNext(self: *Self) void {
         const ctx = self.context orelse return;
         while (ctx.retired.getLastOrNull()) |id| {
@@ -216,6 +252,11 @@ pub const MainWindow = extern struct {
         }
         var cursor = self.windows;
         while (cursor) |row| : (cursor = row.next) {
+            if (row.renew_ownership) {
+                // Don't steal ownership from a client that took over while disconnected.
+                if (row == self.active_window) self.request(row, .request) catch return;
+                row.renew_ownership = false;
+            }
             for (row.subscribed, row.closed) |sub, closed| {
                 if (!sub and !closed) break;
             } else continue;
@@ -347,6 +388,7 @@ pub const MainWindow = extern struct {
             const dest = findPane(rows, old.session_id, pane.id) orelse continue;
             dest.row.closed[dest.index] = old.closed[i];
             dest.row.subscribed[dest.index] = old.subscribed[i];
+            dest.row.retry_stream[dest.index] = old.retry_stream[i];
             dest.row.replicas[dest.index] = old.replicas[i];
             old.replicas[i] = null;
         }
@@ -403,7 +445,24 @@ pub const MainWindow = extern struct {
         const dest = findPane(self.windows, session_id, block_id) orelse return;
         const row = dest.row;
         const index = dest.index;
-        if (row.closed[index] or row.replicas[index] != null) return;
+        if (row.closed[index]) return;
+        row.retry_stream[index] = false;
+        if (row.replicas[index]) |cached| {
+            // Atomically replace stale terminal state, keeping the shared replica
+            // and the GTK widgets (including their focus and layout) alive.
+            const next = try @import("../terminal/Emulator.zig").initFromSnapshot(io, alloc, snapshot);
+            cached.emulator.deinit();
+            cached.emulator = next;
+            if (index < row.visible_count) if (row.area) |area| {
+                area.slots[index].last_size = null;
+                if (area.slots[index].view) |v| {
+                    v.pane_scale = 0;
+                    v.didResize();
+                }
+            };
+            if (row == self.active_window) self.status.as(gtk.Widget).setVisible(0);
+            return;
+        }
 
         const rep = try @import("Replica.zig").new(io, alloc, snapshot);
         row.replicas[index] = rep;
@@ -444,6 +503,9 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     var row: SessionSidebar.WindowRow = undefined;
     var subscribed = [_]bool{true};
     row.subscribed = &subscribed;
+    var retry = [_]bool{false};
+    row.retry_stream = &retry;
+    row.area = null;
     var closed = [_]bool{false};
     row.closed = &closed;
     row.next = null;
@@ -476,6 +538,8 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     var replicas = [_]?*Replica{ null, null };
     split.replicas = &replicas;
     split.subscribed = &flags;
+    var retry_split = [_]bool{ false, false };
+    split.retry_stream = &retry_split;
     var closed_split = [_]bool{ false, false };
     split.closed = &closed_split;
     MainWindow.preservePanes(&row, &split);
@@ -484,6 +548,13 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     try std.testing.expect(!flags[0] and flags[1]);
     try std.testing.expect(window.terminal(key).?.replica == t.replica);
     try std.testing.expect(cached[0] == null);
+    window.streamClosed(key);
+    try std.testing.expect(retry_split[1]);
+    window.sessionReconnected("s");
+    try std.testing.expect(!flags[1] and !retry_split[1]);
+    try window.showTerminal(io, alloc, undefined, bytes.written(), "s", "p");
+    try std.testing.expect(window.terminal(key).?.replica == t.replica);
+    try std.testing.expectEqual(@as(u16, 12), t.replica.emulator.terminal.cols);
 }
 // Sidebar rows are linked in reverse server order. Tab numbers are zero-based
 // within a session and navigation wraps without crossing session boundaries.

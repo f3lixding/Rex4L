@@ -24,6 +24,8 @@ pub const WindowRow = struct {
     next: ?*WindowRow = null,
     area: ?*@import("TerminalArea.zig") = null,
     subscribed: []bool,
+    retry_stream: []bool,
+    renew_ownership: bool = false,
     closed: []bool,
     replicas: []?*@import("Replica.zig"),
     panes: []const Pane,
@@ -147,9 +149,11 @@ fn appendWindow(alloc: std.mem.Allocator, rows: *gtk.Box, session_id: []const u8
     @memset(replicas, null);
     const subscribed = try a.alloc(bool, panes.items.len);
     @memset(subscribed, false);
+    const retry_stream = try a.alloc(bool, panes.items.len);
+    @memset(retry_stream, false);
     const closed = try a.alloc(bool, panes.items.len);
     @memset(closed, false);
-    row.* = .{ .scrolling = try .init(a, panes.items.len), .window_label = title, .closed = closed, .subscribed = subscribed, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
+    row.* = .{ .scrolling = try .init(a, panes.items.len), .window_label = title, .closed = closed, .subscribed = subscribed, .retry_stream = retry_stream, .visible_count = visible_count, .replicas = replicas, .session_id = session, .window_id = window, .panes = panes.items, .focus_index = focus_index, .button = button, .activate = activate, .arena = arena };
     button.as(gobject.Object).setDataFull("rex4l-window-row", row, destroyRow);
     _ = gtk.Button.signals.clicked.connect(button, *WindowRow, clicked, row, .{});
     rows.append(button.as(gtk.Widget));
