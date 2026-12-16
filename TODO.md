@@ -1,4 +1,5 @@
-# TODO: Connect Rex4L to one Rex terminal
+# TODO
+## Renderer
 - [ ] Go through rex4l changes for integrating ghostty renderer
 
 ## Ingress 
@@ -10,21 +11,26 @@
 - [ ] Mode input window / debounce
 
 ## sidebar / tabs
-- [ ] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 - [ ] Cosmetic changes
 
 ## Displays
-- [ ] Scrolling tiles
+- [ ] Application window corner radius
+- [ ] Customizable backgrounds (picture, opacity)
+- [ ] Static snapshots
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
-- [ ] Application window corner radius
-- [ ] Static snapshots
 
 ## Command Palette
 - [ ] Get a list of support commands
-- [ ] Auto filtering
+
+## Session picker
+- [ ] Connection to remote sessions
+- [ ] Persist state of the remote sessions 
 
 # DONE
+- [x] Auto filtering
+- [x] Key handling (active selection should have an impact on what gets displayed in the terminal area)
+- [x] Scrolling tiles
 - [x] Codify config data structure
 - [x] Highlight active pane
 - [x] Full nerd font support
