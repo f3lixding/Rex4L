@@ -29,6 +29,12 @@ In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type 
 
 An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
 
+## Status line
+
+The bottom line shows the local `user@machine`, the active session name and its first four windows in server order. `*` marks the active window when it is among those four. `+N` counts additional windows.
+
+Press the Rex leader (default **Ctrl+B**), release it, then press **w**, or click the window list. The full list opens directly above the line. Scroll with the mouse or move with **j/k** or **↓/↑**. Click a window or press **Enter** to switch. **Esc** closes the list without switching. Explicit Rex bindings take precedence.
+
 ## SessionPicker
 
 Press **Ctrl+T** (no leader) to hide or show the session and window list, or choose **Toggle SessionPicker** in the command palette. Explicit terminal bindings take precedence.

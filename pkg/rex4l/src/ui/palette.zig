@@ -24,6 +24,7 @@ pub const items = [_]Item{
     .{ .title = "Rename Session…", .command = .prompt_session_rename },
     .{ .title = "Next Session", .command = .{ .session_select = .next } },
     .{ .title = "Previous Session", .command = .{ .session_select = .previous } },
+    .{ .title = "List Windows…", .keywords = "switch tab status line", .command = .window_pick },
     .{ .title = "New Window", .keywords = "tab create new-window", .command = .window_new },
     .{ .title = "Rename Window…", .keywords = "tab", .command = .prompt_window_rename },
     .{ .title = "Next Window", .keywords = "tab", .command = .{ .window_select = .next } },

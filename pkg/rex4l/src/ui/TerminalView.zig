@@ -379,6 +379,7 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
         .pane_focus, .pane_select, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
 
         .window_select => |target| try win.selectWindow(target),
+        .window_pick => win.pickWindow(),
 
         .session_select => |target| try win.selectSession(target),
         .session_picker_toggle => win.toggleSessionPicker(),

@@ -5,6 +5,7 @@ const TerminalView = @import("TerminalView.zig");
 const Appearance = @import("../config.zig").Appearance;
 const TerminalArea = @import("TerminalArea.zig");
 const SessionPicker = @import("SessionPicker.zig");
+const StatusLine = @import("StatusLine.zig");
 const gdk = @import("gdk");
 const commands = @import("../command.zig");
 const AppState = @import("../model/AppState.zig");
@@ -28,6 +29,7 @@ pub const MainWindow = extern struct {
     const Context = struct {
         alloc: std.mem.Allocator,
         subscriptions: Subscriptions,
+        status_line: StatusLine = undefined,
         session_picker: ?SessionPicker = null,
         session_picker_hidden: bool,
         areas: std.ArrayList(*TerminalArea) = .empty,
@@ -63,7 +65,12 @@ pub const MainWindow = extern struct {
         self.layout.append(self.content.as(gtk.Widget));
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
-        window.setChild(self.overlay.as(gtk.Widget));
+        self.overlay.as(gtk.Widget).setVexpand(1);
+        ctx.status_line.init(self);
+        const root = gtk.Box.new(.vertical, 0);
+        root.append(self.overlay.as(gtk.Widget));
+        root.append(ctx.status_line.bar.as(gtk.Widget));
+        window.setChild(root.as(gtk.Widget));
         // Bubble unhandled keys so the picker also works without a focused terminal.
         const keys = gtk.EventControllerKey.new();
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
@@ -73,6 +80,7 @@ pub const MainWindow = extern struct {
 
     fn destroyContext(data: ?*anyopaque) callconv(.c) void {
         const ctx: *Context = @ptrCast(@alignCast(data orelse return));
+        ctx.status_line.clearHighlight();
         for (ctx.areas.items) |area| area.asWidget().as(gobject.Object).unref();
         ctx.areas.deinit(ctx.alloc);
         ctx.alloc.destroy(ctx);
@@ -130,6 +138,7 @@ pub const MainWindow = extern struct {
 
     pub fn showSessions(self: *Self) !void {
         self.pruneAreas();
+        self.context.status_line.refresh();
         const picker = try SessionPicker.new(self.state, .{ .context = self, .callback = activateWindow });
         defer picker.widget.as(gobject.Object).unref();
         picker.widget.setVisible(@intFromBool(!self.context.session_picker_hidden));
@@ -153,14 +162,24 @@ pub const MainWindow = extern struct {
         self.openWindow(window, true) catch |err| self.showError(err);
     }
 
+    pub fn pickWindow(self: *Self) void {
+        self.context.status_line.open();
+    }
+
     pub fn showOverlay(self: *Self, widget: *gtk.Widget) void {
+        self.context.status_line.bar.as(gtk.Widget).setSensitive(0);
         self.layout.as(gtk.Widget).setSensitive(0);
         self.overlay.addOverlay(widget);
     }
 
     pub fn dismissOverlay(self: *Self, widget: *gtk.Widget) void {
         self.overlay.removeOverlay(widget);
+        self.context.status_line.bar.as(gtk.Widget).setSensitive(1);
         self.layout.as(gtk.Widget).setSensitive(1);
+        self.focusTerminal();
+    }
+
+    pub fn focusTerminal(self: *Self) void {
         if (self.terminal_area) |area| restoreFocus(area);
     }
 
@@ -220,6 +239,7 @@ pub const MainWindow = extern struct {
         for (area.slots) |slot| if (slot.view) |v| v.setSelected(true);
         self.terminal_area = area;
         self.state.active_window = window;
+        self.context.status_line.refresh();
         if (self.context.session_picker) |picker| picker.setActive(window);
         self.status.setText(if (area.slots.len == 0) "No terminals in this window" else "Loading terminals…");
         self.status.as(gtk.Widget).setVisible(@intFromBool(area.slots.len == 0 and self.displayed == area));
