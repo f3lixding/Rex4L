@@ -80,6 +80,15 @@ Rex4L evaluates the file independently using system Lua 5.4+ (`lua` via pkg-conf
 
 ## Terminal fonts
 
+Use **Super** (**Command** on macOS) with the following keys to zoom by one point:
+
+| Scope | Increase | Decrease |
+| --- | --- | --- |
+| Active pane | Super+= or Super++ | Super+- |
+| All panes | Shift+Super+= or Shift+Super++ | Shift+Super+- |
+
+Use the unshifted `=` key for the active pane on keyboards where `+` requires Shift. Global zoom preserves individual size differences within the size limits, includes other windows and sessions, and changes the starting size for new panes. Zoom lasts until Rex4L exits; it does not edit `init.lua`.
+
 Set terminal fonts in the same `init.lua` and restart Rex4L. Use installed family names, not filenames. A list specifies fallbacks in order.
 
 ```lua

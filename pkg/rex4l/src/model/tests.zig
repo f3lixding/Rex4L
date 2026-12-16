@@ -39,6 +39,37 @@ fn reconcile(state: *AppState, windows: []const View.Window) !void {
     try state.reconcile(.{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) });
 }
 
+test "pane zoom follows block identity and global zoom includes hidden and future panes" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    state.default_font_size = 12.5;
+    try reconcile(&state, &.{single});
+    state.zoom(state.locate("s", "p").?, .active, 1);
+    const other: View.Window = .{
+        .window_id = "other",
+        .layers = &.{.{
+            .layout = .{ .rect = rect, .block_id = "hidden" },
+            .blocks = &.{.{ .block_id = "hidden", .creator_name = "com.superlogical.terminal" }},
+        }},
+    };
+    try reconcile(&state, &.{ split, other });
+    const p = state.locate("s", "p").?;
+    const sibling = state.locate("s", "sibling").?;
+    try expect(p.block().font_size == 13.5 and sibling.block().font_size == 12.5);
+    state.zoom(p, .all, -1);
+    const hidden = state.locate("s", "hidden").?;
+    try expect(hidden.window != state.active_window and hidden.block().font_size == 11.5);
+    try expect(p.block().font_size == 12.5 and sibling.block().font_size == 11.5);
+    try reconcile(&state, &.{single});
+    try reconcile(&state, &.{split});
+    try expect(state.locate("s", "sibling").?.block().font_size == 11.5);
+    const current = state.locate("s", "p").?;
+    state.zoom(current, .active, -200);
+    try expect(current.block().font_size == 1);
+    state.zoom(current, .all, 200);
+    try expect(current.block().font_size == 128 and state.default_font_size == 128);
+}
+
 test "adding a sibling preserves a hidden pane's subscription, replica, and queued output destination" {
     const io = std.testing.io;
     const vt = @import("ghostty-vt");

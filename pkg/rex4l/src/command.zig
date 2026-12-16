@@ -18,6 +18,7 @@ pub const Context = struct {
 
 pub const OpenMode = enum { subscribe, retire, verify_stream_close, request, take };
 pub const WindowRequest = struct { blocks: []const []const u8, mode: OpenMode };
+pub const FontScope = enum { active, all };
 pub const Size = struct { columns: u16, rows: u16, cell_width_px: u16, cell_height_px: u16 };
 
 pub const Command = union(enum) {
@@ -95,8 +96,8 @@ pub const Command = union(enum) {
     input_cancel,
     app_toggle_fullscreen,
     app_quit,
-    font_increase,
-    font_decrease,
+    font_increase: FontScope,
+    font_decrease: FontScope,
     font_reset,
 
     /// First handler, not necessarily the only one (e.g. paste reads GTK first).

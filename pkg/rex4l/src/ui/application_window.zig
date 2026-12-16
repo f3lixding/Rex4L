@@ -174,6 +174,22 @@ pub const MainWindow = extern struct {
         return (self.state.active_window orelse return error.NotReady).window_id;
     }
 
+    pub fn zoom(self: *Self, view: *TerminalView, scope: commands.FontScope, delta: f32) !void {
+        const origin = self.state.locate(view.session_id, view.block_id) orelse return error.NotReady;
+        self.state.zoom(origin, scope, delta);
+        for (self.context.areas.items) |area| {
+            if (scope == .active and area.window != origin.window) continue;
+            for (area.slots, area.window.visible()) |slot, block| {
+                const v = slot.view orelse continue;
+                if (v.font_size == block.font_size) continue;
+                v.font_size = block.font_size;
+                v.pane_scale = 0; // Rebuild the font grid even if the display scale is unchanged.
+                v.didResize();
+            }
+        }
+        if (self.terminal_area) |area| area.refresh();
+    }
+
     pub fn navigatePane(self: *Self, origin: commands.Context, cmd: commands.Command) !void {
         const area = self.terminal_area orelse return error.NotReady;
         try area.navigate(origin, cmd);
@@ -213,8 +229,8 @@ pub const MainWindow = extern struct {
     }
 
     fn install(self: *Self, area: *TerminalArea, index: usize) !void {
-        const block = area.window.visible()[index];
-        const view = try TerminalView.new(self.context.alloc, self.context.subscriptions.run_ctx, &self.appearance.font, block.replica.?, area.window.session_id, block.id);
+        const block = &area.window.visible()[index];
+        const view = try TerminalView.new(self.context.alloc, self.context.subscriptions.run_ctx, &self.appearance.font, area.window.session_id, block);
         area.install(index, view);
         self.status.as(gtk.Widget).setVisible(0);
     }

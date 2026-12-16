@@ -17,6 +17,7 @@ active_window: ?*Window = null,
 pending: ?[]const u8 = null,
 retired: std.ArrayList(PaneKey) = .empty,
 loaded: bool = false,
+default_font_size: f32 = (@import("../Font.zig"){}).size,
 
 /// Changes borrow the model and update payload until the next update.
 pub const Change = union(enum) {
@@ -108,6 +109,18 @@ pub fn locate(self: *const Self, session_id: []const u8, block_id: []const u8) ?
     return null;
 }
 
+pub fn zoom(self: *Self, origin: Location, scope: commands.FontScope, delta: f32) void {
+    if (scope == .active) {
+        const block = origin.block();
+        block.font_size = std.math.clamp(block.font_size + delta, 1, 128);
+        return;
+    }
+    self.default_font_size = std.math.clamp(self.default_font_size + delta, 1, 128);
+    for (self.sessions.items) |session| for (session.windows.items) |window| {
+        for (window.tiled.blocks) |*block| block.font_size = std.math.clamp(block.font_size + delta, 1, 128);
+    };
+}
+
 pub fn lookup(self: *const Self, key: PaneKey) ?Location {
     return self.locate(key.session(), key.block());
 }
@@ -194,9 +207,12 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
         }
         // A block may have moved to a different window in this session.
         for (window.tiled.blocks) |*block| {
-            if (self.locate(session.id, block.id)) |old| block.inherit(old.block());
+            if (self.locate(session.id, block.id)) |old| {
+                block.inherit(old.block());
+            } else block.font_size = self.default_font_size;
         }
     };
+    next.default_font_size = self.default_font_size;
     next.loaded = true;
     self.deinit();
     self.* = next;

@@ -187,6 +187,7 @@ const App = struct {
         // Only the main thread owns the model. Workers exchange queue messages,
         // never references to sessions, windows or terminal replicas.
         var state = @import("model/AppState.zig").init(self.alloc);
+        state.default_font_size = self.config.appearance.font.size;
         defer state.deinit();
         ui.run(&state, self.runCtx(), &self.config.appearance, self.io, self.alloc, &updates);
     }

@@ -40,12 +40,12 @@ run_ctx: RunCtx,
 session_id: []const u8,
 block_id: []const u8,
 
-pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../Font.zig"), replica: *Replica, session_id: []const u8, block_id: []const u8) !*Self {
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../Font.zig"), session_id: []const u8, source: *const @import("../model/Block.zig")) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const session = try alloc.dupe(u8, session_id);
     errdefer alloc.free(session);
-    const block = try alloc.dupe(u8, block_id);
+    const block = try alloc.dupe(u8, source.id);
     errdefer alloc.free(block);
 
     if (gpu == null) {
@@ -55,8 +55,8 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../F
     self.* = .{
         .surface = renderer.RenderSurface.new(),
         .trace_frames = if (glib.getenv("REX4L_TRACE_FRAMES")) |v| std.mem.eql(u8, std.mem.span(v), "1") else false,
-        .replica = replica.ref(),
-        .font_size = font.size,
+        .replica = source.replica.?.ref(),
+        .font_size = source.font_size,
         .run_ctx = run_ctx,
         .session_id = session,
         .block_id = block,
@@ -382,6 +382,8 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
 
         .session_select => |target| try win.selectSession(target),
         .session_picker_toggle => win.toggleSessionPicker(),
+        .font_increase => |scope| try win.zoom(self, scope, 1),
+        .font_decrease => |scope| try win.zoom(self, scope, -1),
 
         .palette_open,
         .prompt_window_rename,
