@@ -11,20 +11,25 @@ pub const Matcher = struct {
     // Match the produced character rather than assuming ':' lives on Shift+;
     // in every keyboard layout. An explicit binding always wins.
     pub fn pressKey(self: *Matcher, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
+        return self.pressKeyForOs(@import("builtin").os.tag, bindings, chord, codepoint);
+    }
+
+    fn pressKeyForOs(self: *Matcher, comptime os: std.Target.Os.Tag, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
         const leader = self.prefix.len == 0 and eql(u8, self.mode, "tmux");
         const normal = self.prefix.len == 0 and self.mode.len == 0;
         const result = self.press(bindings, chord);
         if (result != .pass or chord.alt) return result;
-        if (chord.super) {
-            if (!normal or chord.ctrl or chord.key != .character) return .pass;
+        const zoom_modifier = if (os == .linux) chord.ctrl and !chord.super else chord.super and !chord.ctrl;
+        if (normal and zoom_modifier and chord.key == .character) {
             const scope: commands.FontScope = if (chord.shift) .all else .active;
             // Use the base key: Shift+= produces '+' and Shift+- produces '_'.
-            return switch (chord.key.character) {
-                '=', '+' => .{ .command = .{ .font_increase = scope } },
-                '-' => .{ .command = .{ .font_decrease = scope } },
-                else => .pass,
-            };
+            switch (chord.key.character) {
+                '=', '+' => return .{ .command = .{ .font_increase = scope } },
+                '-' => return .{ .command = .{ .font_decrease = scope } },
+                else => {},
+            }
         }
+        if (chord.super) return .pass;
         if (normal and chord.isSessionPickerToggle()) return .{ .command = .session_picker_toggle };
         if (normal and chord.ctrl and !chord.shift and chord.key == .character and chord.key.character == 'b') {
             for (bindings) |b| {
@@ -222,20 +227,25 @@ fn action(b: Wire.Binding) ?commands.Command {
     return null;
 }
 
-test "Super zoom uses Shift for scope and respects explicit shortcuts and modes" {
-    var matcher: Matcher = .{};
-    for ([_][]const u8{ "super+=", "super++", "cmd++" }) |key| {
-        try std.testing.expect(matcher.pressKey(&.{}, Chord.parse(key).?, '+').command.font_increase == .active);
+test "zoom uses Ctrl on Linux and Command on macOS, with Shift for all panes" {
+    inline for (.{ std.Target.Os.Tag.linux, std.Target.Os.Tag.macos }) |os| {
+        const mod = if (os == .linux) "ctrl+" else "cmd+";
+        const other = if (os == .linux) "super+-" else "ctrl+-";
+        var matcher: Matcher = .{};
+        const minus = Chord.parse(mod ++ "-").?;
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse(mod ++ "=").?, '=').command.font_increase == .active);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse(mod ++ "+").?, '+').command.font_increase == .active);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, minus, '-').command.font_decrease == .active);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("shift+" ++ mod ++ "=").?, '+').command.font_increase == .all);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("shift+" ++ mod ++ "-").?, '_').command.font_decrease == .all);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse(other).?, '-') == .pass);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("ctrl+super+-").?, '-') == .pass);
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("ctrl+t").?, 't').command == .session_picker_toggle);
+        const override = Binding{ .mode = "", .keys = &.{minus}, .command = .window_new, .once = false };
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{override}, minus, '-').command == .window_new);
+        matcher = .{ .mode = "tmux", .once = true };
+        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, minus, '-') == .pass);
     }
-    const minus = Chord.parse("super+-").?;
-    try std.testing.expect(matcher.pressKey(&.{}, minus, '-').command.font_decrease == .active);
-    try std.testing.expect(matcher.pressKey(&.{}, Chord.parse("shift+super+=").?, '+').command.font_increase == .all);
-    try std.testing.expect(matcher.pressKey(&.{}, Chord.parse("shift+super+-").?, '_').command.font_decrease == .all);
-    try std.testing.expect(matcher.pressKey(&.{}, Chord.parse("ctrl+super+-").?, '-') == .pass);
-    const override = Binding{ .mode = "", .keys = &.{minus}, .command = .window_new, .once = false };
-    try std.testing.expect(matcher.pressKey(&.{override}, minus, '-').command == .window_new);
-    matcher = .{ .mode = "tmux", .once = true };
-    try std.testing.expect(matcher.pressKey(&.{}, minus, '-') == .pass);
 }
 
 test "Ctrl+T toggles the session picker only as an unbound normal shortcut" {
