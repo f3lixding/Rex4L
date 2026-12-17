@@ -52,6 +52,7 @@ pub const MainWindow = extern struct {
         gobject.ext.as(gobject.Object, self).setDataFull("rex4l-window-context", ctx, destroyContext);
         const window = gobject.ext.as(gtk.Window, self);
         window.setTitle("Rex4L");
+        window.setDecorated(@intFromBool(appearance.window_decorations));
         window.setDefaultSize(800, 600);
 
         self.appearance = appearance;

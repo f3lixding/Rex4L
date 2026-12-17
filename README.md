@@ -70,6 +70,16 @@ For finer control, set `css_file` to an absolute path or a path relative to `ini
 .rex-status-line .overflow { color: #ffffff; }
 ```
 
+## Window title bar
+
+The native title bar and window controls are hidden by default. To show them, add this to your Rex `init.lua` and restart Rex4L:
+
+```lua
+if rex4l then rex4l.window_decorations = true end
+```
+
+Set it to `false` to hide them again. This setting does not affect the Rex4L status line.
+
 ## SessionPicker
 
 Press **Ctrl+T** (no leader) to hide or show the session and window list, or choose **Toggle SessionPicker** in the command palette. Explicit terminal bindings take precedence.

@@ -9,6 +9,7 @@ appearance: Appearance = .{},
 pub const Appearance = struct {
     font: @import("Font.zig") = .{},
     session_picker_hidden: bool = false,
+    window_decorations: bool = false,
     status_line: StatusLine = .{},
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
@@ -76,7 +77,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 15, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 16, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -111,6 +112,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
             try std.fmt.bufPrintSentinel(&status.css_path, "{s}", .{name}, 0);
         status.css_len = css.len;
     }
+    config.appearance.window_decorations = lua_toboolean(L, 16) != 0;
     return config;
 }
 
@@ -171,6 +173,13 @@ test "font options retain family order, fractional points and relative metrics" 
         defer std.testing.allocator.free(src);
         try std.testing.expectError(error.InvalidLuaConfig, evaluate(src, "init.lua"));
     }
+}
+
+test "native window decorations are opt-in and require a boolean" {
+    try std.testing.expect(!(try evaluate("", "init.lua")).appearance.window_decorations);
+    try std.testing.expect((try evaluate("rex4l.window_decorations = true", "init.lua")).appearance.window_decorations);
+    try std.testing.expect(!(try evaluate("rex4l.window_decorations = false", "init.lua")).appearance.window_decorations);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.window_decorations = 'false'", "init.lua"));
 }
 
 test "session picker starts visible unless explicitly hidden" {
