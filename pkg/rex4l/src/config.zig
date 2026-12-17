@@ -17,11 +17,11 @@ pub const Appearance = struct {
 pub const StatusLine = struct {
     pub const Position = enum { top, bottom, left, right };
     position: Position = .bottom,
-    thickness: c_int = 28,
+    thickness: c_int = 34,
     font_size: c_int = 13,
     accent: [7]u8 = "#ffb86c".*,
-    background: [7]u8 = "#262626".*,
-    segment: [7]u8 = "#3a3a3a".*,
+    background: [7]u8 = "#191a1d".*,
+    segment: [7]u8 = "#292b30".*,
     css_path: [std.Io.Dir.max_path_bytes]u8 = undefined,
     css_len: usize = 0,
 
@@ -135,7 +135,7 @@ extern fn lua_tolstring(*State, c_int, ?*usize) ?[*:0]const u8;
 
 test "status line defaults, edge aliases, theme and relative stylesheet" {
     const defaults = (try evaluate("", "init.lua")).appearance.status_line;
-    try std.testing.expect(defaults.position == .bottom and defaults.thickness == 28 and defaults.cssFile() == null);
+    try std.testing.expect(defaults.position == .bottom and defaults.thickness == 34 and defaults.cssFile() == null);
     try std.testing.expectEqualStrings("#ffb86c", &defaults.accent);
     const status = (try evaluate(
         \\rex4l.set_status_line { position='up', height=32, font_size=15, accent='#112233',

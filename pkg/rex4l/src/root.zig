@@ -642,6 +642,7 @@ test {
     _ = @import("layout/Tiled.zig");
     _ = @import("layout/Scrolling.zig");
     _ = @import("ui/Animation.zig");
+    _ = @import("ui/status_line_test.zig");
     _ = @import("ui/StatusStyle.zig");
     _ = @import("ui/SideStrip.zig");
     _ = @import("ui/TerminalView.zig");

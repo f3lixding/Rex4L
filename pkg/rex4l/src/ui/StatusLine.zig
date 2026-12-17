@@ -6,6 +6,7 @@ const gdk = @import("gdk");
 const gobject = @import("gobject");
 const glib = @import("glib");
 const Style = @import("StatusStyle.zig");
+const Icon = @import("StatusIcon.zig");
 const SideStrip = @import("SideStrip.zig").SideStrip;
 const MainWindow = @import("application_window.zig").MainWindow;
 const Session = @import("../model/Session.zig");
@@ -16,11 +17,13 @@ const preview_limit = 4;
 win: *MainWindow,
 style: Style,
 bar: *gtk.Box,
+session_group: *gtk.Box,
 session: *gtk.Label,
 toggle: *gtk.Button,
 preview: *gtk.Box,
 scroll: *gtk.ScrolledWindow,
 list: *gtk.ListBox,
+compact: bool = false,
 // Keep the highlighted identity across a session refresh, even after reorder.
 highlight: ?*Window = null,
 
@@ -32,7 +35,8 @@ pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
     self.* = .{
         .win = win,
         .style = Style.init(gobject.ext.as(gtk.Widget, win).getDisplay(), options),
-        .bar = gtk.Box.new(.horizontal, 1),
+        .bar = gtk.Box.new(.horizontal, 0),
+        .session_group = gtk.Box.new(.horizontal, 8),
         .session = label(""),
         .toggle = gtk.Button.new(),
         .preview = gtk.Box.new(.horizontal, 1),
@@ -45,25 +49,40 @@ pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
     bar.addCssClass("rex-status-line");
     bar.addCssClass(@tagName(position));
     bar.setSizeRequest(-1, options.thickness);
-    const user = label(identity).as(gtk.Widget);
-    user.addCssClass("identity");
-    self.bar.append(user);
+    self.session_group.as(gtk.Widget).addCssClass("session-group");
+    const mark = Icon.new(.layers);
+    mark.addCssClass("session-mark");
+    self.session_group.append(mark);
     self.session.as(gtk.Widget).addCssClass("session");
-    self.bar.append(self.session.as(gtk.Widget));
+    self.session.setMaxWidthChars(24);
+    self.session_group.append(self.session.as(gtk.Widget));
+    self.bar.append(self.session_group.as(gtk.Widget));
+
     self.toggle.setChild(self.preview.as(gtk.Widget));
+    self.toggle.as(gtk.Widget).setCursorFromName("pointer");
     self.toggle.as(gtk.Widget).setFocusOnClick(0);
     self.toggle.as(gtk.Widget).setTooltipText("List windows (leader, then w)");
     _ = gtk.Button.signals.clicked.connect(self.toggle, *Self, clicked, self, .{});
     self.bar.append(self.toggle.as(gtk.Widget));
 
+    const host = gtk.Box.new(.horizontal, 7);
+    host.as(gtk.Widget).addCssClass("host");
+    host.as(gtk.Widget).setHexpand(1);
+    host.as(gtk.Widget).setHalign(.end);
+    host.as(gtk.Widget).setTooltipText(identity.ptr);
+    host.append(Icon.new(.monitor));
+    const user = label(identity);
+    user.setEllipsize(.middle);
+    user.as(gtk.Widget).addCssClass("identity");
+    host.append(user.as(gtk.Widget));
+    self.bar.append(host.as(gtk.Widget));
+
     self.list.setSelectionMode(.browse);
     self.list.setActivateOnSingleClick(1);
     _ = gtk.ListBox.signals.row_activated.connect(self.list, *Self, activateRow, self, .{});
     self.scroll.setPolicy(.never, .automatic);
-    if (!side) {
-        self.scroll.setMaxContentHeight(240);
-        self.scroll.setPropagateNaturalHeight(1);
-    }
+    self.scroll.setMaxContentHeight(300);
+    self.scroll.setPropagateNaturalHeight(1);
     const viewport = gtk.Viewport.new(null, null);
     viewport.setScrollToFocus(1);
     viewport.setChild(self.list.as(gtk.Widget));
@@ -71,18 +90,18 @@ pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
     const panel = self.scroll.as(gtk.Widget);
     panel.addCssClass("rex-status-list");
     panel.addCssClass(@tagName(position));
-    if (side) {
-        panel.setHalign(if (position == .left) .start else .end);
-        panel.setSizeRequest(240, -1);
-    } else {
-        panel.setValign(if (position == .top) .start else .end);
-    }
+    // Anchor the drawer to the session end of the strip, even when rotated.
+    panel.setHalign(if (position == .right) .end else .start);
+    panel.setValign(if (position == .top or position == .right) .start else .end);
+    panel.setSizeRequest(320, -1);
     panel.setVisible(0);
     const keys = gtk.EventControllerKey.new();
     keys.as(gtk.EventController).setPropagationPhase(.capture);
     _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, keyPressed, self, .{});
     panel.addController(keys.as(gtk.EventController));
     win.overlay.addOverlay(panel);
+    const window = gobject.ext.as(gtk.Window, win);
+    _ = gobject.Object.signals.notify.connect(window, *Self, sizeChanged, self, .{ .detail = if (side) "default-height" else "default-width" });
     self.refresh();
 
     const root = gtk.Box.new(if (side) .horizontal else .vertical, 0);
@@ -106,15 +125,44 @@ fn label(text: [:0]const u8) *gtk.Label {
     return result;
 }
 
-fn windowEntry(window: *Window, index: usize, active: bool) *gtk.Widget {
-    const box = gtk.Box.new(.horizontal, 2);
+// Give space to names before indexes when the strip gets short. The drawer
+// always retains the full numbering, even with a compact strip.
+fn isCompact(self: *Self) bool {
+    const options = &self.win.appearance.status_line;
+    var width: c_int = 0;
+    var height: c_int = 0;
+    gobject.ext.as(gtk.Window, self.win).getDefaultSize(&width, &height);
+    const length = switch (options.position) {
+        .top, .bottom => width,
+        .left, .right => height,
+    };
+    return length > 0 and length < 48 * options.font_size;
+}
+
+fn sizeChanged(_: *gtk.Window, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
+    if (self.compact != self.isCompact()) self.refresh();
+}
+
+fn windowEntry(window: *Window, index: usize, active: bool, location: enum { compact, strip, drawer }) *gtk.Widget {
+    const box = gtk.Box.new(.horizontal, if (location == .strip) 7 else 12);
     box.as(gtk.Widget).addCssClass("window");
     if (active) box.as(gtk.Widget).addCssClass("active");
-    var buf: [32]u8 = undefined;
-    const number = std.fmt.bufPrintSentinel(&buf, "{d}:", .{index + 1}, 0) catch unreachable;
-    box.append(gtk.Label.new(number.ptr).as(gtk.Widget));
-    box.append(label(window.window_label).as(gtk.Widget));
-    if (active) box.append(gtk.Label.new("*").as(gtk.Widget));
+    if (location != .compact) {
+        var buf: [32]u8 = undefined;
+        const number = std.fmt.bufPrintSentinel(&buf, "{d:0>2}", .{index + 1}, 0) catch unreachable;
+        const badge = gtk.Label.new(number.ptr).as(gtk.Widget);
+        badge.addCssClass("index");
+        box.append(badge);
+    }
+    const title = label(window.window_label);
+    title.setMaxWidthChars(if (location == .drawer) 36 else 18);
+    title.as(gtk.Widget).setHexpand(@intFromBool(location == .drawer));
+    box.append(title.as(gtk.Widget));
+    if (active and location == .drawer) {
+        const current = gtk.Label.new("Current").as(gtk.Widget);
+        current.addCssClass("current");
+        box.append(current);
+    }
     return box.as(gtk.Widget);
 }
 
@@ -129,28 +177,44 @@ fn clearHighlight(self: *Self) void {
 }
 
 pub fn refresh(self: *Self) void {
+    self.compact = self.isCompact();
+    const bar = self.bar.as(gtk.Widget);
+    if (self.compact) bar.addCssClass("compact") else bar.removeCssClass("compact");
     while (self.preview.as(gtk.Widget).getFirstChild()) |child| self.preview.remove(child);
     const session = self.currentSession() orelse {
         self.close();
-        self.session.as(gtk.Widget).setVisible(0);
+        self.session_group.as(gtk.Widget).setVisible(0);
         self.toggle.as(gtk.Widget).setVisible(0);
         return;
     };
-    self.session.as(gtk.Widget).setVisible(1);
+    self.session_group.as(gtk.Widget).setVisible(1);
+    self.session.as(gtk.Widget).setTooltipText(session.label.ptr);
     self.session.setText(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
     self.toggle.as(gtk.Widget).setVisible(1);
+    const divider = gtk.Separator.new(.vertical).as(gtk.Widget);
+    divider.addCssClass("divider");
+    divider.setValign(.center);
+    self.preview.append(divider);
     const windows = session.windows.items;
     const count = @min(preview_limit, windows.len);
+    var active_visible = false;
     for (windows[0..count], 0..) |window, i| {
-        self.preview.append(windowEntry(window, i, window == self.win.state.active_window));
+        const active = window == self.win.state.active_window;
+        active_visible = active_visible or active;
+        self.preview.append(windowEntry(window, i, active, if (self.compact) .compact else .strip));
     }
+    const all = gtk.Box.new(.horizontal, 6);
+    all.as(gtk.Widget).addCssClass("all-windows");
     if (windows.len > count) {
+        if (!active_visible) all.as(gtk.Widget).addCssClass("active");
         var buf: [32]u8 = undefined;
         const more = std.fmt.bufPrintSentinel(&buf, "+{d}", .{windows.len - count}, 0) catch unreachable;
         const overflow = gtk.Label.new(more.ptr).as(gtk.Widget);
         overflow.addCssClass("overflow");
-        self.preview.append(overflow);
+        all.append(overflow);
     }
+    all.append(Icon.new(.grid));
+    self.preview.append(all.as(gtk.Widget));
     if (self.expanded()) self.populate(session);
 }
 
@@ -162,6 +226,7 @@ pub fn open(self: *Self) void {
     if (self.win.layout.as(gtk.Widget).getSensitive() == 0) return;
     const session = self.currentSession() orelse return;
     self.win.layout.as(gtk.Widget).setSensitive(0);
+    self.toggle.as(gtk.Widget).addCssClass("expanded");
     self.scroll.as(gtk.Widget).setVisible(1);
     self.populate(session);
 }
@@ -175,7 +240,7 @@ fn populate(self: *Self, session: *const Session) void {
     var selected: c_int = 0;
     for (session.windows.items, 0..) |window, i| {
         if (window == target) selected = @intCast(i);
-        self.list.append(windowEntry(window, i, window == self.win.state.active_window));
+        self.list.append(windowEntry(window, i, window == self.win.state.active_window, .drawer));
     }
     self.focusRow(selected);
 }
@@ -193,6 +258,7 @@ fn focusRow(self: *Self, index: c_int) void {
 
 fn close(self: *Self) void {
     if (!self.expanded()) return;
+    self.toggle.as(gtk.Widget).removeCssClass("expanded");
     self.scroll.as(gtk.Widget).setVisible(0);
     self.clearHighlight();
     self.win.layout.as(gtk.Widget).setSensitive(1);

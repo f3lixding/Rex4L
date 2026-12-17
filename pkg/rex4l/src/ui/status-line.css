@@ -1,0 +1,83 @@
+/* Shared visual vocabulary for the strip and the drawer. Keep GTK theme
+   overrides local: the terminal and the rest of the app have their own UI. */
+.rex-status-line, .rex-status-list, .rex-status-list list {
+    background: @rex_surface;
+    color: @rex_ink;
+    font-family: sans-serif;
+    font-weight: normal;
+}
+.rex-status-line button, .rex-status-list row {
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+    margin: 0;
+    border: none;
+    border-radius: 0;
+    min-width: 0;
+    min-height: 0;
+    box-shadow: none;
+    text-shadow: none;
+    transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+.rex-status-line button:focus-visible, .rex-status-list row:focus-visible {
+    outline: 1px solid alpha(@rex_gold, 0.7);
+    outline-offset: -2px;
+}
+
+/* The left and right strips are rotated after layout. */
+.rex-status-line { box-shadow: inset 0 1px alpha(@rex_ink, 0.09); }
+.rex-status-line.top, .rex-status-line.left, .rex-status-line.right {
+    box-shadow: inset 0 -1px alpha(@rex_ink, 0.09);
+}
+.rex-status-line .session-group { padding: 0 14px; }
+.rex-status-line .session { font-weight: 600; }
+.rex-status-line .session-mark { color: @rex_gold; }
+.rex-status-line .divider {
+    min-width: 1px;
+    min-height: 14px;
+    margin-right: 6px;
+    background: alpha(@rex_ink, 0.17);
+}
+.rex-status-line .window { padding: 0 11px; color: alpha(@rex_ink, 0.74); }
+.rex-status-line .window, .rex-status-line .all-windows {
+    transition: background-color 110ms ease-out, color 110ms ease-out;
+}
+.rex-status-line .window:hover, .rex-status-line .all-windows:hover,
+.rex-status-list row:hover { background: @rex_raised; color: @rex_ink; }
+.rex-status-line .index, .rex-status-list .index, .rex-status-line .overflow {
+    font-family: monospace;
+    font-size: 0.85em;
+    color: alpha(@rex_ink, 0.54);
+}
+.rex-status-line .window.active, .rex-status-line .all-windows.active {
+    background: alpha(@rex_gold, 0.09);
+    box-shadow: inset 0 -2px @rex_gold;
+    color: @rex_ink;
+    font-weight: 600;
+}
+.rex-status-line .window.active .index, .rex-status-line .active .overflow,
+.rex-status-line .all-windows.active, .rex-status-list .window.active .index {
+    color: @rex_gold;
+}
+.rex-status-line .all-windows { padding: 0 10px; color: alpha(@rex_ink, 0.64); }
+.rex-status-line .overflow { color: inherit; }
+.rex-status-line .expanded .all-windows { background: @rex_raised; color: @rex_gold; }
+.rex-status-line .host { padding: 0 14px; color: alpha(@rex_ink, 0.62); }
+.rex-status-line .identity { font-family: monospace; font-size: 0.9em; }
+
+.rex-status-line.compact .session-group, .rex-status-line.compact .host { padding: 0 8px; }
+.rex-status-line.compact .window, .rex-status-line.compact .all-windows { padding: 0 6px; }
+
+/* Selection follows the keyboard. Gold always identifies the live window. */
+.rex-status-list { border: 1px solid alpha(@rex_ink, 0.14); }
+.rex-status-list.bottom { border-bottom: none; }
+.rex-status-list.top { border-top: none; }
+.rex-status-list.left { border-left: none; }
+.rex-status-list.right { border-right: none; }
+.rex-status-list list { padding: 4px; }
+.rex-status-list .window { padding: 8px 12px; }
+.rex-status-list row:selected { background: @rex_raised; box-shadow: inset 2px 0 @rex_gold; }
+.rex-status-list row:focus-visible { outline: none; }
+.rex-status-list .window.active { font-weight: 600; }
+.rex-status-list .current { color: @rex_gold; font-size: 0.85em; font-weight: 500; }

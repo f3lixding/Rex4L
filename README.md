@@ -31,23 +31,25 @@ An explicit `tmux` binding takes precedence over the colon shortcut. To open the
 
 ## Status line
 
-The status line shows the local `user@machine`, the active session name and its first four windows in server order. `*` marks the active window when it is among those four. `+N` counts additional windows.
+![Status line showing the workbench session with server active, three more windows and dev@studio](docs/status-line.png)
 
-Press the Rex leader (default **Ctrl+B**), release it, then press **w**, or click the window list. The full list opens against the line, toward the terminal, without resizing panes. Scroll with the mouse or move with **j/k** or **↓/↑**. Click a window or press **Enter** to switch. **Esc** closes the list without switching. Explicit Rex bindings take precedence.
+The status line shows the session, its first four windows in server order, and the local `user@machine` at the far end. A gold underline marks the active window. If it's beyond the first four, the underline moves to the `+N` overflow indicator. Narrow strips drop the window numbers to leave more room for names.
+
+Press the Rex leader (default **Ctrl+B**), release it, then press **w**, or click the windows or grid icon. The full list opens against the line without resizing panes. Scroll with the mouse or move with **j/k** or **↓/↑**. **Current** marks the live window as you browse. Click a window or press **Enter** to switch. **Esc** closes the list without switching. Explicit Rex bindings take precedence.
 
 ### Status line appearance
 
-The default uses square blocks in the tmux-power gold palette, without arrow separators. Configure it in the shared Rex `init.lua` and restart Rex4L. All fields are optional; these are the defaults:
+The default pairs a graphite surface with tmux-power gold accents. Icons are drawn by Rex4L and don't require a special font. Configure the strip in the shared Rex `init.lua` and restart Rex4L. All fields are optional; these are the defaults:
 
 ```lua
 if rex4l then
     rex4l.set_status_line {
         position = "bottom",     -- top, bottom, left or right
-        thickness = 28,          -- logical pixels; height is an alias
+        thickness = 34,          -- logical pixels; height is an alias
         font_size = 13,          -- pixels, independent of terminal zoom
-        accent = "#ffb86c",      -- identity and active window
-        background = "#262626",  -- strip and text on gold
-        segment = "#3a3a3a",     -- session and inactive windows
+        accent = "#ffb86c",      -- session mark and active window
+        background = "#191a1d",  -- strip and window list
+        segment = "#292b30",     -- hover and keyboard selection
         -- css_file = "status-line.css",
     }
 end
@@ -55,7 +57,7 @@ end
 
 `up` and `down` also work for `top` and `bottom`. On the sides the strip rotates, so thickness controls width and no extra space is needed for long names. Thickness is a minimum (12–256 pixels); GTK allows more space if the text requires it. Font size accepts 6–64 pixels. Colors use `#RRGGBB`.
 
-For finer control, set `css_file` to an absolute path or a path relative to `init.lua`. The file is loaded as GTK4 CSS after the built-in rules. Keep selectors scoped to `.rex-status-line` and `.rex-status-list` to avoid changing other widgets. Both also have a position class (`.top`, `.bottom`, `.left` or `.right`). For example:
+For finer control, set `css_file` to an absolute path or a path relative to `init.lua`. The file is loaded as GTK4 CSS after the built-in rules. Keep selectors scoped to `.rex-status-line` and `.rex-status-list` to avoid changing other widgets. Both also have a position class (`.top`, `.bottom`, `.left` or `.right`). See the [built-in rules](pkg/rex4l/src/ui/status-line.css) for all selectors. For example:
 
 ```css
 .rex-status-line, .rex-status-list { font-family: "JetBrains Mono"; }
