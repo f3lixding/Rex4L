@@ -65,12 +65,7 @@ pub const MainWindow = extern struct {
         self.layout.append(self.content.as(gtk.Widget));
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
-        self.overlay.as(gtk.Widget).setVexpand(1);
-        ctx.status_line.init(self);
-        const root = gtk.Box.new(.vertical, 0);
-        root.append(self.overlay.as(gtk.Widget));
-        root.append(ctx.status_line.bar.as(gtk.Widget));
-        window.setChild(root.as(gtk.Widget));
+        window.setChild(ctx.status_line.init(self));
         // Bubble unhandled keys so the picker also works without a focused terminal.
         const keys = gtk.EventControllerKey.new();
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
@@ -80,7 +75,7 @@ pub const MainWindow = extern struct {
 
     fn destroyContext(data: ?*anyopaque) callconv(.c) void {
         const ctx: *Context = @ptrCast(@alignCast(data orelse return));
-        ctx.status_line.clearHighlight();
+        ctx.status_line.deinit();
         for (ctx.areas.items) |area| area.asWidget().as(gobject.Object).unref();
         ctx.areas.deinit(ctx.alloc);
         ctx.alloc.destroy(ctx);

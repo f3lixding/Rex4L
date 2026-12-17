@@ -9,8 +9,25 @@ appearance: Appearance = .{},
 pub const Appearance = struct {
     font: @import("Font.zig") = .{},
     session_picker_hidden: bool = false,
+    status_line: StatusLine = .{},
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
+};
+
+pub const StatusLine = struct {
+    pub const Position = enum { top, bottom, left, right };
+    position: Position = .bottom,
+    thickness: c_int = 28,
+    font_size: c_int = 13,
+    accent: [7]u8 = "#ffb86c".*,
+    background: [7]u8 = "#262626".*,
+    segment: [7]u8 = "#3a3a3a".*,
+    css_path: [std.Io.Dir.max_path_bytes]u8 = undefined,
+    css_len: usize = 0,
+
+    pub fn cssFile(self: *const StatusLine) ?[:0]const u8 {
+        return if (self.css_len == 0) null else self.css_path[0..self.css_len :0];
+    }
 };
 
 pub const Border = struct {
@@ -59,7 +76,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 8, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 15, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -76,6 +93,24 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (lua_tolstring(L, 6, null)) |color| config.appearance.scroll_background = color[0..7].*;
     config.appearance.session_picker_hidden = lua_toboolean(L, 7) != 0;
     if (lua_tolstring(L, 8, &len)) |raw| config.appearance.font = try @import("Font.zig").parse(raw[0..len]);
+    const status = &config.appearance.status_line;
+    if (lua_tolstring(L, 9, &len)) |pos| status.position = std.meta.stringToEnum(StatusLine.Position, pos[0..len]) orelse return error.InvalidLuaConfig;
+    const thickness = lua_tointegerx(L, 10, null);
+    if (thickness != 0) status.thickness = @intCast(thickness);
+    const font_size = lua_tointegerx(L, 11, null);
+    if (font_size != 0) status.font_size = @intCast(font_size);
+    if (lua_tolstring(L, 12, null)) |color| status.accent = color[0..7].*;
+    if (lua_tolstring(L, 13, null)) |color| status.background = color[0..7].*;
+    if (lua_tolstring(L, 14, null)) |color| status.segment = color[0..7].*;
+    if (lua_tolstring(L, 15, &len)) |file| {
+        const name = file[0..len];
+        const dir = if (std.fs.path.isAbsolute(name)) null else std.fs.path.dirname(path);
+        const css = if (dir) |d|
+            try std.fmt.bufPrintSentinel(&status.css_path, "{s}/{s}", .{ d, name }, 0)
+        else
+            try std.fmt.bufPrintSentinel(&status.css_path, "{s}", .{name}, 0);
+        status.css_len = css.len;
+    }
     return config;
 }
 
@@ -97,6 +132,29 @@ extern fn lua_pcallk(*State, c_int, c_int, c_int, isize, ?*const fn (*State, c_i
 extern fn lua_toboolean(*State, c_int) c_int;
 extern fn lua_tointegerx(*State, c_int, ?*c_int) i64;
 extern fn lua_tolstring(*State, c_int, ?*usize) ?[*:0]const u8;
+
+test "status line defaults, edge aliases, theme and relative stylesheet" {
+    const defaults = (try evaluate("", "init.lua")).appearance.status_line;
+    try std.testing.expect(defaults.position == .bottom and defaults.thickness == 28 and defaults.cssFile() == null);
+    try std.testing.expectEqualStrings("#ffb86c", &defaults.accent);
+    const status = (try evaluate(
+        \\rex4l.set_status_line { position='up', height=32, font_size=15, accent='#112233',
+        \\  background='#000000', segment='#223344', css_file='style.css' }
+    , "/home/me/rex/init.lua")).appearance.status_line;
+    try std.testing.expect(status.position == .top and status.thickness == 32 and status.font_size == 15);
+    try std.testing.expectEqualStrings("#112233", &status.accent);
+    try std.testing.expectEqualStrings("#000000", &status.background);
+    try std.testing.expectEqualStrings("#223344", &status.segment);
+    try std.testing.expectEqualStrings("/home/me/rex/style.css", status.cssFile().?);
+    const side = (try evaluate("rex4l.set_status_line { position='right', thickness=24, css_file='/tmp/theme.css' }", "/rex/init.lua")).appearance.status_line;
+    try std.testing.expect(side.position == .right and side.thickness == 24);
+    try std.testing.expectEqualStrings("/tmp/theme.css", side.cssFile().?);
+    for ([_][]const u8{ "position='middle'", "height=0", "height=22,thickness=24", "font_size=1.5", "segment='red'", "css_file=''", "extra=true" }) |bad| {
+        const source = try std.fmt.allocPrint(std.testing.allocator, "rex4l.set_status_line {{{s}}}", .{bad});
+        defer std.testing.allocator.free(source);
+        try std.testing.expectError(error.InvalidLuaConfig, evaluate(source, "init.lua"));
+    }
+}
 
 test "font options retain family order, fractional points and relative metrics" {
     const cfg = try evaluate("rex4l.set_font {family={'Mono','Symbols'}, size=13.5, adjust_cell_width='-10%', adjust_cell_height=2, feature='ss01=1'}", "init.lua");

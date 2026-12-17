@@ -1,9 +1,12 @@
-//! The compact line owns a fixed strip below the workspace. Its window list
-//! overlays the bottom of the workspace so expanding it never resizes a PTY.
+//! The strip reserves one edge. Its window list opens inward over the
+//! workspace so expanding it never resizes a PTY.
 const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
+const gobject = @import("gobject");
 const glib = @import("glib");
+const Style = @import("StatusStyle.zig");
+const SideStrip = @import("SideStrip.zig").SideStrip;
 const MainWindow = @import("application_window.zig").MainWindow;
 const Session = @import("../model/Session.zig");
 const Window = @import("../model/Window.zig");
@@ -11,6 +14,7 @@ const Self = @This();
 const preview_limit = 4;
 
 win: *MainWindow,
+style: Style,
 bar: *gtk.Box,
 session: *gtk.Label,
 toggle: *gtk.Button,
@@ -20,19 +24,31 @@ list: *gtk.ListBox,
 // Keep the highlighted identity across a session refresh, even after reorder.
 highlight: ?*Window = null,
 
-pub fn init(self: *Self, win: *MainWindow) void {
+pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
+    const options = &win.appearance.status_line;
+    const position = options.position;
+    const side = position == .left or position == .right;
+    const workspace = win.overlay.as(gtk.Widget);
     self.* = .{
         .win = win,
-        .bar = gtk.Box.new(.horizontal, 12),
+        .style = Style.init(gobject.ext.as(gtk.Widget, win).getDisplay(), options),
+        .bar = gtk.Box.new(.horizontal, 1),
         .session = label(""),
         .toggle = gtk.Button.new(),
-        .preview = gtk.Box.new(.horizontal, 10),
+        .preview = gtk.Box.new(.horizontal, 1),
         .scroll = gtk.ScrolledWindow.new(),
         .list = gtk.ListBox.new(),
     };
     var buf: [1024]u8 = undefined;
     const identity = std.fmt.bufPrintSentinel(&buf, "{s}@{s}", .{ glib.getUserName(), glib.getHostName() }, 0) catch "unknown@unknown";
-    self.bar.append(label(identity).as(gtk.Widget));
+    const bar = self.bar.as(gtk.Widget);
+    bar.addCssClass("rex-status-line");
+    bar.addCssClass(@tagName(position));
+    bar.setSizeRequest(-1, options.thickness);
+    const user = label(identity).as(gtk.Widget);
+    user.addCssClass("identity");
+    self.bar.append(user);
+    self.session.as(gtk.Widget).addCssClass("session");
     self.bar.append(self.session.as(gtk.Widget));
     self.toggle.setChild(self.preview.as(gtk.Widget));
     self.toggle.as(gtk.Widget).setFocusOnClick(0);
@@ -44,14 +60,23 @@ pub fn init(self: *Self, win: *MainWindow) void {
     self.list.setActivateOnSingleClick(1);
     _ = gtk.ListBox.signals.row_activated.connect(self.list, *Self, activateRow, self, .{});
     self.scroll.setPolicy(.never, .automatic);
-    self.scroll.setMaxContentHeight(240);
-    self.scroll.setPropagateNaturalHeight(1);
+    if (!side) {
+        self.scroll.setMaxContentHeight(240);
+        self.scroll.setPropagateNaturalHeight(1);
+    }
     const viewport = gtk.Viewport.new(null, null);
     viewport.setScrollToFocus(1);
     viewport.setChild(self.list.as(gtk.Widget));
     self.scroll.setChild(viewport.as(gtk.Widget));
     const panel = self.scroll.as(gtk.Widget);
-    panel.setValign(.end);
+    panel.addCssClass("rex-status-list");
+    panel.addCssClass(@tagName(position));
+    if (side) {
+        panel.setHalign(if (position == .left) .start else .end);
+        panel.setSizeRequest(240, -1);
+    } else {
+        panel.setValign(if (position == .top) .start else .end);
+    }
     panel.setVisible(0);
     const keys = gtk.EventControllerKey.new();
     keys.as(gtk.EventController).setPropagationPhase(.capture);
@@ -59,6 +84,19 @@ pub fn init(self: *Self, win: *MainWindow) void {
     panel.addController(keys.as(gtk.EventController));
     win.overlay.addOverlay(panel);
     self.refresh();
+
+    const root = gtk.Box.new(if (side) .horizontal else .vertical, 0);
+    workspace.setHexpand(1);
+    workspace.setVexpand(1);
+    root.append(workspace);
+    const strip = if (side) SideStrip.new(bar, position == .right) else bar;
+    if (position == .left or position == .top) root.prepend(strip) else root.append(strip);
+    return root.as(gtk.Widget);
+}
+
+pub fn deinit(self: *Self) void {
+    self.clearHighlight();
+    self.style.deinit();
 }
 
 fn label(text: [:0]const u8) *gtk.Label {
@@ -70,6 +108,8 @@ fn label(text: [:0]const u8) *gtk.Label {
 
 fn windowEntry(window: *Window, index: usize, active: bool) *gtk.Widget {
     const box = gtk.Box.new(.horizontal, 2);
+    box.as(gtk.Widget).addCssClass("window");
+    if (active) box.as(gtk.Widget).addCssClass("active");
     var buf: [32]u8 = undefined;
     const number = std.fmt.bufPrintSentinel(&buf, "{d}:", .{index + 1}, 0) catch unreachable;
     box.append(gtk.Label.new(number.ptr).as(gtk.Widget));
@@ -83,7 +123,7 @@ fn currentSession(self: *Self) ?*const Session {
     return self.win.state.sessionById(active.session_id);
 }
 
-pub fn clearHighlight(self: *Self) void {
+fn clearHighlight(self: *Self) void {
     if (self.highlight) |window| window.unref();
     self.highlight = null;
 }
@@ -92,10 +132,11 @@ pub fn refresh(self: *Self) void {
     while (self.preview.as(gtk.Widget).getFirstChild()) |child| self.preview.remove(child);
     const session = self.currentSession() orelse {
         self.close();
-        self.session.setText("");
+        self.session.as(gtk.Widget).setVisible(0);
         self.toggle.as(gtk.Widget).setVisible(0);
         return;
     };
+    self.session.as(gtk.Widget).setVisible(1);
     self.session.setText(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
     self.toggle.as(gtk.Widget).setVisible(1);
     const windows = session.windows.items;
@@ -106,7 +147,9 @@ pub fn refresh(self: *Self) void {
     if (windows.len > count) {
         var buf: [32]u8 = undefined;
         const more = std.fmt.bufPrintSentinel(&buf, "+{d}", .{windows.len - count}, 0) catch unreachable;
-        self.preview.append(gtk.Label.new(more.ptr).as(gtk.Widget));
+        const overflow = gtk.Label.new(more.ptr).as(gtk.Widget);
+        overflow.addCssClass("overflow");
+        self.preview.append(overflow);
     }
     if (self.expanded()) self.populate(session);
 }

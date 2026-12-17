@@ -30,6 +30,31 @@ function preferences.set_border(options)
   end
 end
 
+local status = {}
+local positions = { top = 'top', bottom = 'bottom', left = 'left', right = 'right', up = 'top', down = 'bottom' }
+function preferences.set_status_line(options)
+  assert(type(options) == 'table', 'rex4l.set_status_line expects a table')
+  assert(options.height == nil or options.thickness == nil, 'use height or thickness, not both')
+  for key, value in pairs(options) do
+    if key == 'position' then
+      value = assert(positions[value], 'status line position must be top, bottom, left or right')
+    elseif key == 'height' or key == 'thickness' then
+      assert(type(value) == 'number' and value % 1 == 0 and value >= 12 and value <= 256,
+        'status line thickness must be an integer from 12 to 256')
+    elseif key == 'font_size' then
+      assert(type(value) == 'number' and value % 1 == 0 and value >= 6 and value <= 64,
+        'status line font_size must be an integer from 6 to 64')
+    elseif key == 'accent' or key == 'background' or key == 'segment' then
+      assert(type(value) == 'string' and match(value, '^#%x%x%x%x%x%x$'), key .. ' must be #RRGGBB')
+    elseif key == 'css_file' then
+      assert(type(value) == 'string' and match(value, '%S') and not match(value, '%z'), 'css_file must be a path')
+    else
+      error('unknown status line option: ' .. tostring(key))
+    end
+    status[key == 'height' and 'thickness' or key] = value
+  end
+end
+
 local font = {}
 local font_keys = {
   size = 'size', feature = 'list', codepoint_map = 'list', synthetic_style = 'string',
@@ -112,4 +137,5 @@ local entries = {}
 for _, entry in pairs(font) do entries[#entries + 1] = entry end
 local settings = table.concat(entries)
 assert(#settings <= 8192, 'font settings exceed 8192 bytes')
-return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings
+return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings,
+  status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file
