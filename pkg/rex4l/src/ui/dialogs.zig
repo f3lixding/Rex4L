@@ -50,7 +50,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     panel.append(inner);
     const title = gtk.Label.new(switch (cmd) {
         .palette_open => "Command Palette",
-        .session_pick => "Switch session",
         .copy_mode_enter => "Copy mode — v select · y copy · q exit",
         .prompt_session_rename => "Rename session",
         .prompt_pane_rename => "Rename pane",
@@ -63,7 +62,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     box.append(title.as(gtk.Widget));
     const focus: *gtk.Widget = switch (cmd) {
         .palette_open => self.commandList(box),
-        .session_pick => try self.sessionList(box),
         .copy_mode_enter => try self.copyView(box, view),
         else => blk: {
             const entry = gtk.Entry.new();
@@ -85,7 +83,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     const cancel = gtk.Button.newWithLabel("Cancel");
     const accept = gtk.Button.newWithLabel(switch (cmd) {
         .palette_open => "Run",
-        .session_pick => "Switch",
         .copy_mode_enter => "Copy",
         else => "Rename",
     });
@@ -111,12 +108,9 @@ const Dialog = struct {
     window: []const u8 = "",
     block: []const u8 = "",
     arena: std.heap.ArenaAllocator,
-    choices: std.ArrayList([]const u8) = .empty,
     entry: ?*gtk.Entry = null,
     text: ?*gtk.TextView = null,
     selecting: bool = false,
-    sessions: ?*gtk.ListBox = null,
-    pending_g: bool = false,
     results: ?*gtk.ListBox = null,
     result_scroll: ?*gtk.ScrolledWindow = null,
     matches: [palette.items.len]usize = undefined,
@@ -191,39 +185,6 @@ const Dialog = struct {
         if (view) |v| v.handleCommand(cmd) catch |err| win.showError(err);
     }
 
-    fn sessionList(self: *Dialog, box: *gtk.Box) !*gtk.Widget {
-        const a = self.arena.allocator();
-        const list = gtk.ListBox.new();
-        self.sessions = list;
-        list.as(gtk.Widget).addCssClass("session-picker");
-        list.setSelectionMode(.browse);
-        list.setActivateOnSingleClick(0);
-        // Copy IDs so a model refresh cannot retarget an open dialog.
-        for (self.win.state.sessions.items) |item| {
-            if (item.windows.items.len == 0) continue;
-            const label = gtk.Label.new(if (item.label.len == 0) "Unnamed session" else item.label.ptr);
-            label.setXalign(0);
-            label.setEllipsize(.end);
-            label.as(gtk.Widget).setMarginTop(6);
-            label.as(gtk.Widget).setMarginBottom(6);
-            list.append(label.as(gtk.Widget));
-            try self.choices.append(a, try a.dupe(u8, item.id));
-        }
-        const current = for (self.choices.items, 0..) |id, i| {
-            if (std.mem.eql(u8, id, self.session)) break i;
-        } else return error.NotReady;
-        const selected = list.getRowAtIndex(@intCast(current)) orelse return error.NotReady;
-        list.selectRow(selected);
-        _ = gtk.ListBox.signals.row_activated.connect(list, *Dialog, activateRow, self, .{});
-        const scroll = gtk.ScrolledWindow.new();
-        scroll.setPolicy(.never, .automatic);
-        scroll.setMaxContentHeight(320);
-        scroll.setPropagateNaturalHeight(1);
-        scroll.setChild(list.as(gtk.Widget));
-        box.append(scroll.as(gtk.Widget));
-        return selected.as(gtk.Widget);
-    }
-
     fn positionCopy(overlay: *gtk.Overlay, _: *gtk.Widget, rect: *gdk.Rectangle, self: *Dialog) callconv(.c) c_int {
         const area = self.win.displayed orelse return 0;
         for (area.slots) |slot| {
@@ -267,27 +228,6 @@ const Dialog = struct {
         }
         if (self.results != null) return self.paletteKey(key, mods);
         if (mods.control_mask or mods.alt_mask or mods.super_mask) return 0;
-        if (self.sessions) |list| {
-            const selected = list.getSelectedRow() orelse return 0;
-            const index = selected.getIndex();
-            const g = self.pending_g;
-            self.pending_g = false;
-            switch (key) {
-                gdk.KEY_q => self.close(false),
-                gdk.KEY_Return, gdk.KEY_KP_Enter => self.close(true),
-                else => {
-                    if (key == gdk.KEY_g and !g) {
-                        self.pending_g = true;
-                        return 1;
-                    }
-                    const next = sessionIndex(key, index, @intCast(self.choices.items.len)) orelse return 0;
-                    const row = list.getRowAtIndex(next) orelse return 1;
-                    list.selectRow(row);
-                    _ = row.as(gtk.Widget).grabFocus();
-                },
-            }
-            return 1;
-        }
         const text = self.text orelse return 0;
         const buffer = text.getBuffer();
         var pos: gtk.TextIter = undefined;
@@ -353,9 +293,6 @@ const Dialog = struct {
                 else => .{ .window_rename = label },
             };
             ctx.run_ctx.dispatch(.{ .session_id = self.session, .window_id = self.window, .block_id = self.block }, command) catch |err| self.win.showError(err);
-        } else if (self.sessions) |list| {
-            const row = list.getSelectedRow() orelse return;
-            self.win.selectSession(.{ .id = self.choices.items[@intCast(row.getIndex())] }) catch |err| self.win.showError(err);
         }
     }
 
@@ -366,23 +303,3 @@ const Dialog = struct {
         alloc.destroy(self);
     }
 };
-
-fn sessionIndex(key: c_uint, index: c_int, count: c_int) ?c_int {
-    if (count <= 0) return null;
-    return switch (key) {
-        gdk.KEY_j, gdk.KEY_Down => @min(index + 1, count - 1),
-        gdk.KEY_k, gdk.KEY_Up => @max(index - 1, 0),
-        gdk.KEY_g, gdk.KEY_Home => 0,
-        gdk.KEY_G, gdk.KEY_End => count - 1,
-        else => null,
-    };
-}
-
-test "session picker Vim motion stays within list bounds" {
-    try std.testing.expectEqual(2, sessionIndex(gdk.KEY_j, 1, 3).?);
-    try std.testing.expectEqual(2, sessionIndex(gdk.KEY_j, 2, 3).?);
-    try std.testing.expectEqual(0, sessionIndex(gdk.KEY_k, 0, 3).?);
-    try std.testing.expectEqual(0, sessionIndex(gdk.KEY_g, 2, 3).?);
-    try std.testing.expectEqual(2, sessionIndex(gdk.KEY_G, 0, 3).?);
-    try std.testing.expect(sessionIndex(gdk.KEY_j, 0, 0) == null);
-}

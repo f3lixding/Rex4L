@@ -158,6 +158,10 @@ pub const MainWindow = extern struct {
         self.openWindow(window, true) catch |err| self.showError(err);
     }
 
+    pub fn pickSession(self: *Self) void {
+        self.context.status_line.showDrawer(.sessions);
+    }
+
     pub fn pickWindow(self: *Self) void {
         self.context.status_line.open();
     }

@@ -49,11 +49,25 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
         try std.testing.expect(line.preview.as(gtk.Widget).getLastChild().?.hasCssClass("active") != 0);
         line.open();
         try std.testing.expectEqual(6, line.list.getSelectedRow().?.getIndex());
+        try std.testing.expect(line.overview.as(gtk.Widget).getVisible() == 0);
         gobject.signalEmitByName(line.session_toggle.as(gobject.Object), "clicked");
         try std.testing.expectEqual(0, line.list.getSelectedRow().?.getIndex());
         try std.testing.expect(line.list.getRowAtIndex(1) != null and line.list.getRowAtIndex(2) == null);
+        root.allocate(840, 520, -1, null);
+        const preview = line.overview.as(gtk.Widget);
+        try std.testing.expect(preview.getWidth() > 0 and preview.getHeight() > 0);
+        try std.testing.expect(preview.getAllocatedWidth() > line.scroll.as(gtk.Widget).getAllocatedWidth());
+        line.paneChanged(session.windows.items[2]);
+        try std.testing.expect(line.preview_source != 0);
+        line.list.selectRow(line.list.getRowAtIndex(1));
+        try std.testing.expectEqualStrings("docs", line.highlight.?.session_id);
+        try std.testing.expect(state.active_window == session.windows.items[6]);
+        line.refresh();
+        try std.testing.expectEqual(1, line.list.getSelectedRow().?.getIndex());
+        line.list.selectRow(line.list.getRowAtIndex(0));
         gobject.signalEmitByName(line.list.as(gobject.Object), "row-activated", line.list.getSelectedRow().?);
-        try std.testing.expect(line.scroll.as(gtk.Widget).getVisible() == 0);
+        try std.testing.expect(line.panel.as(gtk.Widget).getVisible() == 0);
+        try std.testing.expectEqual(0, line.preview_source);
         try std.testing.expect(state.active_window == session.windows.items[6]);
     }
 }

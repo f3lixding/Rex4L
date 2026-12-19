@@ -86,6 +86,11 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
 
 fn presentChange(window: *MainWindow, change: AppState.Change) !void {
     switch (change) {
+        .snapshot, .resize, .closed => |loc| window.context.status_line.paneChanged(loc.window),
+        .output => |out| window.context.status_line.paneChanged(out.location.window),
+        else => {},
+    }
+    switch (change) {
         .none => {},
         .sessions => try window.showSessions(),
         .selection => |selected| try window.openWindow(selected, true),

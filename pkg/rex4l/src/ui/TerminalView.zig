@@ -380,6 +380,7 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
 
         .window_select => |target| try win.selectWindow(target),
         .window_pick => win.pickWindow(),
+        .session_pick => win.pickSession(),
 
         .session_select => |target| try win.selectSession(target),
         .session_picker_toggle => win.toggleSessionPicker(),
@@ -390,7 +391,6 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
         .prompt_window_rename,
         .prompt_session_rename,
         .prompt_pane_rename,
-        .session_pick,
         .copy_mode_enter,
         => try @import("dialogs.zig").open(win, self, cmd),
 

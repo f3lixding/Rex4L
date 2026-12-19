@@ -42,6 +42,7 @@ pub const Matcher = struct {
         if (codepoint == ':') return .{ .command = .palette_open };
         if (chord.shift) return .pass;
         return .{ .command = switch (codepoint) {
+            's' => .session_pick,
             'w' => .window_pick,
             'u' => .{ .layout_cycle = .next },
             'y' => .layout_center,
@@ -275,8 +276,8 @@ test "colon opens the palette only after the tmux leader and respects explicit b
 test "leader defaults are one-shot and respect explicit overrides" {
     var matcher: Matcher = .{};
     const leader = Chord.parse("ctrl+b").?;
-    const expected = [_]commands.Command{ .window_pick, .{ .layout_cycle = .next }, .layout_center, .{ .pane_focus = .left }, .{ .pane_focus = .down }, .{ .pane_focus = .up }, .{ .pane_focus = .right } };
-    for ("wuyhjkl", expected) |key, cmd| {
+    const expected = [_]commands.Command{ .session_pick, .window_pick, .{ .layout_cycle = .next }, .layout_center, .{ .pane_focus = .left }, .{ .pane_focus = .down }, .{ .pane_focus = .up }, .{ .pane_focus = .right } };
+    for ("swuyhjkl", expected) |key, cmd| {
         const chord = Chord.parse(&.{key}).?;
         try std.testing.expect(matcher.pressKey(&.{}, chord, key) == .pass);
         try std.testing.expect(matcher.pressKey(&.{}, leader, 'b') == .consumed);

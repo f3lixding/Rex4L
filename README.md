@@ -35,7 +35,13 @@ An explicit `tmux` binding takes precedence over the colon shortcut. To open the
 
 The status line shows the session, its first four windows in server order, and the local `user@machine` at the far end. A gold underline marks the active window. If it's beyond the first four, the underline moves to the `+N` overflow indicator. Narrow strips drop the window numbers to leave more room for names.
 
-Click the session name or layers icon to choose another session. To choose a window, press the Rex leader (default **Ctrl+B**), release it, then press **w**, or click the windows or grid icon. The full list opens against the line without resizing panes. Scroll with the mouse or move with **j/k** or **↓/↑**. **Current** marks the live window as you browse. Click a window or press **Enter** to switch. **Esc** closes the list without switching. Explicit Rex bindings take precedence.
+Press the Rex leader (default **Ctrl+B**), release it, then press **s** or click the session name to open the session drawer. Hover over a session or move with **j/k** or **↓/↑**. The preview on the right fits every window in that session, including those beyond the four shown on the bar. Previews use the terminal grids Rex4L already receives and do not resize or activate panes.
+
+![Session drawer with seven window previews](docs/session-preview.png)
+
+Click a thumbnail to open that specific window, or click a session name or press **Enter** to switch sessions. **gg** and **G** jump to the first and last rows. **Esc** or **q** cancels.
+
+For just the current session's window list, press **Leader+w** or click the windows or grid icon. Explicit Rex bindings take precedence.
 
 ### Status line appearance
 
