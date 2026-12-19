@@ -7,6 +7,7 @@ const pangocairo = @import("pangocairo");
 const gobject = @import("gobject");
 const vt = @import("ghostty-vt");
 const Window = @import("../model/Window.zig");
+const Hint = @import("WindowHint.zig");
 const Block = @import("../model/Block.zig");
 const Session = @import("../model/Session.zig");
 const Options = @import("../config.zig").StatusLine;
@@ -59,7 +60,7 @@ pub const Grid = struct {
     }
 };
 
-pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Session, active: ?*Window, options: *const Options) void {
+pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Session, active: ?*Window, options: *const Options, prefix: []const u8) void {
     const grid = Grid.init(width, height, session.windows.items.len);
     const title = pangocairo.createLayout(cr);
     defer title.as(gobject.Object).unref();
@@ -69,6 +70,12 @@ pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Ses
     title.setFontDescription(font);
     title.setEllipsize(.end);
     title.setSingleParagraphMode(1);
+    const badge = pangocairo.createLayout(cr);
+    defer badge.as(gobject.Object).unref();
+    const mono = pango.FontDescription.fromString("Monospace Bold");
+    defer mono.free();
+    mono.setAbsoluteSize(11 * pango.SCALE);
+    badge.setFontDescription(mono);
     for (session.windows.items, 0..) |window, i| {
         const r = grid.rect(i);
         cr.save();
@@ -78,17 +85,24 @@ pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Ses
         cr.clip();
         cr.setSourceRgb(0.055, 0.06, 0.07);
         cr.paint();
-        const header: f64 = if (r.h > 44) 24 else 0;
+        var buf: Hint.Buffer = undefined;
+        const hint = Hint.label(i, grid.count, &buf);
+        badge.setText(hint.ptr, -1);
+        var tw: c_int = 0;
+        var th: c_int = 0;
+        badge.getPixelSize(&tw, &th);
+        const bw = @max(16, num(tw) + 8);
+        const header: f64 = if (r.h > 44 and r.w > bw + 32) 24 else 0;
         if (header > 0) {
             cr.setSourceRgb(0.16, 0.17, 0.19);
             cr.rectangle(0, 0, r.w, header);
             cr.fill();
             if (window == active) accent(cr, options) else cr.setSourceRgb(0.91, 0.91, 0.92);
-            title.setWidth(@intFromFloat(@max(0, r.w - 16) * pango.SCALE));
+            title.setWidth(@intFromFloat((r.w - bw - 22) * pango.SCALE));
             title.setText(window.window_label.ptr, -1);
             var h: c_int = 0;
             title.getPixelSize(null, &h);
-            cr.moveTo(8, (header - num(h)) / 2);
+            cr.moveTo(bw + 14, (header - num(h)) / 2);
             pangocairo.showLayout(cr, title);
         }
         const panes = window.visible();
@@ -111,6 +125,17 @@ pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Ses
             const x, const y, const w, const h = block.rect;
             drawPane(cr, .{ .x = x * r.w, .y = header + y * (r.h - header), .w = w * r.w, .h = h * (r.h - header) }, block, title);
         }
+        // Keep shortcuts visible even on tiles too small for a title bar.
+        cr.save();
+        const scale = @min(1, r.w / (bw + 12), r.h / 24);
+        cr.scale(scale, scale);
+        if (std.mem.startsWith(u8, hint, prefix)) accent(cr, options) else cr.setSourceRgb(0.45, 0.46, 0.48);
+        cr.rectangle(6, 4, bw, 16);
+        cr.fill();
+        cr.setSourceRgb(0.08, 0.08, 0.09);
+        cr.moveTo(6 + (bw - num(tw)) / 2, 4 + (16 - num(th)) / 2);
+        pangocairo.showLayout(cr, badge);
+        cr.restore();
         if (window == active) {
             accent(cr, options);
             cr.setLineWidth(1.5);

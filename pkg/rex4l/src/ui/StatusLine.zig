@@ -7,6 +7,7 @@ const gobject = @import("gobject");
 const glib = @import("glib");
 const Style = @import("StatusStyle.zig");
 const Overview = @import("SessionPreview.zig");
+const Hint = @import("WindowHint.zig");
 const Icon = @import("StatusIcon.zig");
 const SideStrip = @import("SideStrip.zig").SideStrip;
 const MainWindow = @import("application_window.zig").MainWindow;
@@ -29,6 +30,7 @@ scroll: *gtk.ScrolledWindow,
 list: *gtk.ListBox,
 overview: *gtk.DrawingArea,
 pending_g: bool = false,
+hint: Hint = .{},
 populating: bool = false,
 preview_source: c_uint = 0,
 compact: bool = false,
@@ -345,6 +347,7 @@ fn hoverRow(_: *gtk.EventControllerMotion, _: f64, y: f64, self: *Self) callconv
 }
 
 fn updateHighlight(self: *Self, index: c_int) void {
+    self.hint.len = 0;
     const next = switch (self.drawer) {
         .windows => (self.currentSession() orelse return).windows.items[@intCast(index)].ref(),
         .sessions => (self.sessionAt(@intCast(index)) orelse return).windows.items[0].ref(),
@@ -401,7 +404,7 @@ fn previewSession(self: *Self) ?*const Session {
 fn drawOverview(_: *gtk.DrawingArea, cr: *@import("cairo").Context, width: c_int, height: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data.?));
     const session = self.previewSession() orelse return;
-    Overview.draw(cr, width, height, session, self.win.state.active_window, &self.win.appearance.status_line);
+    Overview.draw(cr, width, height, session, self.win.state.active_window, &self.win.appearance.status_line, self.hint.prefix());
 }
 
 fn previewPressed(_: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
@@ -409,7 +412,10 @@ fn previewPressed(_: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) c
     const widget = self.overview.as(gtk.Widget);
     const grid = Overview.Grid.init(widget.getWidth(), widget.getHeight(), session.windows.items.len);
     const index = grid.hit(x, y) orelse return;
-    const window = session.windows.items[index];
+    self.activatePreview(session.windows.items[index]);
+}
+
+fn activatePreview(self: *Self, window: *Window) void {
     self.close();
     if (self.win.state.active_window != window) self.win.openWindow(window, true) catch |err| self.win.showError(err);
 }
@@ -449,6 +455,24 @@ fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.Modi
     const row = self.list.getSelectedRow() orelse return 0;
     const g = self.pending_g;
     self.pending_g = false;
+    if (self.previewSession()) |session| {
+        const cp = gdk.keyvalToUnicode(key);
+        if (key == gdk.KEY_BackSpace and self.hint.len != 0) {
+            self.hint.len -= 1;
+            self.overview.as(gtk.Widget).queueDraw();
+            return 1;
+        }
+        if (Hint.accepts(cp)) {
+            if (self.hint.press(@intCast(cp), session.windows.items.len)) |index| {
+                self.activatePreview(session.windows.items[index]);
+            } else self.overview.as(gtk.Widget).queueDraw();
+            return 1;
+        }
+        if (self.hint.len != 0 and cp != 0) {
+            self.hint.len = 0;
+            self.overview.as(gtk.Widget).queueDraw();
+        }
+    }
     switch (key) {
         gdk.KEY_q => self.close(),
         gdk.KEY_g => if (g) self.focusRow(0) else {
