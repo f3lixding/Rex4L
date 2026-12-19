@@ -21,6 +21,30 @@ pub const WindowRequest = struct { blocks: []const []const u8, mode: OpenMode };
 pub const FontScope = enum { active, all };
 pub const Size = struct { columns: u16, rows: u16, cell_width_px: u16, cell_height_px: u16 };
 
+pub const CopyAction = enum {
+    left,
+    right,
+    up,
+    down,
+    page_up,
+    page_down,
+    start,
+    end,
+    top,
+    bottom,
+    visual,
+    line,
+    block,
+    search_forward,
+    search_backward,
+    next,
+    previous,
+    copy,
+    copy_keep,
+    exit,
+    ignore,
+};
+
 pub const Command = union(enum) {
     send_key: @import("rex/protocol.zig").KeyEvent,
     resize_terminal: Size,
@@ -80,6 +104,7 @@ pub const Command = union(enum) {
     scroll_top,
     scroll_bottom,
     copy_mode_enter,
+    copy_mode_action: CopyAction,
     copy_mode_exit,
     selection_start,
     selection_clear,
@@ -160,6 +185,7 @@ pub const Command = union(enum) {
             .scroll_top,
             .scroll_bottom,
             .copy_mode_enter,
+            .copy_mode_action,
             .copy_mode_exit,
             .selection_start,
             .selection_clear,

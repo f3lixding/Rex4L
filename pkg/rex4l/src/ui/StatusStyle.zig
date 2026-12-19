@@ -46,7 +46,7 @@ fn apply(provider: *gtk.CssProvider, options: *const Options) void {
 }
 
 // Custom light surfaces need dark type, independent of the OS theme.
-fn ink(background: [7]u8) []const u8 {
+pub fn ink(background: [7]u8) [:0]const u8 {
     var rgb: [3]u32 = undefined;
     for (&rgb, 0..) |*c, i| c.* = std.fmt.parseInt(u8, background[1 + i * 2 ..][0..2], 16) catch unreachable;
     return if (299 * rgb[0] + 587 * rgb[1] + 114 * rgb[2] > 128000) "#202126" else "#f0efed";

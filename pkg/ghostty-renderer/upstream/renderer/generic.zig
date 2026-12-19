@@ -273,6 +273,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
         /// The render state we update per loop.
         terminal_state: terminal.RenderState = .empty,
+        // Copy mode may position the cursor in history, outside the active grid.
+        copy_cursor: ?terminal.RenderState.Cursor.Viewport = null,
 
         /// The number of frames since the last terminal state reset.
         /// We reset the terminal state after ~100,000 frames (about 10 to
@@ -1430,7 +1432,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // y offset changed, new content was added to the screen.
                 // Update this BEFORE we update our render state so we can
                 // draw the new scrolled data immediately.
-                if (self.config.scroll_to_bottom_on_output) scroll: {
+                if (self.copy_cursor == null and self.config.scroll_to_bottom_on_output) scroll: {
                     const br = state.terminal.screens.active.pages.getBottomRight(.screen) orelse break :scroll;
 
                     // If the pin hasn't changed, then don't scroll.
@@ -1564,6 +1566,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // within it. This must be done before anything reads the
             // render state (e.g. rebuildCells).
             self.terminal_state.endUpdate();
+            if (self.copy_cursor) |pos| self.terminal_state.cursor.viewport = pos;
 
             // Outside the critical area we can update our links to contain
             // our regex results.

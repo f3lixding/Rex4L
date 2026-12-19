@@ -120,8 +120,16 @@ pub const Pane = struct {
     backing: []u8 = &.{},
     layout: ?[4]u32 = null,
     previous_cursor: ?usize = null,
+    copy_cursor: ?vt.RenderState.Cursor.Viewport = null,
+    selection_colors: ?[2]vt.color.RGB = null,
     row_ids: []vt.RenderState.Row.Id = &.{},
     rows_painted: usize = 0,
+
+    pub fn setCopyMode(self: *Pane, pos: ?vt.RenderState.Cursor.Viewport, colors: ?[2]vt.color.RGB) void {
+        self.selection_colors = colors;
+        if ((self.copy_cursor == null) != (pos == null)) self.layout = null;
+        self.copy_cursor = pos;
+    }
 
     pub fn init(host: *Host, scale: u16, points: f32) !Pane {
         const surface = cairo.Surface.imageCreate(.argb32, 1, 1);
@@ -161,6 +169,7 @@ pub const Pane = struct {
     pub fn frame(self: *Pane, terminal: *vt.Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
         errdefer self.layout = null;
         try self.state.update(self.alloc, terminal);
+        if (self.copy_cursor) |pos| self.state.cursor.viewport = pos;
         const stride = try std.math.mul(c_int, @intCast(width), 4);
         const len = try std.math.mul(usize, @intCast(stride), height);
         const layout = [4]u32{ width, height, pad_x, pad_y };
@@ -225,6 +234,12 @@ pub const Pane = struct {
                     var fg = style.fg(.{ .default = colors.foreground, .palette = &colors.palette });
                     var bg = style.bg(&cell.raw, &colors.palette) orelse colors.background;
                     if (style.flags.inverse) std.mem.swap(vt.color.RGB, &fg, &bg);
+                    if (data.selection) |range| {
+                        if (x >= range[0] and x <= range[1]) {
+                            bg = if (self.selection_colors) |c| c[0] else colors.foreground;
+                            fg = if (self.selection_colors) |c| c[1] else colors.background;
+                        }
+                    }
                     if (shape == .block) {
                         bg = cc;
                         fg = colors.background;
@@ -338,6 +353,49 @@ test "native pane renders VT foreground and background into opaque BGRA" {
     const pixels = try pane.frame(emulator.terminal, 128, 64, 0, 0, false);
     defer alloc.free(pixels);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, pixels[0..4]);
+}
+
+test "copy viewport preserves styled pixels and block cursor, independent of live output" {
+    const alloc = std.testing.allocator;
+    var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 16, .rows = 3 });
+    defer emulator.deinit();
+    emulator.feed("history\r\n\x1b[1;3;38;2;0;221;128;44mstyled 界\x1b[0m\r\nsecond\r\nlast");
+    var host = try Host.init(alloc, "Menlo", "adjust-cell-width=-15%");
+    defer host.deinit();
+    var pane = try Pane.init(&host, 2, 10.5);
+    defer pane.deinit();
+    const before = try pane.frame(emulator.terminal, 400, 160, 8, 4, true);
+    defer alloc.free(before);
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var copy = try @import("CopyViewport.zig").init(arena.allocator(), &emulator, "#ffb86c".*);
+    defer copy.deinit();
+    emulator.feed("\r\nnew output");
+    pane.setCopyMode(copy.cursor(), copy.selection_colors);
+    const frozen = try pane.frame(copy.frozen.terminal, 400, 160, 8, 4, true);
+    defer alloc.free(frozen);
+    try std.testing.expectEqualSlices(u8, before, frozen);
+    copy.grid.pos = .{ .x = 0, .y = 0 };
+    copy.grid.toggle(.block);
+    copy.grid.pos = .{ .x = 2, .y = 1 };
+    copy.top = 0;
+    try copy.update(null);
+    pane.setCopyMode(copy.cursor(), copy.selection_colors);
+    const selected = try pane.frame(copy.frozen.terminal, 400, 160, 8, 4, true);
+    defer alloc.free(selected);
+    const first = (4 * 400 + 8) * 4;
+    try std.testing.expectEqualSlices(u8, &.{ 0x6c, 0xb8, 0xff, 255 }, selected[first..][0..4]);
+    try std.testing.expectEqual(1, pane.state.cursor.viewport.?.y);
+    try std.testing.expectEqual(2, pane.state.cursor.viewport.?.x);
+    try std.testing.expectEqual(.block, pane.state.cursor.visual_style);
+    pane.setCopyMode(null, null);
+    const after = try pane.frame(emulator.terminal, 400, 160, 8, 4, true);
+    defer alloc.free(after);
+    var reference = try Pane.init(&host, 2, 10.5);
+    defer reference.deinit();
+    const live = try reference.frame(emulator.terminal, 400, 160, 8, 4, true);
+    defer alloc.free(live);
+    try std.testing.expectEqualSlices(u8, live, after);
 }
 
 test "incremental frames match full redraws for typing, cursor movement, scrolling and resize" {

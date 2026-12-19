@@ -29,6 +29,38 @@ In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type 
 
 An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
 
+## Copy mode
+
+Press **Leader + [** (normally `Ctrl+B`, then `[`) or choose **Enter Copy Mode** in the palette. The same terminal renderer displays a frozen VT snapshot with the pane's colors, text styles, font, cell spacing and a block cursor. Output continues in the live replica and appears when you exit. The default entry binding is `rex.bind("tmux/[", "pane.copy_mode.enter")`.
+
+| Keys | Action names | Behavior |
+| --- | --- | --- |
+| `h` `j` `k` `l` or arrows | `left` `down` `up` `right` | Move one cell or row |
+| `Ctrl+U` / `Ctrl+D`, Page Up / Down | `page_up` / `page_down` | Move one visible page |
+| `0` / `$`, `g` / `G` | `start` / `end`, `top` / `bottom` | Jump within a row or to the first / last row |
+| `v`, `V`, `Ctrl+V` | `visual`, `line`, `block` | Select characters, whole rows or a rectangle, including the cursor cell |
+| `/` / `?` | `search_forward` / `search_backward` | Type a case-sensitive literal, then Enter to search or Esc to cancel |
+| `n` / `N` | `next` / `previous` | Repeat in the chosen direction or the opposite direction, wrapping at the ends |
+| Enter or `y` | `copy` | Copy selection to the system clipboard and exit |
+| Shift+Enter | `copy_keep` | Copy without changing selection or leaving copy mode |
+| `Ctrl+C`, `q`, Esc | `exit` | Return to the live pane without copying |
+
+Move or search to extend a selection. Press the same visual shortcut again to clear it, or switch modes to keep the original anchor. Block copies preserve spaces. Searches operate on individual terminal rows.
+
+Rex4L sends the defaults to `client.keymap` at startup. The server applies `rex.bind` and `rex.unbind` from `init.lua`. Put these **outside** the `if rex4l then` guard. Prefix the action names above with `copy.` and the keys with `copy/`:
+
+```lua
+rex.mode("copy")
+rex.bind("copy/ctrl+f", "copy.page_down")
+rex.bind("copy/ctrl+b", "copy.page_up")
+rex.bind("copy/shift+y", "copy.copy_keep")
+rex.unbind("copy/q")
+```
+
+Run `rex config reload` and restart Rex4L to fetch the updated keymap. Rex4L only uses bindings returned by the server. Keep at least one `copy.exit` or `copy.copy` binding so you can leave copy mode.
+
+The shared `css_file` can target the small `.rex-copy-mode` indicator, its `.dialog-title` and the search `entry`. The renderer highlights selected cells with the configured status line accent.
+
 ## Status line
 
 ![Status line showing the workbench session with server active, three more windows and dev@studio](docs/status-line.png)

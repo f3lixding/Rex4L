@@ -77,6 +77,18 @@ pub const Pane = struct {
         self.renderer.deinit();
         self.host.grids.deref(self.key);
     }
+
+    pub fn setCopyMode(self: *Pane, pos: ?RenderState.Cursor.Viewport, colors: ?[2]color.RGB) void {
+        self.renderer.copy_cursor = pos;
+        if (colors) |c| {
+            self.renderer.config.selection_background = .{ .color = .{ .r = c[0].r, .g = c[0].g, .b = c[0].b } };
+            self.renderer.config.selection_foreground = .{ .color = .{ .r = c[1].r, .g = c[1].g, .b = c[1].b } };
+        } else {
+            self.renderer.config.selection_background = self.host.config.@"selection-background";
+            self.renderer.config.selection_foreground = self.host.config.@"selection-foreground";
+        }
+    }
+
     pub fn frame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
         try self.renderer.api.enterContext();
         defer self.renderer.api.threadExit();

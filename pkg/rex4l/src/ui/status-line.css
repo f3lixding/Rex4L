@@ -1,6 +1,6 @@
 /* Scope the shared theme so terminal content and other dialogs are unaffected. */
 .rex-status-line, .rex-status-list, .rex-status-list list,
-.rex-command-palette, .rex-session-picker {
+.rex-command-palette, .rex-session-picker, .rex-copy-mode {
     background: @rex_surface;
     color: @rex_ink;
     font-family: sans-serif;
@@ -102,7 +102,7 @@
     border-radius: 10px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
-.rex-command-palette .dialog-title { color: @rex_gold; font-weight: 600; }
+.rex-command-palette .dialog-title, .rex-copy-mode .dialog-title { color: @rex_gold; font-weight: 600; }
 .rex-command-palette .dialog-input {
     background: @rex_raised;
     color: @rex_ink;
@@ -121,6 +121,22 @@
 .rex-command-palette .run { color: @rex_gold; background: alpha(@rex_gold, 0.12); font-weight: 600; }
 .rex-command-palette .run:hover { background: alpha(@rex_gold, 0.22); color: @rex_gold; }
 .rex-command-palette .empty, .rex-session-picker .empty { padding: 12px; color: alpha(@rex_ink, 0.62); }
+
+/* Only the copy indicator and search prompt overlay the terminal texture. */
+.rex-copy-mode {
+    margin: 4px 8px;
+    padding: 3px 8px;
+    border: 1px solid alpha(@rex_gold, 0.4);
+    border-radius: 4px;
+    font-size: 12px;
+}
+.rex-copy-mode entry {
+    background: @rex_raised;
+    color: @rex_ink;
+    caret-color: @rex_gold;
+    font-family: monospace;
+    border: 1px solid @rex_gold;
+}
 
 /* Persistent session picker */
 .rex-session-picker { border-right: 1px solid alpha(@rex_ink, 0.14); }

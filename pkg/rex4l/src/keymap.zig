@@ -129,6 +129,10 @@ pub const Chord = struct {
             rest = rest[i + 1 ..];
         }
         if (eql(u8, rest, "space")) rest = " ";
+        // Rex canonicalizes these spellings in client.keymap responses.
+        if (eql(u8, rest, "esc")) rest = "escape";
+        if (eql(u8, rest, "pageup")) rest = "page_up";
+        if (eql(u8, rest, "pagedown")) rest = "page_down";
         if (std.meta.stringToEnum(Named, rest)) |name| {
             chord.key = .{ .named = name };
         } else {
@@ -138,6 +142,47 @@ pub const Chord = struct {
         return chord;
     }
 };
+
+fn copyBinding(comptime key: []const u8, comptime cmd: commands.CopyAction) Wire.Binding {
+    return .{ .mode = "copy", .keys = &.{key}, .action = "copy." ++ @tagName(cmd) };
+}
+
+// Rex resolves bindings but ships no copy-mode keys. These are input to
+// client.keymap only; the matcher must never bypass rex.bind or rex.unbind.
+const copyDefaults = [_]Wire.Binding{
+    .{ .mode = "tmux", .keys = &.{"["}, .action = "pane.copy_mode.enter" },
+    copyBinding("h", .left),
+    copyBinding("l", .right),
+    copyBinding("k", .up),
+    copyBinding("j", .down),
+    copyBinding("left", .left),
+    copyBinding("right", .right),
+    copyBinding("up", .up),
+    copyBinding("down", .down),
+    copyBinding("ctrl+u", .page_up),
+    copyBinding("ctrl+d", .page_down),
+    copyBinding("pageup", .page_up),
+    copyBinding("pagedown", .page_down),
+    copyBinding("0", .start),
+    copyBinding("$", .end),
+    copyBinding("g", .top),
+    copyBinding("shift+g", .bottom),
+    copyBinding("v", .visual),
+    copyBinding("shift+v", .line),
+    copyBinding("ctrl+v", .block),
+    copyBinding("/", .search_forward),
+    copyBinding("?", .search_backward),
+    copyBinding("n", .next),
+    copyBinding("shift+n", .previous),
+    copyBinding("enter", .copy),
+    copyBinding("y", .copy),
+    copyBinding("shift+enter", .copy_keep),
+    copyBinding("ctrl+c", .exit),
+    copyBinding("q", .exit),
+    copyBinding("esc", .exit),
+};
+
+pub const request: Wire.Params = .{ .defaults = &.{.{ .name = "Rex4L", .bindings = &copyDefaults }} };
 
 pub const Binding = struct {
     mode: []const u8,
@@ -169,6 +214,12 @@ fn arg(b: Wire.Binding, name: []const u8) std.json.Value {
 
 fn action(b: Wire.Binding) ?commands.Command {
     const a = b.action;
+    if (eql(u8, b.mode, "copy")) {
+        if (eql(u8, a, "pane.copy_mode.exit")) return .{ .copy_mode_action = .exit };
+        if (eql(u8, a, "pane.copy")) return .{ .copy_mode_action = .copy_keep };
+        if (!std.mem.startsWith(u8, a, "copy.")) return null;
+        return .{ .copy_mode_action = std.meta.stringToEnum(commands.CopyAction, a["copy.".len..]) orelse return null };
+    }
     const simple = std.StaticStringMap(commands.Command).initComptime([_]struct { []const u8, commands.Command }{
         .{ "client.mode.exit", .input_cancel },              .{ "client.tab.new", .window_new },                          .{ "client.tab.close", .window_close },
         .{ "client.tab.next", .{ .window_select = .next } }, .{ "client.tab.previous", .{ .window_select = .previous } }, .{ "session.switch", .session_pick },
@@ -259,6 +310,46 @@ test "Ctrl+T toggles the session picker only as an unbound normal shortcut" {
     try std.testing.expect(matcher.pressKey(&.{override}, toggle, 't').command == .window_new);
     matcher = .{ .mode = "tmux", .once = true };
     try std.testing.expect(matcher.pressKey(&.{}, toggle, 't') == .pass);
+}
+
+test "copy mode obeys server order, sequences, canonical keys and removals" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), &.{
+        copyBinding("j", .page_down),
+        copyBinding("j", .down),
+        .{ .mode = "copy", .keys = &.{ "g", "g" }, .action = "copy.top" },
+        copyBinding("esc", .exit),
+        copyBinding("pageup", .page_up),
+        copyBinding("pagedown", .page_down),
+    });
+    var matcher: Matcher = .{ .mode = "copy" };
+    try std.testing.expect(matcher.press(bindings, Chord.parse("j").?).command.copy_mode_action == .page_down);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("q").?) == .pass);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("g").?) == .consumed);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("g").?).command.copy_mode_action == .top);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("escape").?).command.copy_mode_action == .exit);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("page_up").?).command.copy_mode_action == .page_up);
+    try std.testing.expect(matcher.press(bindings, Chord.parse("page_down").?).command.copy_mode_action == .page_down);
+    matcher = .{};
+    try std.testing.expect(matcher.press(bindings, Chord.parse("j").?) == .pass);
+}
+
+test "leader bracket uses the resolved copy binding without reviving an unbound key" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), request.defaults[0].bindings);
+    try std.testing.expectEqual(copyDefaults.len, bindings.len);
+    var matcher: Matcher = .{};
+    const bracket = Chord.parse("[").?;
+    try std.testing.expect(matcher.pressKey(bindings, bracket, '[') == .pass);
+    try std.testing.expect(matcher.pressKey(bindings, Chord.parse("ctrl+b").?, 'b') == .consumed);
+    try std.testing.expect(matcher.pressKey(bindings, bracket, '[').command == .copy_mode_enter);
+    matcher = .{ .mode = "tmux", .once = true };
+    try std.testing.expect(matcher.pressKey(&.{}, bracket, '[') == .pass);
+    matcher = .{ .mode = "tmux", .once = true };
+    const override = Binding{ .mode = "tmux", .keys = &.{bracket}, .command = .pane_close, .once = false };
+    try std.testing.expect(matcher.pressKey(&.{override}, bracket, '[').command == .pane_close);
 }
 
 test "colon opens the palette only after the tmux leader and respects explicit bindings" {

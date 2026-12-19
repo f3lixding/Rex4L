@@ -10,6 +10,7 @@ const gdk = @import("gdk");
 const macos = @import("builtin").os.tag == .macos;
 const vt = if (macos) @import("MacPane.zig") else @import("ghostty-vt");
 const Replica = @import("../model/Replica.zig");
+const CopyViewport = @import("CopyViewport.zig");
 const RunCtx = @import("../RunCtx.zig");
 const commands = @import("../command.zig");
 const MainWindow = @import("application_window.zig").MainWindow;
@@ -33,6 +34,7 @@ rendering: bool = true,
 matcher: @import("../keymap.zig").Matcher = .{},
 closed: bool = false,
 replica: *Replica,
+copy_viewport: ?*CopyViewport = null,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
 font_size: f32,
@@ -81,7 +83,20 @@ pub fn asWidget(self: *Self) *gtk.Widget {
     return self.surface.asWidget();
 }
 
+/// The copy controller retains this surface until it detaches the viewport.
+pub fn setCopyViewport(self: *Self, viewport: ?*CopyViewport) void {
+    if (viewport != self.copy_viewport) {
+        const term = if (viewport) |v| v.frozen.terminal else self.replica.emulator.terminal;
+        // Switching between replicas must invalidate cached cells, even if
+        // the live terminal has not received any output while frozen.
+        term.screens.active.dirty.selection = true;
+    }
+    self.copy_viewport = viewport;
+    self.scheduleFrame(.viewport);
+}
+
 pub fn didFeed(self: *Self, bytes: []const u8) void {
+    if (self.copy_viewport != null) return;
     if (self.trace_frames) std.debug.print("frame-trace pane={s} feed_us={d} bytes={d}\n", .{ self.block_id, glib.getMonotonicTime(), bytes.len });
     if (self.trace_frames) {
         const storage = &self.replica.emulator.terminal.screens.active.kitty_images;
@@ -183,7 +198,10 @@ fn presentFrame(self: *Self) !void {
     _ = try self.cellSize(scale);
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
-    const pixels = try self.pane.?.frame(self.replica.emulator.terminal, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), self.asWidget().hasFocus() != 0);
+    const copy = self.copy_viewport;
+    const term = if (copy) |v| v.frozen.terminal else self.replica.emulator.terminal;
+    self.pane.?.setCopyMode(if (copy) |v| v.cursor() else null, if (copy) |v| v.selection_colors else null);
+    const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), copy != null or self.asWidget().hasFocus() != 0);
     errdefer alloc.free(pixels);
     const texture = if (macos) try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied) else try renderer.memoryTexture(alloc, w, h, pixels);
     defer texture.as(gobject.Object).unref();

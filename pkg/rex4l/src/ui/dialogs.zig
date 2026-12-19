@@ -1,11 +1,12 @@
 //! In-window prompts. The overlay owns its state; GTK continues to receive
-//! session updates, so never retain a SessionPicker row or terminal view here.
+//! session updates, so resolve actions by ID. Copy mode owns a surface ref.
 const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
 const gobject = @import("gobject");
 const commands = @import("../command.zig");
 const palette = @import("palette.zig");
+const CopyMode = @import("CopyMode.zig");
 const View = @import("TerminalView.zig");
 const Window = @import("application_window.zig").MainWindow;
 
@@ -26,21 +27,29 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     self.session = try a.dupe(u8, window.session_id);
     self.window = try a.dupe(u8, window.window_id);
     self.block = try a.dupe(u8, view.block_id);
-    widget.addCssClass("dialog-backdrop");
+    const keys = gtk.EventControllerKey.new();
+    keys.as(gtk.EventController).setPropagationPhase(.capture);
+    _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Dialog, Dialog.keyPressed, self, .{});
+    widget.addController(keys.as(gtk.EventController));
     backdrop.setChild(gtk.Box.new(.vertical, 0).as(gtk.Widget));
 
     const panel = gtk.Box.new(.vertical, 10);
     const frame = panel.as(gtk.Widget);
-    frame.addCssClass("background");
-    frame.addCssClass("dialog-panel");
     backdrop.addOverlay(frame);
     if (cmd == .copy_mode_enter) {
         _ = gtk.Overlay.signals.get_child_position.connect(backdrop, *Dialog, Dialog.positionCopy, self, .{});
-    } else {
-        frame.setHalign(.center);
-        frame.setValign(.center);
-        frame.setSizeRequest(if (cmd == .palette_open) 420 else 320, -1);
+        self.copy_mode = try CopyMode.init(a, panel, &view.replica.emulator, view.run_ctx.bindings, win.appearance.status_line.accent);
+        self.copy_mode.?.attach(view);
+        win.showOverlay(widget);
+        _ = self.copy_mode.?.hud.grabFocus();
+        return;
     }
+    widget.addCssClass("dialog-backdrop");
+    frame.addCssClass("background");
+    frame.addCssClass("dialog-panel");
+    frame.setHalign(.center);
+    frame.setValign(.center);
+    frame.setSizeRequest(if (cmd == .palette_open) 420 else 320, -1);
     const box = gtk.Box.new(.vertical, 10);
     const inner = box.as(gtk.Widget);
     if (cmd == .palette_open) {
@@ -55,7 +64,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     panel.append(inner);
     const title = gtk.Label.new(switch (cmd) {
         .palette_open => "Command Palette",
-        .copy_mode_enter => "Copy mode — v select · y copy · q exit",
         .prompt_session_rename => "Rename session",
         .prompt_pane_rename => "Rename pane",
         .prompt_window_rename => "Rename window",
@@ -67,7 +75,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     box.append(title.as(gtk.Widget));
     const focus: *gtk.Widget = switch (cmd) {
         .palette_open => self.commandList(box),
-        .copy_mode_enter => try self.copyView(box, view),
         else => blk: {
             const entry = gtk.Entry.new();
             self.entry = entry;
@@ -88,7 +95,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     const cancel = gtk.Button.newWithLabel("Cancel");
     const accept = gtk.Button.newWithLabel(switch (cmd) {
         .palette_open => "Run",
-        .copy_mode_enter => "Copy",
         else => "Rename",
     });
     if (cmd == .palette_open) accept.as(gtk.Widget).addCssClass("run");
@@ -97,10 +103,6 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     buttons.append(cancel.as(gtk.Widget));
     buttons.append(accept.as(gtk.Widget));
     box.append(buttons.as(gtk.Widget));
-    const keys = gtk.EventControllerKey.new();
-    keys.as(gtk.EventController).setPropagationPhase(.capture);
-    _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Dialog, Dialog.keyPressed, self, .{});
-    widget.addController(keys.as(gtk.EventController));
     win.showOverlay(widget);
     _ = focus.grabFocus();
     if (self.entry) |entry| entry.as(gtk.Editable).selectRegion(0, -1);
@@ -115,8 +117,7 @@ const Dialog = struct {
     block: []const u8 = "",
     arena: std.heap.ArenaAllocator,
     entry: ?*gtk.Entry = null,
-    text: ?*gtk.TextView = null,
-    selecting: bool = false,
+    copy_mode: ?CopyMode = null,
     results: ?*gtk.ListBox = null,
     result_scroll: ?*gtk.ScrolledWindow = null,
     matches: [palette.items.len]usize = undefined,
@@ -207,65 +208,26 @@ const Dialog = struct {
         return 0;
     }
 
-    fn copyView(self: *Dialog, box: *gtk.Box, view: *View) !*gtk.Widget {
-        const text = gtk.TextView.new();
-        self.text = text;
-        text.setEditable(0);
-        text.setMonospace(1);
-        const a = self.arena.allocator();
-        const contents = try view.replica.emulator.terminal.screens.active.dumpStringAlloc(a, .{ .screen = .{} });
-        const z = try a.dupeSentinel(u8, contents, 0);
-        const buffer = text.getBuffer();
-        buffer.setText(z.ptr, -1);
-        var end: gtk.TextIter = undefined;
-        buffer.getEndIter(&end);
-        buffer.placeCursor(&end);
-        text.scrollMarkOnscreen(buffer.getInsert());
-        const scroll = gtk.ScrolledWindow.new();
-        scroll.setChild(text.as(gtk.Widget));
-        scroll.as(gtk.Widget).setVexpand(1);
-        box.append(scroll.as(gtk.Widget));
-        return text.as(gtk.Widget);
-    }
-
     fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Dialog) callconv(.c) c_int {
+        if (self.copy_mode) |*mode| {
+            const result = mode.press(key, mods) catch |err| {
+                self.win.showError(err);
+                return 1;
+            };
+            switch (result) {
+                .pass => return 0,
+                .handled => {},
+                .copy_keep => mode.copy() catch |err| self.win.showError(err),
+                .copy_exit, .exit => self.close(result == .copy_exit),
+            }
+            return 1;
+        }
         if (key == gdk.KEY_Escape) {
             self.close(false);
             return 1;
         }
         if (self.results != null) return self.paletteKey(key, mods);
-        if (mods.control_mask or mods.alt_mask or mods.super_mask) return 0;
-        const text = self.text orelse return 0;
-        const buffer = text.getBuffer();
-        var pos: gtk.TextIter = undefined;
-        buffer.getIterAtMark(&pos, buffer.getInsert());
-        switch (key) {
-            gdk.KEY_q => self.close(false),
-            gdk.KEY_y => self.close(true),
-            gdk.KEY_Return => if (mods.shift_mask) buffer.copyClipboard(text.as(gtk.Widget).getClipboard()) else self.close(true),
-            gdk.KEY_v => {
-                self.selecting = !self.selecting;
-                buffer.placeCursor(&pos);
-            },
-            gdk.KEY_h, gdk.KEY_l, gdk.KEY_j, gdk.KEY_k, gdk.KEY_Left, gdk.KEY_Right, gdk.KEY_Up, gdk.KEY_Down => {
-                switch (key) {
-                    gdk.KEY_h, gdk.KEY_Left => _ = pos.backwardCursorPosition(),
-                    gdk.KEY_l, gdk.KEY_Right => _ = pos.forwardCursorPosition(),
-                    else => {
-                        const col = pos.getLineOffset();
-                        if (key == gdk.KEY_j or key == gdk.KEY_Down) {
-                            if (pos.forwardLine() == 0) return 1;
-                        } else if (pos.backwardLine() == 0) return 1;
-                        if (pos.endsLine() == 0) _ = pos.forwardToLineEnd();
-                        pos.setLineOffset(@min(col, pos.getLineOffset()));
-                    },
-                }
-                if (self.selecting or mods.shift_mask) buffer.moveMark(buffer.getInsert(), &pos) else buffer.placeCursor(&pos);
-                text.scrollMarkOnscreen(buffer.getInsert());
-            },
-            else => return 0,
-        }
-        return 1;
+        return 0;
     }
 
     fn activateRow(list: *gtk.ListBox, row: *gtk.ListBoxRow, self: *Dialog) callconv(.c) void {
@@ -288,10 +250,13 @@ const Dialog = struct {
     fn close(self: *Dialog, apply: bool) void {
         if (apply and self.results != null) return self.runSelected();
         defer self.win.dismissOverlay(self.widget);
+        if (self.copy_mode) |*mode| {
+            if (apply) mode.copy() catch |err| self.win.showError(err);
+            // Restore live rendering now, even if GTK retains the overlay.
+            return mode.detach();
+        }
         if (!apply) return;
-        if (self.text) |text| {
-            text.getBuffer().copyClipboard(text.as(gtk.Widget).getClipboard());
-        } else if (self.entry) |entry| {
+        if (self.entry) |entry| {
             const label = std.mem.span(entry.as(gtk.Editable).getText());
             const ctx = self.win.context.subscriptions;
             const command: commands.Command = switch (self.action) {
@@ -306,6 +271,7 @@ const Dialog = struct {
     fn destroy(data: ?*anyopaque) callconv(.c) void {
         const self: *Dialog = @ptrCast(@alignCast(data.?));
         const alloc = self.arena.child_allocator;
+        if (self.copy_mode) |*mode| mode.deinit();
         self.arena.deinit();
         alloc.destroy(self);
     }

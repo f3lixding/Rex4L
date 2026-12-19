@@ -362,7 +362,13 @@ pub const TerminalResize = struct {
 
 pub const ClientKeymap = struct {
     pub const name = "client.keymap";
-    pub const Params = struct {};
+    pub const Params = struct {
+        defaults: []const Layer = &.{},
+    };
+    pub const Layer = struct {
+        name: []const u8,
+        bindings: []const Binding,
+    };
     pub const Binding = struct {
         keys: []const []const u8,
         mode: []const u8 = "",

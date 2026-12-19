@@ -98,7 +98,7 @@ const App = struct {
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
 
-        return client.call(rex.protocol.ClientKeymap, .{});
+        return client.call(rex.protocol.ClientKeymap, @import("keymap.zig").request);
     }
 
     pub fn run(self: *App) !void {
