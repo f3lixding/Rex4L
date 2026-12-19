@@ -1,4 +1,4 @@
-//! The strip reserves one edge. Its window list opens inward over the
+//! The strip reserves one edge. Its session and window lists open over the
 //! workspace so expanding it never resizes a PTY.
 const std = @import("std");
 const gtk = @import("gtk");
@@ -13,11 +13,13 @@ const Session = @import("../model/Session.zig");
 const Window = @import("../model/Window.zig");
 const Self = @This();
 const preview_limit = 4;
+const Drawer = enum { windows, sessions };
 
 win: *MainWindow,
 style: Style,
 bar: *gtk.Box,
-session_group: *gtk.Box,
+session_toggle: *gtk.Button,
+drawer: Drawer = .windows,
 session: *gtk.Label,
 toggle: *gtk.Button,
 preview: *gtk.Box,
@@ -36,7 +38,7 @@ pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
         .win = win,
         .style = Style.init(gobject.ext.as(gtk.Widget, win).getDisplay(), options),
         .bar = gtk.Box.new(.horizontal, 0),
-        .session_group = gtk.Box.new(.horizontal, 8),
+        .session_toggle = gtk.Button.new(),
         .session = label(""),
         .toggle = gtk.Button.new(),
         .preview = gtk.Box.new(.horizontal, 1),
@@ -49,14 +51,20 @@ pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
     bar.addCssClass("rex-status-line");
     bar.addCssClass(@tagName(position));
     bar.setSizeRequest(-1, options.thickness);
-    self.session_group.as(gtk.Widget).addCssClass("session-group");
+    const group = gtk.Box.new(.horizontal, 8);
+    group.as(gtk.Widget).addCssClass("session-group");
     const mark = Icon.new(.layers);
     mark.addCssClass("session-mark");
-    self.session_group.append(mark);
+    group.append(mark);
     self.session.as(gtk.Widget).addCssClass("session");
     self.session.setMaxWidthChars(24);
-    self.session_group.append(self.session.as(gtk.Widget));
-    self.bar.append(self.session_group.as(gtk.Widget));
+    group.append(self.session.as(gtk.Widget));
+    self.session_toggle.setChild(group.as(gtk.Widget));
+    self.session_toggle.as(gtk.Widget).setCursorFromName("pointer");
+    self.session_toggle.as(gtk.Widget).setFocusOnClick(0);
+    self.session_toggle.as(gtk.Widget).setTooltipText("Switch session");
+    _ = gtk.Button.signals.clicked.connect(self.session_toggle, *Self, clicked, self, .{});
+    self.bar.append(self.session_toggle.as(gtk.Widget));
 
     self.toggle.setChild(self.preview.as(gtk.Widget));
     self.toggle.as(gtk.Widget).setCursorFromName("pointer");
@@ -143,7 +151,7 @@ fn sizeChanged(_: *gtk.Window, _: *gobject.ParamSpec, self: *Self) callconv(.c) 
     if (self.compact != self.isCompact()) self.refresh();
 }
 
-fn windowEntry(window: *Window, index: usize, active: bool, location: enum { compact, strip, drawer }) *gtk.Widget {
+fn entry(name: [:0]const u8, index: usize, active: bool, location: enum { compact, strip, drawer }) *gtk.Widget {
     const box = gtk.Box.new(.horizontal, if (location == .strip) 7 else 12);
     box.as(gtk.Widget).addCssClass("window");
     if (active) box.as(gtk.Widget).addCssClass("active");
@@ -154,7 +162,7 @@ fn windowEntry(window: *Window, index: usize, active: bool, location: enum { com
         badge.addCssClass("index");
         box.append(badge);
     }
-    const title = label(window.window_label);
+    const title = label(name);
     title.setMaxWidthChars(if (location == .drawer) 36 else 18);
     title.as(gtk.Widget).setHexpand(@intFromBool(location == .drawer));
     box.append(title.as(gtk.Widget));
@@ -183,11 +191,11 @@ pub fn refresh(self: *Self) void {
     while (self.preview.as(gtk.Widget).getFirstChild()) |child| self.preview.remove(child);
     const session = self.currentSession() orelse {
         self.close();
-        self.session_group.as(gtk.Widget).setVisible(0);
+        self.session_toggle.as(gtk.Widget).setVisible(0);
         self.toggle.as(gtk.Widget).setVisible(0);
         return;
     };
-    self.session_group.as(gtk.Widget).setVisible(1);
+    self.session_toggle.as(gtk.Widget).setVisible(1);
     self.session.as(gtk.Widget).setTooltipText(session.label.ptr);
     self.session.setText(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
     self.toggle.as(gtk.Widget).setVisible(1);
@@ -201,7 +209,7 @@ pub fn refresh(self: *Self) void {
     for (windows[0..count], 0..) |window, i| {
         const active = window == self.win.state.active_window;
         active_visible = active_visible or active;
-        self.preview.append(windowEntry(window, i, active, if (self.compact) .compact else .strip));
+        self.preview.append(entry(window.window_label, i, active, if (self.compact) .compact else .strip));
     }
     const all = gtk.Box.new(.horizontal, 6);
     all.as(gtk.Widget).addCssClass("all-windows");
@@ -223,10 +231,18 @@ fn expanded(self: *Self) bool {
 }
 
 pub fn open(self: *Self) void {
-    if (self.win.layout.as(gtk.Widget).getSensitive() == 0) return;
+    self.showDrawer(.windows);
+}
+
+fn showDrawer(self: *Self, drawer: Drawer) void {
     const session = self.currentSession() orelse return;
+    if (self.expanded()) {
+        self.clearHighlight();
+        self.drawerButton().as(gtk.Widget).removeCssClass("expanded");
+    } else if (self.win.layout.as(gtk.Widget).getSensitive() == 0) return;
+    self.drawer = drawer;
     self.win.layout.as(gtk.Widget).setSensitive(0);
-    self.toggle.as(gtk.Widget).addCssClass("expanded");
+    self.drawerButton().as(gtk.Widget).addCssClass("expanded");
     self.scroll.as(gtk.Widget).setVisible(1);
     self.populate(session);
 }
@@ -236,20 +252,53 @@ fn populate(self: *Self, session: *const Session) void {
     // them on reconciliation rather than keeping pointers into old snapshots.
     while (self.list.getRowAtIndex(0)) |row| self.list.remove(row.as(gtk.Widget));
     const active = self.win.state.active_window orelse return;
-    const target = if (self.highlight) |old| session.find(old.window_id) orelse active else active;
     var selected: c_int = 0;
-    for (session.windows.items, 0..) |window, i| {
-        if (window == target) selected = @intCast(i);
-        self.list.append(windowEntry(window, i, window == self.win.state.active_window, .drawer));
+    if (self.drawer == .sessions) {
+        var index: usize = 0;
+        var highlighted: ?c_int = null;
+        for (self.win.state.sessions.items) |item| {
+            if (item.windows.items.len == 0) continue;
+            const current = std.mem.eql(u8, item.id, session.id);
+            if (current) selected = @intCast(index);
+            if (self.highlight) |old| {
+                if (std.mem.eql(u8, item.id, old.session_id)) highlighted = @intCast(index);
+            }
+            self.list.append(entry(if (item.label.len == 0) "Unnamed session" else item.label, index, current, .drawer));
+            index += 1;
+        }
+        selected = highlighted orelse selected;
+    } else {
+        const target = if (self.highlight) |old| session.find(old.window_id) orelse active else active;
+        for (session.windows.items, 0..) |window, i| {
+            if (window == target) selected = @intCast(i);
+            self.list.append(entry(window.window_label, i, window == active, .drawer));
+        }
     }
     self.focusRow(selected);
+}
+
+fn drawerButton(self: *Self) *gtk.Button {
+    return if (self.drawer == .sessions) self.session_toggle else self.toggle;
+}
+
+// Match the session chooser's filtering and use the first window as its target.
+fn sessionAt(self: *Self, index: usize) ?*const Session {
+    var i: usize = 0;
+    for (self.win.state.sessions.items) |*item| {
+        if (item.windows.items.len == 0) continue;
+        if (i == index) return item;
+        i += 1;
+    }
+    return null;
 }
 
 fn focusRow(self: *Self, index: c_int) void {
     if (index < 0) return;
     const row = self.list.getRowAtIndex(index) orelse return;
-    const session = self.currentSession() orelse return;
-    const next = session.windows.items[@intCast(index)].ref();
+    const next = switch (self.drawer) {
+        .windows => (self.currentSession() orelse return).windows.items[@intCast(index)].ref(),
+        .sessions => (self.sessionAt(@intCast(index)) orelse return).windows.items[0].ref(),
+    };
     if (self.highlight) |old| old.unref();
     self.highlight = next;
     self.list.selectRow(row);
@@ -258,22 +307,27 @@ fn focusRow(self: *Self, index: c_int) void {
 
 fn close(self: *Self) void {
     if (!self.expanded()) return;
-    self.toggle.as(gtk.Widget).removeCssClass("expanded");
+    self.drawerButton().as(gtk.Widget).removeCssClass("expanded");
     self.scroll.as(gtk.Widget).setVisible(0);
     self.clearHighlight();
     self.win.layout.as(gtk.Widget).setSensitive(1);
     self.win.focusTerminal();
 }
 
-fn clicked(_: *gtk.Button, self: *Self) callconv(.c) void {
-    if (self.expanded()) self.close() else self.open();
+fn clicked(button: *gtk.Button, self: *Self) callconv(.c) void {
+    if (self.expanded() and self.drawerButton() == button) return self.close();
+    self.showDrawer(if (button == self.session_toggle) .sessions else .windows);
 }
 
 fn activateRow(_: *gtk.ListBox, row: *gtk.ListBoxRow, self: *Self) callconv(.c) void {
     const index = row.getIndex();
     if (index < 0) return;
     self.close();
-    self.win.selectWindow(.{ .index = @intCast(index) }) catch |err| self.win.showError(err);
+    if (self.drawer == .sessions) {
+        const target = self.sessionAt(@intCast(index)) orelse return;
+        if (target == self.currentSession()) return;
+        self.win.selectSession(.{ .id = target.id }) catch |err| self.win.showError(err);
+    } else self.win.selectWindow(.{ .index = @intCast(index) }) catch |err| self.win.showError(err);
 }
 
 fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {

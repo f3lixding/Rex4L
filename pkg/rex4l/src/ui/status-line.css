@@ -31,6 +31,9 @@
     box-shadow: inset 0 -1px alpha(@rex_ink, 0.09);
 }
 .rex-status-line .session-group { padding: 0 14px; }
+.rex-status-line button:hover .session-group,
+.rex-status-line .expanded .session-group { background: @rex_raised; }
+.rex-status-line .expanded .session { color: @rex_gold; }
 .rex-status-line .session { font-weight: 600; }
 .rex-status-line .session-mark { color: @rex_gold; }
 .rex-status-line .divider {

@@ -14,6 +14,9 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
     defer state.deinit();
     const arena = state.arena.allocator();
     try state.sessions.append(arena, .{ .label = "workbench", .id = "s" });
+    try state.sessions.append(arena, .{ .label = "empty", .id = "empty" });
+    try state.sessions.append(arena, .{ .label = "docs", .id = "docs" });
+    try state.sessions.items[2].windows.append(arena, try Window.create(a, "docs", "w", .{ .window_id = "w" }));
     const session = &state.sessions.items[0];
     const names = [_][]const u8{ "editor", "server", "git", "shell", "build", "logs", "docs" };
     for (names) |name| try session.windows.append(arena, try Window.create(a, "s", name, .{ .window_id = name, .label = name }));
@@ -46,5 +49,11 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
         try std.testing.expect(line.preview.as(gtk.Widget).getLastChild().?.hasCssClass("active") != 0);
         line.open();
         try std.testing.expectEqual(6, line.list.getSelectedRow().?.getIndex());
+        gobject.signalEmitByName(line.session_toggle.as(gobject.Object), "clicked");
+        try std.testing.expectEqual(0, line.list.getSelectedRow().?.getIndex());
+        try std.testing.expect(line.list.getRowAtIndex(1) != null and line.list.getRowAtIndex(2) == null);
+        gobject.signalEmitByName(line.list.as(gobject.Object), "row-activated", line.list.getSelectedRow().?);
+        try std.testing.expect(line.scroll.as(gtk.Widget).getVisible() == 0);
+        try std.testing.expect(state.active_window == session.windows.items[6]);
     }
 }
