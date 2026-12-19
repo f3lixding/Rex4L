@@ -1,12 +1,13 @@
-/* Shared visual vocabulary for the strip and the drawer. Keep GTK theme
-   overrides local: the terminal and the rest of the app have their own UI. */
-.rex-status-line, .rex-status-list, .rex-status-list list {
+/* Scope the shared theme so terminal content and other dialogs are unaffected. */
+.rex-status-line, .rex-status-list, .rex-status-list list,
+.rex-command-palette, .rex-session-picker {
     background: @rex_surface;
     color: @rex_ink;
     font-family: sans-serif;
     font-weight: normal;
 }
-.rex-status-line button, .rex-status-list row {
+.rex-status-line button, .rex-status-list row,
+.rex-command-palette row, .rex-command-palette button, .rex-session-picker .window {
     background: transparent;
     color: inherit;
     font: inherit;
@@ -20,7 +21,8 @@
     text-shadow: none;
     transition: background-color 110ms ease-out, color 110ms ease-out;
 }
-.rex-status-line button:focus-visible, .rex-status-list row:focus-visible {
+.rex-status-line button:focus-visible, .rex-status-list row:focus-visible,
+.rex-command-palette button:focus-visible, .rex-session-picker .window:focus-visible {
     outline: 1px solid alpha(@rex_gold, 0.7);
     outline-offset: -2px;
 }
@@ -47,8 +49,11 @@
     transition: background-color 110ms ease-out, color 110ms ease-out;
 }
 .rex-status-line .window:hover, .rex-status-line .all-windows:hover,
-.rex-status-list row:hover { background: @rex_raised; color: @rex_ink; }
-.rex-status-line .index, .rex-status-list .index, .rex-status-line .overflow {
+.rex-status-list row:hover, .rex-command-palette row:hover,
+.rex-command-palette button:hover, .rex-session-picker .window:hover,
+.rex-session-picker .session title:hover { background: @rex_raised; color: @rex_ink; }
+.rex-status-line .index, .rex-status-list .index, .rex-status-line .overflow,
+.rex-session-picker .index {
     font-family: monospace;
     font-size: 0.85em;
     color: alpha(@rex_ink, 0.54);
@@ -80,7 +85,50 @@
 .rex-status-list.right { border-right: none; }
 .rex-status-list list { padding: 4px; }
 .rex-status-list .window { padding: 8px 12px; }
-.rex-status-list row:selected { background: @rex_raised; box-shadow: inset 2px 0 @rex_gold; }
+.rex-status-list row:selected, .rex-command-palette row:selected {
+    background: @rex_raised;
+    color: @rex_ink;
+    box-shadow: inset 2px 0 @rex_gold;
+}
 .rex-status-list row:focus-visible { outline: none; }
 .rex-status-list .window.active { font-weight: 600; }
 .rex-status-list .current { color: @rex_gold; font-size: 0.85em; font-weight: 500; }
+
+/* Command palette */
+.rex-palette-backdrop { background: rgba(0, 0, 0, 0.30); }
+.rex-command-palette {
+    padding: 14px;
+    border: 1px solid alpha(@rex_ink, 0.14);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
+}
+.rex-command-palette .dialog-title { color: @rex_gold; font-weight: 600; }
+.rex-command-palette .dialog-input {
+    background: @rex_raised;
+    color: @rex_ink;
+    caret-color: @rex_gold;
+    font: inherit;
+    padding: 0 10px;
+    border: 1px solid alpha(@rex_ink, 0.14);
+    border-radius: 5px;
+    box-shadow: none;
+}
+.rex-command-palette .dialog-input:focus-within { border-color: @rex_gold; outline: none; }
+.rex-command-palette .dialog-input placeholder { color: alpha(@rex_ink, 0.62); }
+.rex-command-palette .command-palette { background: transparent; color: inherit; font: inherit; }
+.rex-command-palette row, .rex-session-picker .window { padding: 8px 12px; }
+.rex-command-palette button { padding: 6px 14px; border-radius: 5px; }
+.rex-command-palette .run { color: @rex_gold; background: alpha(@rex_gold, 0.12); font-weight: 600; }
+.rex-command-palette .run:hover { background: alpha(@rex_gold, 0.22); color: @rex_gold; }
+.rex-command-palette .empty, .rex-session-picker .empty { padding: 12px; color: alpha(@rex_ink, 0.62); }
+
+/* Persistent session picker */
+.rex-session-picker { border-right: 1px solid alpha(@rex_ink, 0.14); }
+.rex-session-picker .sessions { padding: 6px; }
+.rex-session-picker .session title { padding: 8px 6px; font-weight: 600; }
+.rex-session-picker .session arrow, .rex-session-picker .window.active .index { color: @rex_gold; }
+.rex-session-picker .window.active {
+    background: alpha(@rex_gold, 0.09);
+    box-shadow: inset 2px 0 @rex_gold;
+    font-weight: 600;
+}

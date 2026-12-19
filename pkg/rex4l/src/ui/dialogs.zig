@@ -43,10 +43,15 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     }
     const box = gtk.Box.new(.vertical, 10);
     const inner = box.as(gtk.Widget);
-    inner.setMarginStart(14);
-    inner.setMarginEnd(14);
-    inner.setMarginTop(14);
-    inner.setMarginBottom(14);
+    if (cmd == .palette_open) {
+        widget.addCssClass("rex-palette-backdrop");
+        frame.addCssClass("rex-command-palette");
+    } else {
+        inner.setMarginStart(14);
+        inner.setMarginEnd(14);
+        inner.setMarginTop(14);
+        inner.setMarginBottom(14);
+    }
     panel.append(inner);
     const title = gtk.Label.new(switch (cmd) {
         .palette_open => "Command Palette",
@@ -86,6 +91,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
         .copy_mode_enter => "Copy",
         else => "Rename",
     });
+    if (cmd == .palette_open) accept.as(gtk.Widget).addCssClass("run");
     _ = gtk.Button.signals.clicked.connect(cancel, *Dialog, Dialog.cancel, self, .{});
     _ = gtk.Button.signals.clicked.connect(accept, *Dialog, Dialog.accept, self, .{});
     buttons.append(cancel.as(gtk.Widget));
@@ -126,7 +132,9 @@ const Dialog = struct {
         self.results = list;
         list.as(gtk.Widget).addCssClass("command-palette");
         list.setSelectionMode(.browse);
-        list.setPlaceholder(gtk.Label.new("No matching commands").as(gtk.Widget));
+        const empty = gtk.Label.new("No matching commands").as(gtk.Widget);
+        empty.addCssClass("empty");
+        list.setPlaceholder(empty);
         _ = gtk.ListBox.signals.row_activated.connect(list, *Dialog, activateRow, self, .{});
         const scroll = gtk.ScrolledWindow.new();
         scroll.setPolicy(.never, .automatic);
@@ -151,8 +159,7 @@ const Dialog = struct {
             self.count += 1;
             const label = gtk.Label.new(item.title.ptr);
             label.setXalign(0);
-            label.as(gtk.Widget).setMarginTop(5);
-            label.as(gtk.Widget).setMarginBottom(5);
+            label.setEllipsize(.end);
             list.append(label.as(gtk.Widget));
         }
         list.selectRow(list.getRowAtIndex(0));

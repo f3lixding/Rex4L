@@ -45,9 +45,9 @@ You can also click a thumbnail, or click a session name or press **Enter** to sw
 
 For just the current session's window list, press **Leader+w** or click the windows or grid icon. Explicit Rex bindings take precedence.
 
-### Status line appearance
+### Status line, command palette and session picker appearance
 
-The default pairs a graphite surface with tmux-power gold accents. Icons are drawn by Rex4L and don't require a special font. Configure the strip in the shared Rex `init.lua` and restart Rex4L. All fields are optional; these are the defaults:
+The default pairs a graphite surface with tmux-power gold accents. Icons are drawn by Rex4L and don't require a special font. The command palette and vertical session picker share the strip's colors, font size and CSS file. Configure them in the shared Rex `init.lua` and restart Rex4L. All fields are optional; these are the defaults:
 
 ```lua
 if rex4l then
@@ -65,7 +65,13 @@ end
 
 `up` and `down` also work for `top` and `bottom`. On the sides the strip rotates, so thickness controls width and no extra space is needed for long names. Thickness is a minimum (12–256 pixels); GTK allows more space if the text requires it. Font size accepts 6–64 pixels. Colors use `#RRGGBB`.
 
-For finer control, set `css_file` to an absolute path or a path relative to `init.lua`. The file is loaded as GTK4 CSS after the built-in rules. Keep selectors scoped to `.rex-status-line` and `.rex-status-list` to avoid changing other widgets. Both also have a position class (`.top`, `.bottom`, `.left` or `.right`). See the [built-in rules](pkg/rex4l/src/ui/status-line.css) for all selectors. For example:
+For finer control, set `css_file` to an absolute path or a path relative to `init.lua`. The file is loaded as GTK4 CSS after the built-in rules. Scope selectors to the component you want to change:
+
+- `.rex-status-line` and `.rex-status-list` — strip and drawer, with a position class (`.top`, `.bottom`, `.left` or `.right`).
+- `.rex-command-palette` — `.dialog-title`, `.dialog-input`, `.command-palette row:selected`, `.empty`, `.dialog-actions` and `.run`. Use `.rex-palette-backdrop` for the area behind the panel.
+- `.rex-session-picker` — vertical sidebar with `.sessions`, `.session title`, `.window`, `.window.active`, `.index` and `.empty`.
+
+Use `@rex_surface`, `@rex_raised`, `@rex_gold` and `@rex_ink` for the configured background, segment, accent and automatic text color. See the [built-in rules](pkg/rex4l/src/ui/status-line.css) for all selectors. For example:
 
 ```css
 .rex-status-line, .rex-status-list { font-family: "JetBrains Mono"; }
@@ -76,6 +82,11 @@ For finer control, set `css_file` to an absolute path or a path relative to `ini
     color: #121212;
 }
 .rex-status-line .overflow { color: #ffffff; }
+.rex-command-palette .dialog-input { font-family: "JetBrains Mono"; }
+.rex-command-palette row:selected, .rex-session-picker .window.active {
+    background: alpha(@rex_gold, 0.16);
+    box-shadow: inset 3px 0 @rex_gold;
+}
 ```
 
 ## Window title bar
