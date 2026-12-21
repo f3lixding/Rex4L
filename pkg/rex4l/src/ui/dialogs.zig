@@ -109,6 +109,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
 }
 
 const Dialog = struct {
+    menu_keys: View.MenuKeys = .{},
     win: *Window,
     widget: *gtk.Widget,
     action: commands.Command,
@@ -222,9 +223,13 @@ const Dialog = struct {
             }
             return 1;
         }
-        if (View.isMenuExit(key, mods)) {
-            self.close(false);
-            return 1;
+        switch (self.menu_keys.press(self.win.context.subscriptions.run_ctx.bindings, key, mods)) {
+            .exit => {
+                self.close(false);
+                return 1;
+            },
+            .pending => return 1,
+            .pass => {},
         }
         if (self.results != null) return self.paletteKey(key, mods);
         return 0;

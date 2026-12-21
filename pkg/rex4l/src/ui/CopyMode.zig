@@ -125,7 +125,6 @@ pub const Result = enum { pass, handled, copy_exit, copy_keep, exit };
 
 pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
     var chord = View.chordFromKey(key, mods) orelse return if (self.searching != null) .pass else .handled;
-    if (chord.isModeExit()) return .exit;
     if (chord.key == .character and chord.shift) {
         const cp = chord.key.character;
         if (cp >= 'A' and cp <= 'Z') chord.key.character += 'a' - 'A' else chord.shift = false;

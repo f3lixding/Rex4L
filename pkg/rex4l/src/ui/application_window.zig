@@ -66,7 +66,7 @@ pub const MainWindow = extern struct {
         self.layout.append(self.content.as(gtk.Widget));
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
-        window.setChild(ctx.status_line.init(self));
+        window.setChild(ctx.status_line.init(self, subscriptions.run_ctx.bindings));
         // Bubble unhandled keys so the picker also works without a focused terminal.
         const keys = gtk.EventControllerKey.new();
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});

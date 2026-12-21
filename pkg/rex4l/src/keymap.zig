@@ -17,10 +17,6 @@ pub const Matcher = struct {
     fn pressKeyForOs(self: *Matcher, comptime os: std.Target.Os.Tag, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
         const leader = self.prefix.len == 0 and eql(u8, self.mode, "tmux");
         const normal = self.prefix.len == 0 and self.mode.len == 0;
-        if (!normal and chord.isModeExit()) {
-            self.* = .{};
-            return .consumed;
-        }
         const result = self.press(bindings, chord);
         if (result != .pass or chord.alt) return result;
         const zoom_modifier = if (os == .linux) chord.ctrl and !chord.super else chord.super and !chord.ctrl;
@@ -59,6 +55,16 @@ pub const Matcher = struct {
     }
 
     pub fn press(self: *Matcher, bindings: []const Binding, chord: Chord) Result {
+        const result = self.match(bindings, chord);
+        if (result == .command and result.command == .input_cancel) {
+            self.* = .{};
+            return .consumed;
+        }
+        return result;
+    }
+
+    // Menus own their lifetime and handle input_cancel by closing the widget.
+    pub fn match(self: *Matcher, bindings: []const Binding, chord: Chord) Result {
         const prefix = self.prefix;
         self.prefix = &.{};
 
@@ -79,7 +85,6 @@ pub const Matcher = struct {
 
             switch (b.command) {
                 .input_enter_mode => |mode| self.* = .{ .mode = mode, .once = b.once },
-                .input_cancel => self.* = .{},
                 else => return .{ .command = b.command },
             }
 
@@ -119,11 +124,6 @@ pub const Chord = struct {
     alt: bool = false,
     super: bool = false,
 
-    pub fn isModeExit(self: Chord) bool {
-        return self.ctrl and !self.shift and !self.alt and !self.super and self.key == .character and
-            (self.key.character == '[' or self.key.character == 'c');
-    }
-
     pub fn isSessionPickerToggle(self: Chord) bool {
         return std.meta.eql(self, comptime Chord.parse("ctrl+t").?);
     }
@@ -156,9 +156,13 @@ fn copyBinding(comptime key: []const u8, comptime cmd: commands.CopyAction) Wire
     return .{ .mode = "copy", .keys = &.{key}, .action = "copy." ++ @tagName(cmd) };
 }
 
-// Rex resolves bindings but ships no copy-mode keys. These are input to
-// client.keymap only; the matcher must never bypass rex.bind or rex.unbind.
-const copyDefaults = [_]Wire.Binding{
+// Submit defaults to Rex so rex.bind and rex.unbind apply before matching.
+const clientDefaults = [_]Wire.Binding{
+    .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
+    .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
+    .{ .mode = "menu", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
+    .{ .mode = "menu", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
+    .{ .mode = "menu", .keys = &.{"esc"}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"["}, .action = "pane.copy_mode.enter" },
     copyBinding("1", .count),
     copyBinding("2", .count),
@@ -220,12 +224,13 @@ const copyDefaults = [_]Wire.Binding{
     copyBinding("enter", .copy),
     copyBinding("y", .copy),
     copyBinding("shift+enter", .copy_keep),
+    copyBinding("ctrl+[", .exit),
     copyBinding("ctrl+c", .exit),
     copyBinding("q", .exit),
     copyBinding("esc", .clear),
 };
 
-pub const request: Wire.Params = .{ .defaults = &.{.{ .name = "Rex4L", .bindings = &copyDefaults }} };
+pub const request: Wire.Params = .{ .defaults = &.{.{ .name = "Rex4L", .bindings = &clientDefaults }} };
 
 pub const Binding = struct {
     mode: []const u8,
@@ -382,7 +387,7 @@ test "leader bracket uses the resolved copy binding without reviving an unbound 
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const bindings = try resolve(arena.allocator(), request.defaults[0].bindings);
-    try std.testing.expectEqual(copyDefaults.len, bindings.len);
+    try std.testing.expectEqual(clientDefaults.len, bindings.len);
     var matcher: Matcher = .{};
     const bracket = Chord.parse("[").?;
     try std.testing.expect(matcher.pressKey(bindings, bracket, '[') == .pass);
@@ -405,6 +410,44 @@ test "colon opens the palette only after the tmux leader and respects explicit b
     matcher = .{ .mode = "tmux", .once = true };
     const override = Binding{ .mode = "tmux", .keys = &.{colon}, .command = .session_new, .once = false };
     try std.testing.expect(matcher.pressKey(&.{override}, colon, ':').command == .session_new);
+}
+
+test "Ctrl+C and Ctrl+[ pass through to the terminal unless the leader was pressed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), clientDefaults[0..]);
+    var matcher: Matcher = .{};
+    const leader = Chord.parse("ctrl+b").?;
+    for ([_][]const u8{ "ctrl+c", "ctrl+[" }, "c[") |key, cp| {
+        const cancel = Chord.parse(key).?;
+        try std.testing.expect(matcher.pressKey(bindings, cancel, cp) == .pass);
+        try std.testing.expect(matcher.pressKey(bindings, leader, 'b') == .consumed);
+        try std.testing.expectEqualStrings("tmux", matcher.mode);
+        try std.testing.expect(matcher.pressKey(bindings, cancel, cp) == .consumed);
+        try std.testing.expectEqualStrings("", matcher.mode);
+    }
+}
+
+test "remapping leader cancellation to Ctrl+X leaves Ctrl+C available for a user command" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // Simulate the keymap returned by Rex after a user overrides the defaults.
+    const bindings = try resolve(arena.allocator(), &.{
+        .{ .mode = "tmux", .keys = &.{"ctrl+x"}, .action = "client.mode.exit" },
+        .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.tab.new" },
+    });
+    var matcher: Matcher = .{};
+    const leader = Chord.parse("ctrl+b").?;
+    try std.testing.expect(matcher.pressKey(bindings, leader, 'b') == .consumed);
+    try std.testing.expect(matcher.pressKey(bindings, Chord.parse("ctrl+x").?, 'x') == .consumed);
+    try std.testing.expectEqualStrings("", matcher.mode);
+
+    try std.testing.expect(matcher.pressKey(bindings, leader, 'b') == .consumed);
+    try std.testing.expect(matcher.pressKey(bindings, Chord.parse("ctrl+c").?, 'c').command == .window_new);
+
+    // The omitted Ctrl+[ binding must not be restored by a hardcoded fallback.
+    try std.testing.expect(matcher.pressKey(bindings, leader, 'b') == .consumed);
+    try std.testing.expect(matcher.pressKey(bindings, Chord.parse("ctrl+[").?, '[') == .pass);
 }
 
 test "leader defaults are one-shot and respect explicit overrides" {

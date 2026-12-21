@@ -35,7 +35,8 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
         win.overlay = gtk.Overlay.new();
         win.overlay.setChild(win.layout.as(gtk.Widget));
         var line: StatusLine = undefined;
-        const root = line.init(win);
+        const keymap = @import("../keymap.zig");
+        const root = line.init(win, try keymap.resolve(arena, keymap.request.defaults[0].bindings));
         defer line.deinit();
         window.setChild(root);
         root.allocate(840, 520, -1, null);
@@ -74,6 +75,14 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
             try std.testing.expect(line.panel.as(gtk.Widget).getVisible() == 0);
             line.open();
         }
+        const defaults = line.bindings;
+        line.bindings = try keymap.resolve(arena, &.{.{ .mode = "menu", .keys = &.{"ctrl+x"}, .action = "client.mode.exit" }});
+        try std.testing.expectEqual(0, line.handleKey(gdk.KEY_c, .{ .control_mask = true }));
+        try std.testing.expect(line.panel.as(gtk.Widget).getVisible() != 0);
+        try std.testing.expectEqual(1, line.handleKey(gdk.KEY_x, .{ .control_mask = true }));
+        try std.testing.expect(line.panel.as(gtk.Widget).getVisible() == 0);
+        line.bindings = defaults;
+        line.open();
         gobject.signalEmitByName(line.session_toggle.as(gobject.Object), "clicked");
         try std.testing.expectEqual(0, line.list.getSelectedRow().?.getIndex());
         try std.testing.expect(line.list.getRowAtIndex(1) != null and line.list.getRowAtIndex(2) == null);

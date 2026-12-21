@@ -38,13 +38,17 @@ compact: bool = false,
 // Keep the highlighted identity across a session refresh, even after reorder.
 highlight: ?*Window = null,
 
-pub fn init(self: *Self, win: *MainWindow) *gtk.Widget {
+bindings: []const @import("../keymap.zig").Binding,
+menu_keys: @import("TerminalView.zig").MenuKeys = .{},
+
+pub fn init(self: *Self, win: *MainWindow, bindings: []const @import("../keymap.zig").Binding) *gtk.Widget {
     const options = &win.appearance.status_line;
     const position = options.position;
     const side = position == .left or position == .right;
     const workspace = win.overlay.as(gtk.Widget);
     self.* = .{
         .win = win,
+        .bindings = bindings,
         .style = Style.init(gobject.ext.as(gtk.Widget, win).getDisplay(), options),
         .bar = gtk.Box.new(.horizontal, 0),
         .session_toggle = gtk.Button.new(),
@@ -269,6 +273,7 @@ pub fn showDrawer(self: *Self, drawer: Drawer) void {
     } else if (self.win.layout.as(gtk.Widget).getSensitive() == 0) return;
     self.cancelPreview();
     self.drawer = drawer;
+    self.menu_keys = .{};
     self.pending_g = false;
     const sessions = drawer == .sessions;
     const panel = self.panel.as(gtk.Widget);
@@ -508,9 +513,13 @@ fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.Modi
 }
 
 pub fn handleKey(self: *Self, key: c_uint, mods: gdk.ModifierType) c_int {
-    if (@import("TerminalView.zig").isMenuExit(key, mods)) {
-        self.close();
-        return 1;
+    switch (self.menu_keys.press(self.bindings, key, mods)) {
+        .exit => {
+            self.close();
+            return 1;
+        },
+        .pending => return 1,
+        .pass => {},
     }
     if (mods.control_mask or mods.alt_mask or mods.super_mask or mods.meta_mask) return 0;
     const row = self.list.getSelectedRow() orelse return 0;

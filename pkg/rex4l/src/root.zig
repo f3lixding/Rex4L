@@ -89,11 +89,6 @@ const App = struct {
         }
     }
 
-    /// This is the entry point of the app. It does the following:
-    /// - A control worker thread owns the Rex connection and is the main control loop.
-    /// - An egress worker to transport GTK events into server events for the server
-    /// - GTK runs on the main thread.
-    // Fetch once from the local control socket, independently of session clients.
     fn fetchKeymap(self: *App) !std.json.Parsed(rex.protocol.Response) {
         const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
         defer client.deinit();
@@ -119,7 +114,10 @@ const App = struct {
 
         defer self.bindings = &.{};
 
-        if (snapshot) |s| self.bindings = try @import("keymap.zig").resolve(arena.allocator(), s.value.bindings orelse &.{});
+        const keymap = @import("keymap.zig");
+        // Only fall back on request failure. An empty resolved keymap is intentional.
+        const raw = if (snapshot) |s| s.value.bindings orelse &.{} else keymap.request.defaults[0].bindings;
+        self.bindings = try keymap.resolve(arena.allocator(), raw);
         // A queue for events to be ingested by GTK UI thread
         // It is being written to by all other threads
         var storage: [4]events.PaneUpdate = undefined;

@@ -238,10 +238,19 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
 
 const Chord = @import("../keymap.zig").Chord;
 
-pub fn isMenuExit(key: c_uint, mods: gdk.ModifierType) bool {
-    if (key == gdk.KEY_Escape) return true;
-    return (chordFromKey(key, mods) orelse return false).isModeExit();
-}
+pub const MenuKeys = struct {
+    const keymap = @import("../keymap.zig");
+    matcher: keymap.Matcher = .{ .mode = "menu" },
+
+    pub fn press(self: *MenuKeys, bindings: []const keymap.Binding, key: c_uint, mods: gdk.ModifierType) enum { pass, pending, exit } {
+        const chord = chordFromKey(key, mods) orelse return .pass;
+        return switch (self.matcher.match(bindings, chord)) {
+            .command => |cmd| if (cmd == .input_cancel) .exit else .pass,
+            .consumed => .pending,
+            .pass => .pass,
+        };
+    }
+};
 
 pub fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
     const named: ?Chord.Named = switch (keyval) {
