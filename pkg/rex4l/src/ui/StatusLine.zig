@@ -328,6 +328,13 @@ fn sessionAt(self: *Self, index: usize) ?*const Session {
     return null;
 }
 
+fn stepRow(self: *Self, index: c_int) void {
+    if (self.drawer != .sessions) return self.focusRow(index);
+    const child = self.list.as(gtk.Widget).getLastChild() orelse return;
+    const last = gobject.ext.cast(gtk.ListBoxRow, child) orelse return;
+    self.focusRow(@mod(index, last.getIndex() + 1));
+}
+
 fn focusRow(self: *Self, index: c_int) void {
     if (index < 0) return;
     const row = self.list.getRowAtIndex(index) orelse return;
@@ -484,8 +491,8 @@ fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.Modi
                 if (gobject.ext.cast(gtk.ListBoxRow, child)) |last| self.focusRow(last.getIndex());
             }
         },
-        gdk.KEY_j, gdk.KEY_Down => self.focusRow(row.getIndex() + 1),
-        gdk.KEY_k, gdk.KEY_Up => self.focusRow(row.getIndex() - 1),
+        gdk.KEY_j, gdk.KEY_Down => self.stepRow(row.getIndex() + 1),
+        gdk.KEY_k, gdk.KEY_Up => self.stepRow(row.getIndex() - 1),
         gdk.KEY_Return, gdk.KEY_KP_Enter => activateRow(self.list, row, self),
         else => return 0,
     }
