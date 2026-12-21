@@ -40,12 +40,20 @@ pub fn cursor(self: *const Self) vt.RenderState.Cursor.Viewport {
     return .{ .x = @intCast(p.x), .y = @intCast(p.y - self.top), .wide_tail = pin.rowAndCell().cell.wide == .spacer_tail };
 }
 
-pub fn page(self: *Self, up: bool) void {
-    const height: usize = self.frozen.terminal.rows;
-    const bottom = self.grid.rows.len - height;
-    self.top = if (up) self.top -| height else @min(bottom, self.top + height);
+pub fn height(self: *const Self) usize {
+    return self.frozen.terminal.rows;
+}
+
+pub fn scroll(self: *Self, up: bool, lines: usize, move_cursor: bool) void {
+    const bottom = self.grid.rows.len - self.height();
+    self.top = if (up) self.top -| lines else @min(bottom, self.top +| lines);
     const y = &self.grid.pos.y;
-    y.* = if (up) y.* -| height else @min(self.grid.rows.len - 1, y.* + height);
+    if (move_cursor) y.* = if (up) y.* -| lines else y.* +| lines;
+    y.* = std.math.clamp(y.*, self.top, self.top + self.height() - 1);
+}
+
+pub fn center(self: *Self) void {
+    self.top = @min(self.grid.rows.len - self.height(), self.grid.pos.y -| (self.height() / 2));
 }
 
 pub fn update(self: *Self, match_end: ?usize) !void {

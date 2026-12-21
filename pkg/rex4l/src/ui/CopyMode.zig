@@ -15,7 +15,14 @@ view: ?*View = null,
 hud: *gtk.Widget,
 prompt: *gtk.Entry,
 title: *gtk.Label,
-searching: ?bool = null,
+searching: ?struct {
+    backward: bool,
+    count: usize,
+    origin: @import("CopyGrid.zig").Point,
+    top: usize,
+    preview: bool,
+} = null,
+repeat: usize = 0,
 backward: bool = false,
 query: []const u8 = "",
 bindings: []const keymap.Binding,
@@ -78,12 +85,20 @@ fn position(self: *Self) void {
 fn refresh(self: *Self, match_end: ?usize) !void {
     try self.viewport.update(match_end);
     self.position();
-    self.title.setText(if (self.viewport.grid.selection) |sel| switch (sel.mode) {
+    self.updateTitle();
+    if (self.view) |view| view.setCopyViewport(&self.viewport);
+}
+
+fn updateTitle(self: *Self) void {
+    const label: [:0]const u8 = if (self.viewport.grid.selection) |sel| switch (sel.mode) {
         .visual => "Visual",
         .line => "Visual line",
         .block => "Visual block",
-    } else "Copy mode");
-    if (self.view) |view| view.setCopyViewport(&self.viewport);
+    } else "Copy mode";
+    const count = if (self.searching) |s| s.count else self.repeat;
+    var buf: [64]u8 = undefined;
+    const title = if (count == 0 or (self.searching != null and count == 1)) label else std.fmt.bufPrintSentinel(&buf, "{s} · {d}", .{ label, count }, 0) catch unreachable;
+    self.title.setText(title.ptr);
 }
 
 pub fn copy(self: *Self) !void {
@@ -93,9 +108,15 @@ pub fn copy(self: *Self) !void {
     self.hud.getClipboard().setText(value.ptr);
 }
 
-fn search(self: *Self, backward: bool) !void {
+fn setQuery(self: *Self, input: []const u8) !void {
+    const query = try self.alloc.dupe(u8, input);
+    self.alloc.free(self.query);
+    self.query = query;
+}
+
+fn search(self: *Self, backward: bool, count: usize) !void {
     if (self.query.len == 0) return;
-    const end = self.viewport.grid.find(self.query, backward);
+    const end = self.viewport.grid.findNth(self.query, backward, count);
     try self.refresh(end);
     if (end == null) self.title.setText("No match");
 }
@@ -108,17 +129,9 @@ pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
         const cp = chord.key.character;
         if (cp >= 'A' and cp <= 'Z') chord.key.character += 'a' - 'A' else chord.shift = false;
     }
-    if (self.searching) |backward| {
-        if (key == gdk.KEY_Return or key == gdk.KEY_KP_Enter) {
-            const input = std.mem.span(self.prompt.as(gtk.Editable).getText());
-            if (input.len != 0) {
-                const query = try self.alloc.dupe(u8, input);
-                self.alloc.free(self.query);
-                self.query = query;
-            }
-            self.backward = backward;
-            try self.search(backward);
-        } else if (key != gdk.KEY_Escape) {
+    if (self.searching) |pending| {
+        const submit = key == gdk.KEY_Return or key == gdk.KEY_KP_Enter;
+        if (!submit and key != gdk.KEY_Escape) {
             // Text typed into the prompt must not start a copy-mode sequence.
             if (chord.ctrl) {
                 var probe = self.matcher;
@@ -130,12 +143,47 @@ pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
         self.searching = null;
         self.prompt.as(gtk.Widget).setVisible(0);
         _ = self.hud.grabFocus();
+        self.updateTitle();
+        const input = std.mem.span(self.prompt.as(gtk.Editable).getText());
+        if (pending.preview) {
+            if (submit and input.len == 0) {
+                self.backward = pending.backward;
+                return .handled;
+            }
+            // Cancel or a new query starts from the pre-preview location.
+            self.viewport.grid.pos = pending.origin;
+            self.viewport.top = pending.top;
+            if (!submit) try self.refresh(null);
+        }
+        if (submit) {
+            if (input.len != 0) try self.setQuery(input);
+            self.backward = pending.backward;
+            try self.search(pending.backward, pending.count);
+        }
         return .handled;
     }
     const action = switch (self.matcher.press(self.bindings, chord)) {
         .command => |cmd| cmd.copy_mode_action,
-        .pass, .consumed => return .handled,
+        .consumed => return .handled, // Preserve the count through a key sequence.
+        .pass => {
+            self.repeat = 0;
+            self.updateTitle();
+            return .handled;
+        },
     };
+    // Zero starts a line unless a count is already being entered. Resolve
+    // bindings first so a server override on a digit still takes priority.
+    if (action == .count or (self.repeat != 0 and action == .start and key == '0')) {
+        if (key >= '0' and key <= '9') self.repeat = @min(9999, self.repeat * 10 + key - '0');
+        self.updateTitle();
+        return .handled;
+    }
+    const counted = self.repeat != 0;
+    const count = @max(1, self.repeat);
+    if (counted) {
+        self.repeat = 0;
+        self.updateTitle();
+    }
     const grid = &self.viewport.grid;
     const p = &grid.pos;
     switch (action) {
@@ -143,11 +191,24 @@ pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
         .copy => return .copy_exit,
         .copy_keep => return .copy_keep,
         .ignore => return .handled,
-        .left => p.x -|= 1,
-        .right => p.x = @min(grid.cols - 1, p.x + 1),
-        .up => p.y -|= 1,
-        .down => p.y = @min(grid.rows.len - 1, p.y + 1),
-        .page_up, .page_down => self.viewport.page(action == .page_up),
+        .count => unreachable,
+        .other_end => if (count % 2 == 1) grid.otherEnd(),
+        .clear => grid.selection = null,
+        .begin => grid.selection = .{ .anchor = p.*, .mode = .visual },
+        .left => p.x -|= count,
+        .right => p.x = @min(grid.cols - 1, p.x + count),
+        .up => p.y -|= count,
+        .down => p.y = @min(grid.rows.len - 1, p.y + count),
+        .page_up, .page_down => self.viewport.scroll(action == .page_up, self.viewport.height() *| count, true),
+        .scroll_up, .scroll_down => self.viewport.scroll(action == .scroll_up, count, false),
+        .center => self.viewport.center(),
+        .viewport_top => p.y = self.viewport.top + @min(count, self.viewport.height()) - 1,
+        .viewport_middle => p.y = self.viewport.top + self.viewport.height() / 2,
+        .viewport_bottom => p.y = self.viewport.top + self.viewport.height() - @min(count, self.viewport.height()),
+        .first_nonblank => p.x = grid.firstNonblank(),
+        .next_word, .next_space => grid.moveWord(false, false, action == .next_space, count),
+        .previous_word, .previous_space => grid.moveWord(true, false, action == .previous_space, count),
+        .word_end, .space_end => grid.moveWord(false, true, action == .space_end, count),
         .start => p.x = 0,
         .end => p.x = grid.endColumn(),
         .top => p.y = 0,
@@ -156,20 +217,77 @@ pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
         .line => grid.toggle(.line),
         .block => grid.toggle(.block),
         .search_forward, .search_backward => {
-            self.searching = action == .search_backward;
-            self.prompt.setPlaceholderText(if (self.searching.?) "? Search backward" else "/ Search forward");
+            const backward = action == .search_backward;
+            const preview = counted and self.query.len != 0;
+            self.searching = .{ .backward = backward, .count = count, .origin = p.*, .top = self.viewport.top, .preview = preview };
+            if (preview) try self.search(backward, count) else self.updateTitle();
+            self.prompt.setPlaceholderText(if (self.searching.?.backward) "? Search backward" else "/ Search forward");
             self.prompt.as(gtk.Editable).setText("");
             self.prompt.as(gtk.Widget).setVisible(1);
             _ = self.prompt.as(gtk.Widget).grabFocus();
             return .handled;
         },
+        .search_word_forward, .search_word_backward => {
+            try self.setQuery(grid.currentWord() orelse return .handled);
+            self.backward = action == .search_word_backward;
+            try self.search(self.backward, count);
+            return .handled;
+        },
         .next, .previous => {
-            try self.search(self.backward != (action == .previous));
+            try self.search(self.backward != (action == .previous), count);
             return .handled;
         },
     }
     try self.refresh(null);
     return .handled;
+}
+
+test "counts survive a search prompt and reset after one command or cancellation" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var emulator = try Emulator.initPreview(std.testing.io, a, .{ .cols = 20, .rows = 4 });
+    defer emulator.deinit();
+    emulator.feed("hit hit\r\nhit\r\nhit\r\nlast");
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const window = gtk.Window.new();
+    defer window.destroy();
+    const box = gtk.Box.new(.vertical, 0);
+    window.setChild(box.as(gtk.Widget));
+    const bindings = try keymap.resolve(arena.allocator(), keymap.request.defaults[0].bindings);
+    var mode = try init(arena.allocator(), box, &emulator, bindings, "#ffb86c".*);
+    defer mode.deinit();
+    const p = &mode.viewport.grid.pos;
+    const expect = std.testing.expect;
+    for ("2/") |k| _ = try mode.press(k, .{});
+    mode.prompt.as(gtk.Editable).setText("hit");
+    _ = try mode.press(gdk.KEY_Return, .{});
+    try expect(p.y == 0 and p.x == 4);
+    try expect(mode.viewport.frozen.terminal.screens.active.selection != null);
+    for ("2n") |k| _ = try mode.press(k, .{});
+    try expect(p.y == 2 and p.x == 0);
+    _ = try mode.press('n', .{});
+    try expect(p.y == 0 and p.x == 0);
+    for ("2/") |k| _ = try mode.press(k, .{});
+    try expect(p.y == 1 and p.x == 0);
+    _ = try mode.press(gdk.KEY_Escape, .{});
+    try expect(p.y == 0 and p.x == 0);
+    for ("2?") |k| _ = try mode.press(k, .{});
+    try expect(p.y == 1 and p.x == 0);
+    _ = try mode.press(gdk.KEY_Return, .{});
+    try expect(p.y == 1 and p.x == 0);
+    for ("3/") |k| _ = try mode.press(k, .{});
+    _ = try mode.press(gdk.KEY_Escape, .{});
+    _ = try mode.press('j', .{});
+    try expect(p.y == 2);
+    for ("10l") |k| _ = try mode.press(k, .{});
+    try expect(p.x == 10);
+    for ("0v3lo") |k| _ = try mode.press(k, .{});
+    try expect(p.x == 0 and mode.viewport.grid.selection.?.anchor.x == 3);
+    _ = try mode.press(gdk.KEY_Escape, .{});
+    try expect(mode.viewport.grid.selection == null);
+    for ("9999999k") |k| _ = try mode.press(k, .{});
+    try expect(p.y == 0);
 }
 
 test "copy mode GTK keys preserve selection, search direction and scrollback" {

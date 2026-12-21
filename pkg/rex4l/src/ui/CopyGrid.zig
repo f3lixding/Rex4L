@@ -77,6 +77,10 @@ pub fn toggle(self: *Self, mode: Mode) void {
     } else self.selection = .{ .mode = mode, .anchor = self.pos };
 }
 
+pub fn otherEnd(self: *Self) void {
+    if (self.selection) |*sel| std.mem.swap(Point, &self.pos, &sel.anchor);
+}
+
 pub fn bounds(self: *const Self) [2]usize {
     const y = self.selection.?.anchor.y;
     return .{ @min(y, self.pos.y), @max(y, self.pos.y) };
@@ -119,9 +123,76 @@ pub fn copy(self: *const Self, a: std.mem.Allocator) ![:0]u8 {
     return result.toOwnedSliceSentinel(a, 0);
 }
 
+pub fn firstNonblank(self: *const Self) usize {
+    const row = self.rows[self.pos.y];
+    return row.col(std.mem.findNone(u8, row.text, " ") orelse 0);
+}
+
 pub fn endColumn(self: *const Self) usize {
     const row = self.rows[self.pos.y];
     return row.col(std.mem.trimEnd(u8, row.text, " ").len -| 1);
+}
+
+fn isWord(self: *const Self, point: Point, big: bool) bool {
+    const row = self.rows[point.y];
+    const ch = row.text[row.offset(point.x)];
+    return if (big) ch != ' ' else ch >= 128 or ch == '_' or std.ascii.isAlphanumeric(ch);
+}
+
+// Return a neighboring grapheme, skipping the spacer cell of wide glyphs.
+fn step(self: *const Self, p: Point, back: bool) ?Point {
+    const row = self.rows[p.y];
+    if (back) {
+        var x = p.x;
+        while (x > 0 and row.offset(x - 1) == row.offset(p.x)) x -= 1;
+        if (x > 0) return .{ .x = x - 1, .y = p.y };
+        return if (p.y == 0) null else .{ .x = self.cols - 1, .y = p.y - 1 };
+    }
+    var x = p.x + 1;
+    while (x < self.cols and row.offset(x) == row.offset(p.x)) x += 1;
+    if (x < self.cols) return .{ .x = x, .y = p.y };
+    return if (p.y + 1 == self.rows.len) null else .{ .x = 0, .y = p.y + 1 };
+}
+
+pub fn moveWord(self: *Self, back: bool, end: bool, big: bool, count: usize) void {
+    var remaining = count;
+    var point = self.pos;
+    while (self.step(point, back)) |p| {
+        point = p;
+        if (!self.isWord(p, big)) continue;
+        if (self.step(p, !end)) |neighbor| {
+            const same_line = p.y == neighbor.y or self.rows[@min(p.y, neighbor.y)].wraps;
+            if (same_line and self.isWord(neighbor, big)) continue;
+        }
+        const row = self.rows[p.y];
+        self.pos = .{ .x = row.col(row.offset(p.x)), .y = p.y };
+        remaining -= 1;
+        if (remaining == 0) break;
+    }
+}
+
+/// Return the physical-row word and normalize the search origin so # skips it.
+pub fn currentWord(self: *Self) ?[]const u8 {
+    if (!self.isWord(self.pos, false)) return null;
+    const y = self.pos.y;
+    const row = self.rows[y];
+    var right = self.pos.x + 1;
+    while (right < self.cols and self.isWord(.{ .x = right, .y = y }, false)) right += 1;
+    while (self.pos.x > 0 and self.isWord(.{ .x = self.pos.x - 1, .y = y }, false)) self.pos.x -= 1;
+    return row.text[row.offset(self.pos.x)..row.offset(right)];
+}
+
+pub fn findNth(self: *Self, query: []const u8, backward: bool, count: usize) ?usize {
+    var end = self.find(query, backward) orelse return null;
+    const first = self.pos;
+    var remaining = count - 1;
+    while (remaining > 0) {
+        end = self.find(query, backward) orelse return null;
+        remaining -= 1;
+        // Once wrapped, skip whole cycles instead of scanning history again.
+        if (std.meta.eql(first, self.pos)) remaining %= count - 1 - remaining;
+    }
+    return end;
 }
 
 /// Search strictly beyond the cursor, wrapping once. Return the last matched cell.
@@ -143,6 +214,51 @@ pub fn find(self: *Self, query: []const u8, backward: bool) ?usize {
         y = if (backward) (y + self.rows.len - 1) % self.rows.len else (y + 1) % self.rows.len;
     }
     return null;
+}
+
+test "other end preserves every selection and moves the active endpoint" {
+    var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 8, .rows = 3 });
+    defer emulator.deinit();
+    emulator.feed("abcdef\r\n123456\r\nghijkl");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var grid = try init(a, emulator.terminal.screens.active);
+    const start = Point{ .x = 4, .y = 0 };
+    const end = Point{ .x = 1, .y = 2 };
+    for ([_]Mode{ .visual, .block, .line }) |mode| {
+        grid.pos = start;
+        grid.toggle(mode);
+        grid.pos = end;
+        const before = try grid.copy(a);
+        grid.otherEnd();
+        try std.testing.expectEqual(start, grid.pos);
+        try std.testing.expectEqual(end, grid.selection.?.anchor);
+        try std.testing.expectEqualStrings(before, try grid.copy(a));
+        grid.pos.y += 1;
+        try std.testing.expectEqual([2]usize{ 1, 2 }, grid.bounds());
+        grid.toggle(mode);
+    }
+}
+
+test "word motions distinguish punctuation, whitespace and wide glyphs" {
+    var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 });
+    defer emulator.deinit();
+    emulator.feed("  a-b  界x\r\nnext");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var grid = try init(arena.allocator(), emulator.terminal.screens.active);
+    grid.pos = .{ .x = 0, .y = 0 };
+    try std.testing.expectEqual(2, grid.firstNonblank());
+    grid.moveWord(false, false, false, 2);
+    try std.testing.expectEqual(4, grid.pos.x);
+    grid.moveWord(false, true, false, 1);
+    try std.testing.expectEqual(9, grid.pos.x);
+    try std.testing.expectEqualStrings("界x", grid.currentWord().?);
+    grid.moveWord(false, false, true, 1);
+    try std.testing.expectEqual(Point{ .x = 0, .y = 1 }, grid.pos);
+    grid.moveWord(true, false, true, 2);
+    try std.testing.expectEqual(Point{ .x = 2, .y = 0 }, grid.pos);
 }
 
 test "combining marks and soft wraps stay intact when copying" {

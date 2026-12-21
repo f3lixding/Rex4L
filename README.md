@@ -36,14 +36,24 @@ Press **Leader + [** (normally `Ctrl+B`, then `[`) or choose **Enter Copy Mode**
 | Keys | Action names | Behavior |
 | --- | --- | --- |
 | `h` `j` `k` `l` or arrows | `left` `down` `up` `right` | Move one cell or row |
-| `Ctrl+U` / `Ctrl+D`, Page Up / Down | `page_up` / `page_down` | Move one visible page |
-| `0` / `$`, `g` / `G` | `start` / `end`, `top` / `bottom` | Jump within a row or to the first / last row |
+| `1`–`9`, then `0`–`9` | `count` | Prefix a motion or search with a count (up to 9999) |
+| `Ctrl+U` / `Ctrl+D`, `Ctrl+B` / `Ctrl+F`, Page Up / Down | `page_up` / `page_down` | Move one visible page |
+| `K` / `J`, `Ctrl+Y` / `Ctrl+E` | `scroll_up` / `scroll_down` | Scroll the viewport, keeping the cursor on its row when possible |
+| `H` / `M` / `L`, `z` | `viewport_top` / `viewport_middle` / `viewport_bottom`, `center` | Move to a visible row or center the cursor row |
+| `0` / `$`, `^`, `g` / `G` | `start` / `end`, `first_nonblank`, `top` / `bottom` | Jump within a row or to the first / last row |
+| `w` / `b` / `e` | `next_word` / `previous_word` / `word_end` | Move between word starts or to a word end |
+| `W` / `B` / `E` | `next_space` / `previous_space` / `space_end` | Same motions, treating punctuation as part of the word |
 | `v`, `V`, `Ctrl+V` | `visual`, `line`, `block` | Select characters, whole rows or a rectangle, including the cursor cell |
+| Space / Esc | `begin` / `clear` | Begin a character selection or clear it without exiting |
+| `o` | `other_end` | Swap cursor and anchor without changing the selected cells |
+| `*` / `#` | `search_word_forward` / `search_word_backward` | Search for the word under the cursor |
 | `/` / `?` | `search_forward` / `search_backward` | Type a case-sensitive literal, then Enter to search or Esc to cancel |
 | `n` / `N` | `next` / `previous` | Repeat in the chosen direction or the opposite direction, wrapping at the ends |
 | Enter or `y` | `copy` | Copy selection to the system clipboard and exit |
 | Shift+Enter | `copy_keep` | Copy without changing selection or leaving copy mode |
-| `Ctrl+C`, `q`, Esc | `exit` | Return to the live pane without copying |
+| `Ctrl+C`, `q` | `exit` | Return to the live pane without copying |
+
+For example, `10j` moves down ten rows. `2/error` then Enter jumps to the second following `error`. With a previous query, `2/` immediately previews the second match ahead and `2?` the second match behind. Press Enter to accept, type a replacement query, or press Esc to return to the original position. `3n` repeats the current search three times. A standalone `0` still moves to the start of the row.
 
 Move or search to extend a selection. Press the same visual shortcut again to clear it, or switch modes to keep the original anchor. Block copies preserve spaces. Searches operate on individual terminal rows.
 
@@ -51,8 +61,7 @@ Rex4L sends the defaults to `client.keymap` at startup. The server applies `rex.
 
 ```lua
 rex.mode("copy")
-rex.bind("copy/ctrl+f", "copy.page_down")
-rex.bind("copy/ctrl+b", "copy.page_up")
+rex.bind("copy/ctrl+o", "copy.other_end")
 rex.bind("copy/shift+y", "copy.copy_keep")
 rex.unbind("copy/q")
 ```
