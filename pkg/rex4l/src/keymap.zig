@@ -5,6 +5,9 @@ pub const Matcher = struct {
     mode: []const u8 = "",
     once: bool = false,
     prefix: []const Chord = &.{},
+    repeat_until_us: ?i64 = null,
+
+    const repeat_interval_us = 500 * std.time.us_per_ms;
 
     pub const Result = union(enum) { pass, consumed, command: commands.Command };
 
@@ -12,6 +15,30 @@ pub const Matcher = struct {
     // in every keyboard layout. An explicit binding always wins.
     pub fn pressKey(self: *Matcher, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
         return self.pressKeyForOs(@import("builtin").os.tag, bindings, chord, codepoint);
+    }
+
+    pub fn pressTimedKey(self: *Matcher, bindings: []const Binding, chord: Chord, codepoint: u32, now_us: i64) Result {
+        if (self.repeat_until_us) |deadline| {
+            if (now_us < deadline) {
+                const result = self.match(bindings, chord);
+                if (result == .command and result.command == .pane_resize) {
+                    self.* = .{ .mode = "tmux", .once = true, .repeat_until_us = now_us + repeat_interval_us };
+                    return result;
+                }
+                if (result == .command and result.command == .input_cancel) return .consumed;
+                if (result == .consumed and self.prefix.len != 0) return result;
+            }
+            // A non-repeatable key (or an expired deadline) returns to normal
+            // input. Process this key again without the leader active.
+            self.* = .{};
+        }
+
+        const leader = self.once and eql(u8, self.mode, "tmux");
+        const result = self.pressKey(bindings, chord, codepoint);
+        if (leader and result == .command and result.command == .pane_resize) {
+            self.* = .{ .mode = "tmux", .once = true, .repeat_until_us = now_us + repeat_interval_us };
+        }
+        return result;
     }
 
     fn pressKeyForOs(self: *Matcher, comptime os: std.Target.Os.Tag, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
@@ -77,6 +104,7 @@ pub const Matcher = struct {
             }
 
             if (b.keys.len > prefix.len + 1) {
+                if (self.repeat_until_us != null and b.command != .pane_resize) continue;
                 self.prefix = b.keys[0 .. prefix.len + 1];
                 return .consumed;
             }
@@ -477,6 +505,32 @@ test "tmux split shortcuts resolve to the requested pane direction" {
     var matcher = Matcher{ .mode = "tmux" };
     try std.testing.expectEqual(commands.Direction.right, matcher.press(bindings, Chord.parse("shift+5").?).command.pane_split.direction);
     try std.testing.expectEqual(commands.Direction.down, matcher.press(bindings, Chord.parse("-").?).command.pane_split.direction);
+}
+
+test "leader resize repeats for 500 ms after each resize" {
+    const leader = Chord.parse("ctrl+b").?;
+    const left = Chord.parse("shift+h").?;
+    const right = Chord.parse("shift+l").?;
+    const x = Chord.parse("x").?;
+    const bindings = [_]Binding{
+        .{ .mode = "tmux", .keys = &.{left}, .command = .{ .pane_resize = .{ .direction = .left } }, .once = false },
+        .{ .mode = "tmux", .keys = &.{right}, .command = .{ .pane_resize = .{ .direction = .right } }, .once = false },
+        .{ .mode = "tmux", .keys = &.{x}, .command = .window_close, .once = false },
+    };
+    var matcher: Matcher = .{};
+    try std.testing.expect(matcher.pressTimedKey(&bindings, leader, 'b', 0) == .consumed);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, left, 'H', 1_000_000).command.pane_resize.direction == .left);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, left, 'H', 1_400_000).command.pane_resize.direction == .left);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, right, 'L', 1_800_000).command.pane_resize.direction == .right);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, left, 'H', 2_300_000) == .pass);
+
+    try std.testing.expect(matcher.pressTimedKey(&bindings, leader, 'b', 3_000_000) == .consumed);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, left, 'H', 3_100_000).command == .pane_resize);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, x, 'x', 3_200_000) == .pass);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, left, 'H', 3_300_000) == .pass);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, leader, 'b', 3_400_000) == .consumed);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, x, 'x', 3_500_000).command == .window_close);
+    try std.testing.expect(matcher.pressTimedKey(&bindings, left, 'H', 3_600_000) == .pass);
 }
 
 test "resolve server bindings in order, keeping modes and typed arguments" {

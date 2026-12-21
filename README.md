@@ -29,6 +29,10 @@ In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type 
 
 An explicit `tmux` binding takes precedence over the colon shortcut. To open the palette with a different shortcut, bind `client.palette.toggle` in Rex's `init.lua`.
 
+## Repeating pane resize
+
+After a leader-bound `pane.resize` action, press a resize key again within **500 ms** without pressing the leader. Each resize restarts the timer. For example, if `Shift+H` is bound to resize left, press **Leader**, then **Shift+H**, **Shift+H**, **Shift+H**. Other shortcuts remain one-shot.
+
 ## Copy mode
 
 Press **Leader + [** (normally `Ctrl+B`, then `[`) or choose **Enter Copy Mode** in the palette. The same terminal renderer displays a frozen VT snapshot with the pane's colors, text styles, font, cell spacing and a block cursor. Output continues in the live replica and appears when you exit. The default entry binding is `rex.bind("tmux/[", "pane.copy_mode.enter")`.

@@ -314,7 +314,7 @@ fn baseKey(self: *Self, controller: *gtk.EventControllerKey, keyval: c_uint, key
 
 fn handleBinding(self: *Self, base: c_uint, modifiers: gdk.ModifierType, keyval: c_uint) bool {
     const chord = chordFromKey(base, modifiers) orelse return false;
-    switch (self.matcher.pressKey(self.run_ctx.bindings, chord, gdk.keyvalToUnicode(keyval))) {
+    switch (self.matcher.pressTimedKey(self.run_ctx.bindings, chord, gdk.keyvalToUnicode(keyval), glib.getMonotonicTime())) {
         .pass => return false,
         .consumed => return true,
         .command => |cmd| {
