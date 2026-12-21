@@ -1,4 +1,4 @@
-//! Shared GTK theme for the strip, drawer, command palette and session picker.
+//! Shared GTK theme for the strip, drawer, prompts and session picker.
 const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
@@ -39,7 +39,7 @@ fn apply(provider: *gtk.CssProvider, options: *const Options) void {
         \\@define-color rex_raised {s};
         \\@define-color rex_gold {s};
         \\@define-color rex_ink {s};
-        \\.rex-status-line, .rex-status-list, .rex-status-list list, .rex-command-palette, .rex-session-picker {{ font-size: {d}px; }}
+        \\.rex-status-line, .rex-status-list, .rex-status-list list, .rex-prompt, .rex-session-picker {{ font-size: {d}px; }}
         \\{s}
     , .{ &options.background, &options.segment, &options.accent, ink(options.background), options.font_size, rules }, 0) catch unreachable;
     provider.loadFromData(css.ptr, @intCast(css.len));
@@ -52,7 +52,7 @@ pub fn ink(background: [7]u8) [:0]const u8 {
     return if (299 * rgb[0] + 587 * rgb[1] + 114 * rgb[2] > 128000) "#202126" else "#f0efed";
 }
 
-test "GTK accepts status line, drawer, command palette and session picker rules" {
+test "GTK accepts status line, drawer, prompt and session picker rules" {
     const parser = gtk.CssProvider.new();
     defer parser.unref();
     var valid = true;

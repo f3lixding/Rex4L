@@ -45,8 +45,10 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
         return;
     }
     widget.addCssClass("dialog-backdrop");
+    widget.addCssClass("rex-prompt-backdrop");
     frame.addCssClass("background");
     frame.addCssClass("dialog-panel");
+    frame.addCssClass("rex-prompt");
     frame.setHalign(.center);
     frame.setValign(.center);
     frame.setSizeRequest(if (cmd == .palette_open) 420 else 320, -1);
@@ -56,10 +58,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
         widget.addCssClass("rex-palette-backdrop");
         frame.addCssClass("rex-command-palette");
     } else {
-        inner.setMarginStart(14);
-        inner.setMarginEnd(14);
-        inner.setMarginTop(14);
-        inner.setMarginBottom(14);
+        frame.addCssClass("rex-rename-dialog");
     }
     panel.append(inner);
     const title = gtk.Label.new(switch (cmd) {
@@ -97,6 +96,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
         .palette_open => "Run",
         else => "Rename",
     });
+    accept.as(gtk.Widget).addCssClass("primary-action");
     if (cmd == .palette_open) accept.as(gtk.Widget).addCssClass("run");
     _ = gtk.Button.signals.clicked.connect(cancel, *Dialog, Dialog.cancel, self, .{});
     _ = gtk.Button.signals.clicked.connect(accept, *Dialog, Dialog.accept, self, .{});

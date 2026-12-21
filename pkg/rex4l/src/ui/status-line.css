@@ -1,13 +1,13 @@
 /* Scope the shared theme so terminal content and other dialogs are unaffected. */
 .rex-status-line, .rex-status-list, .rex-status-list list,
-.rex-command-palette, .rex-session-picker, .rex-copy-mode {
+.rex-prompt, .rex-session-picker, .rex-copy-mode {
     background: @rex_surface;
     color: @rex_ink;
     font-family: sans-serif;
     font-weight: normal;
 }
 .rex-status-line button, .rex-status-list row,
-.rex-command-palette row, .rex-command-palette button, .rex-session-picker .window {
+.rex-command-palette row, .rex-prompt button, .rex-session-picker .window {
     background: transparent;
     color: inherit;
     font: inherit;
@@ -22,7 +22,7 @@
     transition: background-color 110ms ease-out, color 110ms ease-out;
 }
 .rex-status-line button:focus-visible, .rex-status-list row:focus-visible,
-.rex-command-palette button:focus-visible, .rex-session-picker .window:focus-visible {
+.rex-prompt button:focus-visible, .rex-session-picker .window:focus-visible {
     outline: 1px solid alpha(@rex_gold, 0.7);
     outline-offset: -2px;
 }
@@ -50,7 +50,7 @@
 }
 .rex-status-line .window:hover, .rex-status-line .all-windows:hover,
 .rex-status-list row:hover, .rex-command-palette row:hover,
-.rex-command-palette button:hover, .rex-session-picker .window:hover,
+.rex-prompt button:hover, .rex-session-picker .window:hover,
 .rex-session-picker .session title:hover { background: @rex_raised; color: @rex_ink; }
 .rex-status-line .index, .rex-status-list .index, .rex-status-line .overflow,
 .rex-session-picker .index {
@@ -94,16 +94,16 @@
 .rex-status-list .window.active { font-weight: 600; }
 .rex-status-list .current { color: @rex_gold; font-size: 0.85em; font-weight: 500; }
 
-/* Command palette */
-.rex-palette-backdrop { background: rgba(0, 0, 0, 0.30); }
-.rex-command-palette {
+/* Shared command palette and rename prompts */
+.rex-prompt-backdrop { background: rgba(0, 0, 0, 0.30); }
+.rex-prompt {
     padding: 14px;
     border: 1px solid alpha(@rex_ink, 0.14);
     border-radius: 10px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
-.rex-command-palette .dialog-title, .rex-copy-mode .dialog-title { color: @rex_gold; font-weight: 600; }
-.rex-command-palette .dialog-input {
+.rex-prompt .dialog-title, .rex-copy-mode .dialog-title { color: @rex_gold; font-weight: 600; }
+.rex-prompt .dialog-input {
     background: @rex_raised;
     color: @rex_ink;
     caret-color: @rex_gold;
@@ -113,13 +113,14 @@
     border-radius: 5px;
     box-shadow: none;
 }
-.rex-command-palette .dialog-input:focus-within { border-color: @rex_gold; outline: none; }
-.rex-command-palette .dialog-input placeholder { color: alpha(@rex_ink, 0.62); }
+.rex-prompt .dialog-input:focus-within { border-color: @rex_gold; outline: none; }
+.rex-prompt .dialog-input placeholder { color: alpha(@rex_ink, 0.62); }
+.rex-prompt .dialog-input selection { background: alpha(@rex_gold, 0.30); color: @rex_ink; }
 .rex-command-palette .command-palette { background: transparent; color: inherit; font: inherit; }
 .rex-command-palette row, .rex-session-picker .window { padding: 8px 12px; }
-.rex-command-palette button { padding: 6px 14px; border-radius: 5px; }
-.rex-command-palette .run { color: @rex_gold; background: alpha(@rex_gold, 0.12); font-weight: 600; }
-.rex-command-palette .run:hover { background: alpha(@rex_gold, 0.22); color: @rex_gold; }
+.rex-prompt button { padding: 6px 14px; border-radius: 5px; }
+.rex-prompt .primary-action { color: @rex_gold; background: alpha(@rex_gold, 0.12); font-weight: 600; }
+.rex-prompt .primary-action:hover { background: alpha(@rex_gold, 0.22); color: @rex_gold; }
 .rex-command-palette .empty, .rex-session-picker .empty { padding: 12px; color: alpha(@rex_ink, 0.62); }
 
 /* Only the copy indicator and search prompt overlay the terminal texture. */
