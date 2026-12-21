@@ -27,6 +27,7 @@ fn edge(value: f64, size: c_int) c_int {
 
 alloc: std.mem.Allocator,
 widget: *gtk.Overlay,
+borders: *gtk.Widget,
 fixed: *gtk.Fixed,
 run_ctx: RunCtx,
 appearance: *const Appearance,
@@ -76,41 +77,61 @@ pub fn new(
     appearance: *const Appearance,
     window: *Window,
 ) !*Self {
+    // Allocate the area and a container for each visible pane.
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const slots = try alloc.alloc(Slot, window.visible().len);
     for (slots) |*slot| slot.* = .{ .container = gtk.Box.new(.vertical, 0) };
+
+    // Initialize the area and its overlay widgets.
+    const border_layer = gobject.ext.newInstance(BorderLayer, .{});
+    border_layer.area = self;
     self.* = .{
         .alloc = alloc,
         .widget = gtk.Overlay.new(),
+        .borders = gobject.ext.as(gtk.Widget, border_layer),
         .fixed = gtk.Fixed.new(),
         .run_ctx = run_ctx,
         .appearance = appearance,
         .slots = slots,
         .window = window.ref(),
     };
-    const layer = gobject.ext.newInstance(BorderLayer, .{});
-    layer.area = self;
-    const base = gobject.ext.as(gtk.DrawingArea, layer);
+
+    // Paint the background across the entire viewport.
+    const base = gtk.DrawingArea.new();
+    base.setDrawFunc(drawBackground, self, null);
     base.as(gtk.Widget).setCanTarget(0);
     self.widget.setChild(base.as(gtk.Widget));
+
+    // Draw borders above the background without intercepting pointer events.
+    self.borders.setCanTarget(0);
+    self.widget.addOverlay(self.borders);
+
+    // Clip the pane strip to the viewport without letting it size the window.
     const fixed_widget = self.fixed.as(gtk.Widget);
     self.widget.addOverlay(fixed_widget);
     self.widget.setMeasureOverlay(fixed_widget, 0);
     self.widget.setClipOverlay(fixed_widget, 1);
+
+    // Keep pane containers hidden until layout assigns their positions.
     for (slots) |slot| {
         const child = slot.container.as(gtk.Widget);
         child.setOverflow(.hidden);
         child.setVisible(0);
         self.fixed.put(child, 0, 0);
     }
+
+    // Fill the available space and clip content at the area edges.
     const widget = self.asWidget();
     widget.setOverflow(.hidden);
     widget.setHexpand(1);
     widget.setVexpand(1);
+
+    // Tie the area's lifetime to the widget and track viewport changes.
     widget.as(gobject.Object).setDataFull("rex4l-terminal-area", self, destroy);
     _ = gtk.DrawingArea.signals.resize.connect(base, *Self, onResize, self, .{});
     _ = gobject.Object.signals.notify.connect(widget, *Self, onScale, self, .{ .detail = "scale-factor" });
+
     return self;
 }
 
@@ -144,7 +165,7 @@ fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self
 }
 
 fn onFocus(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
-    if (self.widget.getChild()) |base| base.queueDraw();
+    self.borders.queueDraw();
 }
 
 // Both panes use the same pixel band at a split. At the window edges
@@ -159,8 +180,14 @@ fn contentRect(r: PixelRect, w: c_int, h: c_int, t: c_int) PixelRect {
     return .{ .x = x, .y = y, .width = @max(0, bandStart(r.x + r.width, w, t) - x), .height = @max(0, bandStart(r.y + r.height, h, t) - y) };
 }
 
-// Emit solid GSK nodes instead of rasterizing and uploading a viewport-sized
-// Cairo surface on every frame. Keep DrawingArea's allocation/resize signal.
+fn drawBackground(_: *gtk.DrawingArea, cr: *@import("cairo").Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
+    const self: *Self = @ptrCast(@alignCast(data.?));
+    const color = rgba(self.appearance.scroll_background);
+    cr.setSourceRgb(color.f_red, color.f_green, color.f_blue);
+    cr.paint();
+}
+
+// Emit solid GSK nodes for the borders that animate on every frame.
 const BorderLayer = extern struct {
     pub const Parent = gtk.DrawingArea;
     parent_instance: Parent,
@@ -202,9 +229,6 @@ fn fill(snap: *gtk.Snapshot, color: gdk.RGBA, x: c_int, y: c_int, w: c_int, h: c
 
 fn drawBorders(self: *Self, snap: *gtk.Snapshot) void {
     const b = self.appearance.border;
-    if (self.window.scrolling.enabled or self.progress < 1) {
-        fill(snap, rgba(self.appearance.scroll_background), 0, 0, self.width, self.height);
-    }
     // Paint focus last so the shared divider takes the active color.
     for ([_]bool{ false, true }) |active| {
         const t = if (active) b.active_width else b.width;
@@ -369,7 +393,12 @@ fn tick(_: *gtk.Widget, clock: *gdk.FrameClock, data: ?*anyopaque) callconv(.c) 
 
 fn present(self: *Self) void {
     for (0..self.slots.len) |i| self.place(i);
-    if (self.widget.getChild()) |base| base.queueDraw();
+    // A transformed pane can leave newly exposed pixels out of GTK's damage
+    // region. Rebuild the full Cairo background on layout frames, including
+    // the final frame that replaces the transform with a real allocation.
+    // Normal terminal output and the polling refresh bypass present().
+    self.widget.getChild().?.queueDraw();
+    self.borders.queueDraw();
 }
 
 pub fn refresh(self: *Self) void {
@@ -449,6 +478,67 @@ test "outer borders stay inside and odd and even dividers occupy one band" {
         try std.testing.expectEqual(t, b.x - (a.x + a.width));
         try std.testing.expectEqual(801 - t, b.x + b.width);
         try std.testing.expectEqual(500 - 2 * t, a.height);
+    }
+}
+
+test "scrolling backdrop stays opaque as a pane shrinks and grows" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const renderer = @import("ghostty-renderer");
+    const alloc = std.testing.allocator;
+    const model = try Window.create(alloc, "s", "w", .{
+        .window_id = "w",
+        .layers = &.{.{
+            .layout = .{ .rect = .{ 0, 0, 1, 1 }, .block_id = "p" },
+            .blocks = &.{.{ .block_id = "p", .creator_name = "com.superlogical.terminal" }},
+        }},
+    });
+    defer model.unref();
+    const appearance = Appearance{ .scroll_background = "#123456".* };
+    const area = try Self.new(alloc, undefined, &appearance, model);
+    const window = gtk.Window.new();
+    defer window.destroy();
+    window.setChild(area.asWidget());
+    const width = 320;
+    const height = 120;
+    window.setDefaultSize(width, height);
+    window.present();
+    area.asWidget().allocate(width, height, -1, null);
+    area.toggleScrolling();
+    area.layout(false, true);
+    const pane = renderer.RenderSurface.new();
+    const texture = try renderer.memoryTexture(alloc, 1, 1, try alloc.dupe(u8, &.{ 255, 255, 255, 255 }));
+    defer texture.as(gobject.Object).unref();
+    pane.setTexture(texture, .top_left);
+    pane.asWidget().setVexpand(1);
+    area.slots[0].container.append(pane.asWidget());
+    for ([_]f64{ 0.5, 0.25, 0.625 }) |fraction| {
+        model.scrolling.column(0).fraction = fraction;
+        area.layout(false, false);
+        const slot = area.slots[0];
+        const r = slot.goal.content;
+        const box = slot.container.as(gtk.Widget);
+        box.setVisible(1);
+        box.setSizeRequest(r.width, r.height);
+        area.fixed.move(box, @floatFromInt(r.x), @floatFromInt(r.y));
+        area.asWidget().allocate(width, height, -1, null);
+        const snap = gtk.Snapshot.new();
+        window.as(gtk.Widget).snapshotChild(area.asWidget(), snap);
+        const node = snap.freeToNode() orelse return error.MissingBackdrop;
+        defer node.unref();
+        var buffer: [width * height]u32 = @splat(0);
+        const output = window.as(gtk.Native).getRenderer().?.renderTexture(node, &.{
+            .f_origin = .{ .f_x = 0, .f_y = 0 },
+            .f_size = .{ .f_width = width, .f_height = height },
+        });
+        defer output.as(gobject.Object).unref();
+        output.download(@ptrCast(&buffer), width * 4);
+        const row = buffer[width * (height / 2) ..][0..width];
+        const col = model.scrolling.column(0);
+        const left: usize = @intCast(col.x - model.scrolling.offset);
+        const right = left + @as(usize, @intCast(col.width));
+        try std.testing.expectEqual(@as(u32, 0xffffffff), row[(left + right) / 2]);
+        for (row[0..left]) |pixel| try std.testing.expectEqual(@as(u32, 0xff123456), pixel);
+        for (row[right..]) |pixel| try std.testing.expectEqual(@as(u32, 0xff123456), pixel);
     }
 }
 
