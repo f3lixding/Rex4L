@@ -49,7 +49,31 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
         try std.testing.expect(line.preview.as(gtk.Widget).getLastChild().?.hasCssClass("active") != 0);
         line.open();
         try std.testing.expectEqual(6, line.list.getSelectedRow().?.getIndex());
-        try std.testing.expect(line.overview.as(gtk.Widget).getVisible() == 0);
+        try std.testing.expect(line.overview.as(gtk.Widget).getVisible() != 0);
+        try std.testing.expect(line.list.getRowAtIndex(0).?.getHeader() != null);
+        try std.testing.expect(line.list.getRowAtIndex(1).?.getHeader() == null);
+        const docs = line.list.getRowAtIndex(7).?;
+        try std.testing.expect(docs.getHeader() != null and line.list.getRowAtIndex(8) == null);
+        const gdk = @import("gdk");
+        try std.testing.expectEqual(1, line.handleKey(gdk.KEY_j, .{}));
+        try std.testing.expect(line.list.getSelectedRow() == docs);
+        _ = line.handleKey(gdk.KEY_j, .{});
+        try std.testing.expectEqual(0, line.list.getSelectedRow().?.getIndex());
+        _ = line.handleKey(gdk.KEY_k, .{});
+        try std.testing.expect(line.list.getSelectedRow() == docs);
+        line.refresh();
+        try std.testing.expectEqual(7, line.list.getSelectedRow().?.getIndex());
+        try std.testing.expect(line.highlight == state.sessions.items[2].windows.items[0]);
+        try std.testing.expect(state.active_window == session.windows.items[6]);
+        line.paneChanged(session.windows.items[2]);
+        try std.testing.expectEqual(0, line.preview_source);
+        line.paneChanged(line.highlight.?);
+        try std.testing.expect(line.preview_source != 0);
+        for ([_]c_uint{ gdk.KEY_bracketleft, gdk.KEY_c }) |key| {
+            try std.testing.expectEqual(1, line.handleKey(key, .{ .control_mask = true }));
+            try std.testing.expect(line.panel.as(gtk.Widget).getVisible() == 0);
+            line.open();
+        }
         gobject.signalEmitByName(line.session_toggle.as(gobject.Object), "clicked");
         try std.testing.expectEqual(0, line.list.getSelectedRow().?.getIndex());
         try std.testing.expect(line.list.getRowAtIndex(1) != null and line.list.getRowAtIndex(2) == null);

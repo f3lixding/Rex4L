@@ -9,7 +9,11 @@ const vt = @import("ghostty-vt");
 const Window = @import("../model/Window.zig");
 const Hint = @import("WindowHint.zig");
 const Block = @import("../model/Block.zig");
-const Session = @import("../model/Session.zig");
+pub const Windows = struct {
+    items: []const *Window,
+    first: usize,
+    total: usize,
+};
 const Options = @import("../config.zig").StatusLine;
 
 const Rect = struct { x: f64, y: f64, w: f64, h: f64 };
@@ -60,8 +64,8 @@ pub const Grid = struct {
     }
 };
 
-pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Session, active: ?*Window, options: *const Options, prefix: []const u8) void {
-    const grid = Grid.init(width, height, session.windows.items.len);
+pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, windows: Windows, active: ?*Window, options: *const Options, prefix: []const u8) void {
+    const grid = Grid.init(width, height, windows.items.len);
     const title = pangocairo.createLayout(cr);
     defer title.as(gobject.Object).unref();
     const font = pango.FontDescription.fromString("Sans Medium");
@@ -76,7 +80,7 @@ pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Ses
     defer mono.free();
     mono.setAbsoluteSize(11 * pango.SCALE);
     badge.setFontDescription(mono);
-    for (session.windows.items, 0..) |window, i| {
+    for (windows.items, 0..) |window, i| {
         const r = grid.rect(i);
         cr.save();
         defer cr.restore();
@@ -86,7 +90,7 @@ pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, session: *const Ses
         cr.setSourceRgb(0.055, 0.06, 0.07);
         cr.paint();
         var buf: Hint.Buffer = undefined;
-        const hint = Hint.label(i, grid.count, &buf);
+        const hint = Hint.label(windows.first + i, windows.total, &buf);
         badge.setText(hint.ptr, -1);
         var tw: c_int = 0;
         var th: c_int = 0;

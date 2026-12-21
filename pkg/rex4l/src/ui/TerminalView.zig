@@ -238,6 +238,11 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
 
 const Chord = @import("../keymap.zig").Chord;
 
+pub fn isMenuExit(key: c_uint, mods: gdk.ModifierType) bool {
+    if (key == gdk.KEY_Escape) return true;
+    return (chordFromKey(key, mods) orelse return false).isModeExit();
+}
+
 pub fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
     const named: ?Chord.Named = switch (keyval) {
         gdk.KEY_Up => .up,

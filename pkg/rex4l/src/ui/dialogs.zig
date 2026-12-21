@@ -222,7 +222,7 @@ const Dialog = struct {
             }
             return 1;
         }
-        if (key == gdk.KEY_Escape) {
+        if (View.isMenuExit(key, mods)) {
             self.close(false);
             return 1;
         }

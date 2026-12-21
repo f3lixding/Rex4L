@@ -17,6 +17,10 @@ pub const Matcher = struct {
     fn pressKeyForOs(self: *Matcher, comptime os: std.Target.Os.Tag, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
         const leader = self.prefix.len == 0 and eql(u8, self.mode, "tmux");
         const normal = self.prefix.len == 0 and self.mode.len == 0;
+        if (!normal and chord.isModeExit()) {
+            self.* = .{};
+            return .consumed;
+        }
         const result = self.press(bindings, chord);
         if (result != .pass or chord.alt) return result;
         const zoom_modifier = if (os == .linux) chord.ctrl and !chord.super else chord.super and !chord.ctrl;
@@ -114,6 +118,11 @@ pub const Chord = struct {
     shift: bool = false,
     alt: bool = false,
     super: bool = false,
+
+    pub fn isModeExit(self: Chord) bool {
+        return self.ctrl and !self.shift and !self.alt and !self.super and self.key == .character and
+            (self.key.character == '[' or self.key.character == 'c');
+    }
 
     pub fn isSessionPickerToggle(self: Chord) bool {
         return std.meta.eql(self, comptime Chord.parse("ctrl+t").?);

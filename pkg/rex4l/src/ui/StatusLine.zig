@@ -22,6 +22,7 @@ style: Style,
 bar: *gtk.Box,
 session_toggle: *gtk.Button,
 drawer: Drawer = .windows,
+row_count: c_int = 0,
 session: *gtk.Label,
 toggle: *gtk.Button,
 preview: *gtk.Box,
@@ -174,21 +175,25 @@ fn sizeChanged(_: *gtk.Window, _: *gobject.ParamSpec, self: *Self) callconv(.c) 
 }
 
 fn entry(name: [:0]const u8, index: usize, active: bool, location: enum { compact, strip, drawer }) *gtk.Widget {
-    const box = gtk.Box.new(.horizontal, if (location == .strip) 7 else 12);
+    var buf: [32]u8 = undefined;
+    const number = std.fmt.bufPrintSentinel(&buf, "{d:0>2}", .{index + 1}, 0) catch unreachable;
+    return labeledEntry(name, number, active, location == .drawer, location == .compact);
+}
+
+fn labeledEntry(name: [:0]const u8, number: [:0]const u8, active: bool, drawer: bool, compact: bool) *gtk.Widget {
+    const box = gtk.Box.new(.horizontal, if (!drawer and !compact) 7 else 12);
     box.as(gtk.Widget).addCssClass("window");
     if (active) box.as(gtk.Widget).addCssClass("active");
-    if (location != .compact) {
-        var buf: [32]u8 = undefined;
-        const number = std.fmt.bufPrintSentinel(&buf, "{d:0>2}", .{index + 1}, 0) catch unreachable;
+    if (!compact) {
         const badge = gtk.Label.new(number.ptr).as(gtk.Widget);
         badge.addCssClass("index");
         box.append(badge);
     }
     const title = label(name);
-    title.setMaxWidthChars(if (location == .drawer) 36 else 18);
-    title.as(gtk.Widget).setHexpand(@intFromBool(location == .drawer));
+    title.setMaxWidthChars(if (drawer) 36 else 18);
+    title.as(gtk.Widget).setHexpand(@intFromBool(drawer));
     box.append(title.as(gtk.Widget));
-    if (active and location == .drawer) {
+    if (active and drawer) {
         const current = gtk.Label.new("Current").as(gtk.Widget);
         current.addCssClass("current");
         box.append(current);
@@ -266,13 +271,10 @@ pub fn showDrawer(self: *Self, drawer: Drawer) void {
     self.drawer = drawer;
     self.pending_g = false;
     const sessions = drawer == .sessions;
-    const edge = self.win.appearance.status_line.position;
     const panel = self.panel.as(gtk.Widget);
-    // Fill the custom session allocation. The smaller window list uses GTK's
-    // natural size and hugs the same corner as the session end of the bar.
-    panel.setHalign(if (sessions) .fill else if (edge == .right) .end else .start);
-    panel.setValign(if (sessions) .fill else if (edge == .top or edge == .right) .start else .end);
-    self.overview.as(gtk.Widget).setVisible(@intFromBool(sessions));
+    panel.setHalign(.fill);
+    panel.setValign(.fill);
+    self.overview.as(gtk.Widget).setVisible(1);
     self.scroll.as(gtk.Widget).setSizeRequest(if (sessions) 210 else 320, -1);
     panel.setVisible(1);
     self.win.layout.as(gtk.Widget).setSensitive(0);
@@ -284,6 +286,7 @@ fn populate(self: *Self, session: *const Session) void {
     self.populating = true;
     // Rows follow the same server order as Session.target(.index). Refresh
     // them on reconciliation rather than keeping pointers into old snapshots.
+    self.list.setHeaderFunc(null, null, null);
     while (self.list.getRowAtIndex(0)) |row| self.list.remove(row.as(gtk.Widget));
     const active = self.win.state.active_window.?;
     var selected: c_int = 0;
@@ -300,13 +303,29 @@ fn populate(self: *Self, session: *const Session) void {
             self.list.append(entry(if (item.label.len == 0) "Unnamed session" else item.label, index, current, .drawer));
             index += 1;
         }
+        self.row_count = @intCast(index);
         selected = highlighted orelse selected;
     } else {
-        const target = if (self.highlight) |old| session.find(old.window_id) orelse active else active;
-        for (session.windows.items, 0..) |window, i| {
-            if (window == target) selected = @intCast(i);
-            self.list.append(entry(window.window_label, i, window == active, .drawer));
+        const total = self.windowCount();
+        var highlighted: ?c_int = null;
+        var i: usize = 0;
+        for (self.win.state.sessions.items) |item| {
+            for (item.windows.items, 0..) |window, local| {
+                if (window == active) selected = @intCast(i);
+                if (self.highlight) |old| {
+                    if (std.mem.eql(u8, old.session_id, item.id) and std.mem.eql(u8, old.window_id, window.window_id)) highlighted = @intCast(i);
+                }
+                var buf: Hint.Buffer = undefined;
+                const line = gtk.Box.new(.horizontal, 6);
+                line.append(gtk.Label.new(if (local + 1 == item.windows.items.len) "  └─" else "  ├─").as(gtk.Widget));
+                line.append(labeledEntry(window.window_label, Hint.label(i, total, &buf), window == active, true, false));
+                self.list.append(line.as(gtk.Widget));
+                i += 1;
+            }
         }
+        self.row_count = @intCast(i);
+        self.list.setHeaderFunc(windowHeader, self, null);
+        selected = highlighted orelse selected;
     }
     self.focusRow(selected);
     self.populating = false;
@@ -328,11 +347,36 @@ fn sessionAt(self: *Self, index: usize) ?*const Session {
     return null;
 }
 
+fn windowCount(self: *Self) usize {
+    var total: usize = 0;
+    for (self.win.state.sessions.items) |item| total += item.windows.items.len;
+    return total;
+}
+
+fn windowAt(self: *Self, index: usize) ?*Window {
+    var remaining = index;
+    for (self.win.state.sessions.items) |item| {
+        if (remaining < item.windows.items.len) return item.windows.items[remaining];
+        remaining -= item.windows.items.len;
+    }
+    return null;
+}
+
+fn windowHeader(row: *gtk.ListBoxRow, _: ?*gtk.ListBoxRow, data: ?*anyopaque) callconv(.c) void {
+    const self: *Self = @ptrCast(@alignCast(data.?));
+    const window = self.windowAt(@intCast(row.getIndex())) orelse return;
+    const session = self.win.state.sessionById(window.session_id) orelse return;
+    if (session.windows.items[0] != window) return;
+    const heading = label(if (session.label.len == 0) "Unnamed session" else session.label).as(gtk.Widget);
+    heading.addCssClass("heading");
+    heading.setMarginTop(8);
+    heading.setMarginStart(6);
+    row.setHeader(heading);
+}
+
 fn stepRow(self: *Self, index: c_int) void {
-    if (self.drawer != .sessions) return self.focusRow(index);
-    const child = self.list.as(gtk.Widget).getLastChild() orelse return;
-    const last = gobject.ext.cast(gtk.ListBoxRow, child) orelse return;
-    self.focusRow(@mod(index, last.getIndex() + 1));
+    // GTK list children include session headers, not just selectable rows.
+    if (self.row_count > 0) self.focusRow(@mod(index, self.row_count));
 }
 
 fn focusRow(self: *Self, index: c_int) void {
@@ -348,7 +392,6 @@ fn rowSelected(_: *gtk.ListBox, row: ?*gtk.ListBoxRow, self: *Self) callconv(.c)
 }
 
 fn hoverRow(_: *gtk.EventControllerMotion, _: f64, y: f64, self: *Self) callconv(.c) void {
-    if (self.drawer != .sessions) return;
     const row = self.list.getRowAtY(@intFromFloat(y)) orelse return;
     if (row != self.list.getSelectedRow()) self.focusRow(row.getIndex());
 }
@@ -356,16 +399,16 @@ fn hoverRow(_: *gtk.EventControllerMotion, _: f64, y: f64, self: *Self) callconv
 fn updateHighlight(self: *Self, index: c_int) void {
     self.hint.len = 0;
     const next = switch (self.drawer) {
-        .windows => (self.currentSession() orelse return).windows.items[@intCast(index)].ref(),
+        .windows => (self.windowAt(@intCast(index)) orelse return).ref(),
         .sessions => (self.sessionAt(@intCast(index)) orelse return).windows.items[0].ref(),
     };
     if (self.highlight) |old| old.unref();
     self.highlight = next;
-    if (self.drawer == .sessions) self.overview.as(gtk.Widget).queueDraw();
+    self.overview.as(gtk.Widget).queueDraw();
 }
 
 fn positionPanel(overlay: *gtk.Overlay, child: *gtk.Widget, rect: *gdk.Rectangle, self: *Self) callconv(.c) c_int {
-    if (child != self.panel.as(gtk.Widget) or self.drawer != .sessions) return 0;
+    if (child != self.panel.as(gtk.Widget)) return 0;
     const workspace = overlay.as(gtk.Widget);
     const width = workspace.getWidth();
     const height = workspace.getHeight();
@@ -384,8 +427,9 @@ fn positionPanel(overlay: *gtk.Overlay, child: *gtk.Widget, rect: *gdk.Rectangle
 // Coalesce bursts of output from all windows in this session. Navigating
 // the list always redraws immediately, independently of this timer.
 pub fn paneChanged(self: *Self, window: *Window) void {
-    if (self.preview_source != 0 or self.drawer != .sessions) return;
+    if (self.preview_source != 0) return;
     const highlight = self.highlight orelse return;
+    if (self.drawer == .windows and highlight != window) return;
     if (!std.mem.eql(u8, highlight.session_id, window.session_id)) return;
     self.preview_source = glib.timeoutAdd(150, redrawPreview, self);
 }
@@ -402,24 +446,31 @@ fn cancelPreview(self: *Self) void {
     self.preview_source = 0;
 }
 
-fn previewSession(self: *Self) ?*const Session {
-    if (!self.expanded() or self.drawer != .sessions) return null;
+fn previewWindows(self: *Self) ?Overview.Windows {
+    if (!self.expanded()) return null;
     const highlight = self.highlight orelse return null;
-    return self.win.state.sessionById(highlight.session_id);
+    const session = self.win.state.sessionById(highlight.session_id) orelse return null;
+    const items = session.windows.items;
+    if (self.drawer == .sessions) return .{ .items = items, .first = 0, .total = items.len };
+    const row = self.list.getSelectedRow() orelse return null;
+    for (items, 0..) |window, i| {
+        if (window == highlight) return .{ .items = items[i..][0..1], .first = @intCast(row.getIndex()), .total = self.windowCount() };
+    }
+    return null;
 }
 
 fn drawOverview(_: *gtk.DrawingArea, cr: *@import("cairo").Context, width: c_int, height: c_int, data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data.?));
-    const session = self.previewSession() orelse return;
-    Overview.draw(cr, width, height, session, self.win.state.active_window, &self.win.appearance.status_line, self.hint.prefix());
+    const windows = self.previewWindows() orelse return;
+    Overview.draw(cr, width, height, windows, self.win.state.active_window, &self.win.appearance.status_line, self.hint.prefix());
 }
 
 fn previewPressed(_: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
-    const session = self.previewSession() orelse return;
+    const windows = self.previewWindows() orelse return;
     const widget = self.overview.as(gtk.Widget);
-    const grid = Overview.Grid.init(widget.getWidth(), widget.getHeight(), session.windows.items.len);
+    const grid = Overview.Grid.init(widget.getWidth(), widget.getHeight(), windows.items.len);
     const index = grid.hit(x, y) orelse return;
-    self.activatePreview(session.windows.items[index]);
+    self.activatePreview(windows.items[index]);
 }
 
 fn activatePreview(self: *Self, window: *Window) void {
@@ -445,16 +496,19 @@ fn clicked(button: *gtk.Button, self: *Self) callconv(.c) void {
 fn activateRow(_: *gtk.ListBox, row: *gtk.ListBoxRow, self: *Self) callconv(.c) void {
     const index = row.getIndex();
     if (index < 0) return;
+    if (self.drawer == .windows) return self.activatePreview(self.windowAt(@intCast(index)) orelse return);
     self.close();
-    if (self.drawer == .sessions) {
-        const target = self.sessionAt(@intCast(index)) orelse return;
-        if (target == self.currentSession()) return;
-        self.win.selectSession(.{ .id = target.id }) catch |err| self.win.showError(err);
-    } else self.win.selectWindow(.{ .index = @intCast(index) }) catch |err| self.win.showError(err);
+    const target = self.sessionAt(@intCast(index)) orelse return;
+    if (target == self.currentSession()) return;
+    self.win.selectSession(.{ .id = target.id }) catch |err| self.win.showError(err);
 }
 
 fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
-    if (key == gdk.KEY_Escape) {
+    return self.handleKey(key, mods);
+}
+
+pub fn handleKey(self: *Self, key: c_uint, mods: gdk.ModifierType) c_int {
+    if (@import("TerminalView.zig").isMenuExit(key, mods)) {
         self.close();
         return 1;
     }
@@ -462,7 +516,7 @@ fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.Modi
     const row = self.list.getSelectedRow() orelse return 0;
     const g = self.pending_g;
     self.pending_g = false;
-    if (self.previewSession()) |session| {
+    if (self.previewWindows()) |windows| {
         const cp = gdk.keyvalToUnicode(key);
         if (key == gdk.KEY_BackSpace and self.hint.len != 0) {
             self.hint.len -= 1;
@@ -470,8 +524,9 @@ fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.Modi
             return 1;
         }
         if (Hint.accepts(cp)) {
-            if (self.hint.press(@intCast(cp), session.windows.items.len)) |index| {
-                self.activatePreview(session.windows.items[index]);
+            if (self.hint.press(@intCast(cp), windows.total)) |index| {
+                const target = if (self.drawer == .windows) self.windowAt(index) orelse return 1 else windows.items[index];
+                self.activatePreview(target);
             } else self.overview.as(gtk.Widget).queueDraw();
             return 1;
         }
@@ -486,11 +541,7 @@ fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.Modi
             self.pending_g = true;
         },
         gdk.KEY_Home => self.focusRow(0),
-        gdk.KEY_G, gdk.KEY_End => {
-            if (self.list.as(gtk.Widget).getLastChild()) |child| {
-                if (gobject.ext.cast(gtk.ListBoxRow, child)) |last| self.focusRow(last.getIndex());
-            }
-        },
+        gdk.KEY_G, gdk.KEY_End => self.focusRow(self.row_count - 1),
         gdk.KEY_j, gdk.KEY_Down => self.stepRow(row.getIndex() + 1),
         gdk.KEY_k, gdk.KEY_Up => self.stepRow(row.getIndex() - 1),
         gdk.KEY_Return, gdk.KEY_KP_Enter => activateRow(self.list, row, self),
