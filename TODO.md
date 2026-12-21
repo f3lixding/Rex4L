@@ -10,9 +10,6 @@
 ## Config layer
 - [ ] Mode input window / debounce
 
-## sidebar / tabs
-- [ ] Cosmetic changes
-
 ## Displays
 - [ ] Application window corner radius
 - [ ] Customizable backgrounds (picture, opacity)
@@ -28,6 +25,8 @@
 - [ ] Persist state of the remote sessions 
 
 # DONE
+- [x] Copy mode
+- [x] Cosmetic changes
 - [x] Auto filtering
 - [x] Key handling (active selection should have an impact on what gets displayed in the terminal area)
 - [x] Scrolling tiles
