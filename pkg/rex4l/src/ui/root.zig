@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const gio = @import("gio");
 const glib = @import("glib");
 const gtk = @import("gtk");
@@ -25,6 +26,15 @@ pub fn run(state: *AppState, run_ctx: RunCtx, appearance: *const Appearance, io:
     const app = gtk.Application.new("com.github.f3lixding.Rex4L", .{});
     defer app.unref();
 
+    const quit = gio.SimpleAction.new("quit", null);
+    defer quit.unref();
+    _ = gio.SimpleAction.signals.activate.connect(quit, *gtk.Application, onQuit, app, .{});
+    app.as(gio.ActionMap).addAction(quit.as(gio.Action));
+    if (builtin.os.tag == .macos) {
+        const shortcuts = [_:null]?[*:0]const u8{"<Meta>q"};
+        app.setAccelsForAction("app.quit", &shortcuts);
+    }
+
     var ctx: UiContext = .{ .subscriptions = .{ .state = state, .run_ctx = run_ctx }, .appearance = appearance, .app = app, .io = io, .alloc = alloc, .updates = updates };
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
@@ -35,6 +45,10 @@ pub fn run(state: *AppState, run_ctx: RunCtx, appearance: *const Appearance, io:
     defer _ = glib.Source.remove(recovery);
 
     _ = app.as(gio.Application).run(0, null);
+}
+
+fn onQuit(_: *gio.SimpleAction, _: ?*glib.Variant, app: *gtk.Application) callconv(.c) void {
+    app.as(gio.Application).quit();
 }
 
 fn activate(application: *gtk.Application, ctx: *UiContext) callconv(.c) void {
