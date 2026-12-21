@@ -2,6 +2,12 @@
 
 Linux and macOS client for the Rex multiplexer, built with Zig and GTK4.
 
+## Rex4L in action
+
+![Rex4L switches from tiled panes to scrolling columns, previews windows and sessions, then opens the sidebar and returns to the editor](docs/rex4l.gif)
+
+To follow along, press and release **Ctrl+B**, then press **u** for scrolling view, **w** for the window overview, or **s** for the session overview. **Ctrl+T** toggles the sidebar without a leader.
+
 ## Development
 
 ```sh
