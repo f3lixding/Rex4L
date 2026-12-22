@@ -95,14 +95,22 @@ pub const Pane = struct {
     }
 
     pub fn frame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
+        if (!metal) try self.renderer.api.enterContext();
+        defer if (!metal) self.renderer.api.threadExit();
+        try self.prepareFrame(terminal, width, height, pad_x, pad_y, focused);
+        return self.drawPrepared();
+    }
+
+    /// Snapshot the borrowed terminal on its owner thread. A Metal worker may
+    /// then draw the prepared state with exclusive access to this pane.
+    pub fn prepareFrame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) !void {
         const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
         defer if (metal) pool.deinit();
         if (metal) {
             if (width == 0 or height == 0) return error.EmptyMetalTarget;
             self.renderer.api.viewport = .{ .width = width, .height = height };
             self.renderer.api.completed = null;
-        } else try self.renderer.api.enterContext();
-        defer if (!metal) self.renderer.api.threadExit();
+        }
         var size = self.renderer.size;
         size.screen = .{ .width = width, .height = height };
         size.padding = .{ .left = pad_x, .right = pad_x, .top = pad_y, .bottom = pad_y };
@@ -110,12 +118,18 @@ pub const Pane = struct {
         if (self.renderer.focused != focused) try self.renderer.setFocus(focused);
         var state: r.State = .{ .mutex = &self.mutex, .terminal = terminal };
         try self.renderer.updateFrame(&state, true);
+    }
+
+    pub fn drawPrepared(self: *Pane) ![]u8 {
+        const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
+        defer if (metal) pool.deinit();
         if (!metal) self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
         try self.renderer.drawFrame(true);
         if (metal) {
             const target = self.renderer.api.completed orelse return error.NoCompletedFrame;
             defer self.renderer.api.completed = null;
-            if (target.width != width or target.height != height) return error.UnexpectedFrameSize;
+            const viewport = self.renderer.api.viewport;
+            if (target.width != viewport.width or target.height != viewport.height) return error.UnexpectedFrameSize;
             return r.Metal.copyPixels(self.host.alloc, target);
         }
         const output = self.renderer.takeFrame() orelse return error.NoCompletedFrame;

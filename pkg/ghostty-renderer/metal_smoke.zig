@@ -34,12 +34,15 @@ pub fn main(init: std.process.Init) !void {
     }
     const atlas = &pane.renderer.font_grid.atlas_grayscale;
     const version = atlas.modified.load(.monotonic);
-    const repeated = try pane.frame(&term, w, h, 0, 0, true);
+    try pane.prepareFrame(&term, w, h, 0, 0, true);
+    var drawing = try init.io.concurrent(core.Pane.drawPrepared, .{&pane});
+    // The terminal may advance while a worker draws the previous snapshot.
+    stream.nextSlice("\x1b[?25h\x1b[2 q");
+    const repeated = try drawing.await(init.io);
     defer alloc.free(repeated);
     try std.testing.expectEqualSlices(u8, pixels, repeated);
     try std.testing.expectEqual(version, atlas.modified.load(.monotonic));
 
-    stream.nextSlice("\x1b[?25h\x1b[2 q");
     const cursor = try pane.frame(&term, w, h, 0, 0, true);
     defer alloc.free(cursor);
     try std.testing.expect(!std.mem.eql(u8, repeated, cursor));
