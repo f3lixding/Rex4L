@@ -7,7 +7,7 @@ if [ "$(uname -s)" != Darwin ]; then
 fi
 
 cd "$(dirname "$0")/.."
-zig build -Doptimize=ReleaseFast
+zig build -Doptimize=ReleaseFast -Dmacos-renderer=metal
 
 # Install in the user's Applications folder so Spotlight can discover it.
 app="$HOME/Applications/Rex4L.app"
