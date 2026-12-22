@@ -5,6 +5,37 @@ fn findCompile(step: *std.Build.Step) ?*std.Build.Step.Compile {
     return null;
 }
 
+/// Reuse the SDK, font libraries and embedded shader library configured by
+/// Ghostty's full test build. The probe does not launch the Ghostty app or GTK.
+pub fn metalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+    const dep = b.dependency("ghostty", .{
+        .target = target,
+        .optimize = optimize,
+        .@"emit-lib-vt" = false,
+        .@"emit-test-exe" = true,
+        .@"app-runtime" = .none,
+        .@"emit-xcframework" = false,
+        .@"emit-macos-app" = false,
+        .@"emit-docs" = false,
+        .simd = false,
+        .sentry = false,
+    });
+    const test_step = dep.builder.top_level_steps.get("test").?;
+    const module = for (test_step.step.dependencies.items) |step| {
+        if (step.cast(std.Build.Step.InstallArtifact) == null) continue;
+        const compile = findCompile(step) orelse continue;
+        if (std.mem.eql(u8, compile.name, "ghostty-test")) break compile.root_module;
+    } else @panic("missing Ghostty full test build module");
+    const tree = b.addWriteFiles();
+    _ = tree.addCopyDirectory(dep.path("src"), "", .{});
+    module.root_source_file = tree.addCopyFile(b.path("metal_smoke.zig"), "metal_smoke.zig");
+    module.resolved_target = target;
+    module.optimize = optimize;
+    module.linkFramework("Metal", .{});
+    const smoke = b.addExecutable(.{ .name = "ghostty-metal-smoke", .root_module = module });
+    b.step("test-ghostty-metal", "Load Ghostty’s Metal shaders on the GPU").dependOn(&b.addRunArtifact(smoke).step);
+}
+
 /// Upstream only publishes the VT module. Reuse the dependency setup of its
 /// Linux library, but compile our pane entrypoint rather than the embedded app.
 pub fn core(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {

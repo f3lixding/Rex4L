@@ -29,6 +29,10 @@ pub fn build(b: *std.Build) void {
     });
 
     b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presentation })).step);
+    if (b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false) {
+        if (!macos) @panic("the Ghostty Metal smoke test requires a macOS target");
+        @import("core_build.zig").metalSmoke(b, target, optimize);
+    }
     if (macos) return;
 
     const smoke = b.addExecutable(.{

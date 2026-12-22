@@ -20,13 +20,17 @@ pub fn build(b: *std.Build) void {
 
     const optimize = b.standardOptimizeOption(.{});
     const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
-    const renderer = if (target.query.dynamic_linker) |linker|
-        b.dependency("ghostty_renderer", .{ .target = target, .optimize = optimize, .@"dynamic-linker" = linker.get().? })
-    else
-        b.dependency("ghostty_renderer", .{ .target = target, .optimize = optimize });
+    const renderer = b.dependency("ghostty_renderer", .{
+        .target = target,
+        .optimize = optimize,
+        .@"dynamic-linker" = if (target.query.dynamic_linker) |linker| linker.get() else null,
+        .@"ghostty-metal-smoke" = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false,
+    });
     const vt = renderer.module("ghostty-core");
-    if (renderer.builder.top_level_steps.get("test-ghostty-gpu")) |gpu_test|
-        b.step("test-ghostty-gpu", gpu_test.description).dependOn(&gpu_test.step);
+    for ([_][]const u8{ "test-ghostty-gpu", "test-ghostty-metal" }) |name| {
+        if (renderer.builder.top_level_steps.get(name)) |step|
+            b.step(name, step.description).dependOn(&step.step);
+    }
 
     const tutorial_run = registerTutorialTargets(
         b,

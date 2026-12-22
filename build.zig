@@ -1,11 +1,12 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const options = .{ .target = b.standardTargetOptions(.{}), .optimize = b.standardOptimizeOption(.{}) };
-    const app = if (b.option([]const u8, "run-target", "GTK tutorial to run instead of Rex4L")) |name|
-        b.dependency("rex4l_app", .{ .target = options.target, .optimize = options.optimize, .@"run-target" = name })
-    else
-        b.dependency("rex4l_app", options);
+    const app = b.dependency("rex4l_app", .{
+        .target = b.standardTargetOptions(.{}),
+        .optimize = b.standardOptimizeOption(.{}),
+        .@"run-target" = b.option([]const u8, "run-target", "GTK tutorial to run instead of Rex4L"),
+        .@"ghostty-metal-smoke" = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false,
+    });
 
     b.modules.put(b.allocator, "Rex4L", app.module("Rex4L")) catch @panic("OOM");
     b.getInstallStep().dependOn(app.builder.getInstallStep());
