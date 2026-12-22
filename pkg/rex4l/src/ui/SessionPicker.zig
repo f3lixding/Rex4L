@@ -50,7 +50,6 @@ pub fn new(state: *const AppState, activate: Activate) !Self {
     scroll.setChild(group_widget);
 
     var picker = Self{ .widget = widget };
-    if (state.sessions.items.len == 0) appendMessage(groups, "No sessions on this Rex server.");
     for (state.sessions.items) |session| {
         const group = gtk.Expander.new(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
         group.as(gtk.Widget).addCssClass("session");

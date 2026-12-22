@@ -198,7 +198,7 @@ pub const MainWindow = extern struct {
             .palette_open => try @import("dialogs.zig").open(self, view, cmd),
             .session_picker_toggle => self.toggleSessionPicker(),
             .session_pick, .window_pick => {
-                // The drawers need a current session. The sidebar also represents an empty server.
+                // Sessions without windows can still be listed in the sidebar.
                 if (self.state.active_window == null) {
                     if (self.context.session_picker_hidden) self.toggleSessionPicker();
                 } else if (cmd == .session_pick) self.pickSession() else self.pickWindow();
@@ -209,20 +209,23 @@ pub const MainWindow = extern struct {
 
     pub fn toggleSessionPicker(self: *Self) void {
         const ctx = self.context;
+        const picker = ctx.session_picker orelse return;
         ctx.session_picker_hidden = !ctx.session_picker_hidden;
-        if (ctx.session_picker) |picker| picker.widget.setVisible(@intFromBool(!ctx.session_picker_hidden));
+        picker.widget.setVisible(@intFromBool(!ctx.session_picker_hidden));
         if (ctx.session_picker_hidden) self.focusContent();
     }
 
     pub fn showSessions(self: *Self) !void {
         self.pruneAreas();
         self.context.status_line.refresh();
-        const picker = try SessionPicker.new(self.state, .{ .context = self, .callback = activateWindow });
-        defer picker.widget.as(gobject.Object).unref();
-        picker.widget.setVisible(@intFromBool(!self.context.session_picker_hidden));
+        const next = if (self.state.sessions.items.len == 0) null else try SessionPicker.new(self.state, .{ .context = self, .callback = activateWindow });
         if (self.context.session_picker) |old| self.layout.remove(old.widget);
-        self.layout.prepend(picker.widget);
-        self.context.session_picker = picker;
+        self.context.session_picker = next;
+        if (next) |picker| {
+            defer picker.widget.as(gobject.Object).unref();
+            picker.widget.setVisible(@intFromBool(!self.context.session_picker_hidden));
+            self.layout.prepend(picker.widget);
+        }
         self.status.as(gtk.Widget).setVisible(0);
         if (self.state.active_window) |window| {
             if (self.terminal_area == null or self.terminal_area.?.window != window) try self.openWindow(window, false);
@@ -462,12 +465,11 @@ test "empty server accepts New Session from the palette and restores the splash 
     try std.testing.expect(window.getFocus() == win.splash);
 
     const matcher = &win.context.window_keys.matcher;
-    const picker = win.context.session_picker.?.widget;
-    const visible = picker.getVisible();
-    try std.testing.expectEqual(0, win.handleWindowShortcut(matcher.pressKey(bindings, keymap.Chord.parse("ctrl+t").?, 't')));
-    try std.testing.expectEqual(visible, picker.getVisible());
-    try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressKey(bindings, keymap.Chord.parse("ctrl+shift+t").?, 'T')));
-    try std.testing.expect(visible != picker.getVisible());
+    const toggle = keymap.Chord.parse("ctrl+shift+t").?;
+    const hidden = win.context.session_picker_hidden;
+    try std.testing.expect(win.context.session_picker == null);
+    try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressKey(bindings, toggle, 'T')));
+    try std.testing.expectEqual(hidden, win.context.session_picker_hidden);
     const up = @import("Shortcuts.zig").chordFromKey(gdk.KEY_Up, .{}).?;
     for (1..3) |expected| {
         try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressTimedKey(bindings, up, 0, 0)));
@@ -480,9 +482,21 @@ test "empty server accepts New Session from the palette and restores the splash 
     state.active_window = active;
     try win.showSessions();
     try std.testing.expect(win.splash.getVisible() == 0 and win.displayed != null);
+    const picker = win.context.session_picker.?.widget;
+    try std.testing.expectEqual(!hidden, picker.getVisible() != 0);
+    try std.testing.expectEqual(0, win.handleWindowShortcut(matcher.pressKey(bindings, keymap.Chord.parse("ctrl+t").?, 't')));
+    try std.testing.expectEqual(!hidden, picker.getVisible() != 0);
+    try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressKey(bindings, toggle, 'T')));
+    try std.testing.expectEqual(hidden, picker.getVisible() != 0);
     state.active_window = null;
     state.sessions.clearRetainingCapacity();
     active.unref();
     try win.showSessions();
     try std.testing.expect(win.displayed == null and window.getFocus() == win.splash);
+    try std.testing.expect(win.context.session_picker == null);
+    try std.testing.expect(win.layout.as(gtk.Widget).getFirstChild() == win.content.as(gtk.Widget));
+    win.toggleSessionPicker();
+    try state.sessions.append(arena, .{ .id = "other", .label = "other" });
+    try win.showSessions();
+    try std.testing.expectEqual(hidden, win.context.session_picker.?.widget.getVisible() != 0);
 }
