@@ -238,15 +238,11 @@ fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
         return 0;
     };
 
-    if (backend != .metal) self.render_failed = false;
+    if (backend == .software) self.render_failed = false;
     if (self.trace_frames) {
         const end = glib.getMonotonicTime();
-        if (backend != .opengl) {
-            std.debug.print("frame-trace pane={s} backend={s} start_us={d} end_us={d} work_us={d}\n", .{ self.block_id, if (backend == .software) "software" else "metal-prepare", start, end, end - start });
-        } else if (self.pane) |*pane| {
-            const wake = pane.renderer.animationWake();
-            std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
-        }
+        const stage = if (backend == .software) "software" else @tagName(backend) ++ "-prepare";
+        std.debug.print("frame-trace pane={s} backend={s} start_us={d} end_us={d} work_us={d}\n", .{ self.block_id, stage, start, end, end - start });
     }
 
     return 0;
@@ -284,11 +280,11 @@ fn presentFrame(self: *Self) !void {
     const term = if (copy) |v| v.frozen.terminal else self.replica.emulator.terminal;
     self.pane.?.setCopyMode(if (copy) |v| v.cursor() else null, if (copy) |v| v.selection_colors else null);
     const focused = copy != null or self.asWidget().hasFocus() != 0;
-    if (backend == .metal) {
+    if (backend != .software) {
         const pane = &self.pane.?;
         try pane.prepareFrame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
         self.stale = false;
-        self.drawing = try self.replica.emulator.io.concurrent(drawMetal, .{ pane, self, w, h, self.trace_frames });
+        self.drawing = try self.replica.emulator.io.concurrent(drawGpu, .{ pane, self, w, h, self.trace_frames });
         return;
     }
     const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
@@ -305,12 +301,12 @@ const Drawn = struct {
 };
 
 // Worker: only touch the prepared pane, never GTK objects or the live VT.
-fn drawMetal(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool) Drawn {
+fn drawGpu(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool) Drawn {
     const start = if (trace) glib.getMonotonicTime() else 0;
     const pixels = pane.drawPrepared();
     const end = if (trace) glib.getMonotonicTime() else 0;
     return .{
-        .source = glib.idleAddFull(glib.PRIORITY_HIGH_IDLE, finishMetal, context, null),
+        .source = glib.idleAddFull(glib.PRIORITY_HIGH_IDLE, finishGpu, context, null),
         .width = width,
         .height = height,
         .pixels = pixels,
@@ -372,7 +368,7 @@ test "a busy pane coalesces redraws and retires its pending completion before te
     try std.testing.expect(view.drawing == null and !view.redraw);
 }
 
-fn finishMetal(data: ?*anyopaque) callconv(.c) c_int {
+fn finishGpu(data: ?*anyopaque) callconv(.c) c_int {
     const self: *Self = @ptrCast(@alignCast(data orelse return 0));
     const result = self.drawing.?.await(self.replica.emulator.io);
     self.drawing = null;
@@ -380,9 +376,17 @@ fn finishMetal(data: ?*anyopaque) callconv(.c) c_int {
         self.redraw = false;
         self.scheduleFrame(.output);
     };
-    if (self.trace_frames) std.debug.print("frame-trace pane={s} backend=metal draw_us={d} handoff_us={d} stale={} redraw={}\n", .{ self.block_id, result.end - result.start, glib.getMonotonicTime() - result.end, self.stale, self.redraw });
+    if (self.trace_frames) {
+        const now = glib.getMonotonicTime();
+        std.debug.print("frame-trace pane={s} backend={t} draw_us={d} handoff_us={d} stale={} redraw={}\n", .{ self.block_id, backend, result.end - result.start, now - result.end, self.stale, self.redraw });
+        // The renderer belongs to the worker until await returns.
+        if (backend == .opengl) {
+            const wake = self.pane.?.renderer.animationWake();
+            std.debug.print("frame-trace pane={s} wake={s} due_us={?d}\n", .{ self.block_id, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| now + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
+        }
+    }
     const pixels = result.pixels catch |err| {
-        if (!self.render_failed) std.log.err("Metal draw failed: {t}", .{err});
+        if (!self.render_failed) std.log.err("{t} draw failed: {t}", .{ backend, err });
         self.render_failed = true;
         return 0;
     };
@@ -391,7 +395,7 @@ fn finishMetal(data: ?*anyopaque) callconv(.c) c_int {
         return 0;
     }
     self.publish(result.width, result.height, pixels) catch |err| {
-        if (!self.render_failed) std.log.err("Metal presentation failed: {t}", .{err});
+        if (!self.render_failed) std.log.err("{t} presentation failed: {t}", .{ backend, err });
         self.render_failed = true;
         return 0;
     };
