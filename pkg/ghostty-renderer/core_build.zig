@@ -60,6 +60,13 @@ pub fn core(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {
         break findCompile(&file.step) orelse @panic("Ghostty library compile step missing");
     } else @panic("missing Linux Ghostty library module");
     const module = library.root_module;
+    // Ghostty's OpenGL dependency defaults to the build host. Translate EGL
+    // for the target instead: EGLNativeDisplayType differs on macOS and Linux.
+    const target = module.resolved_target.?;
+    if (target.result.os.tag != b.graph.host.result.os.tag) {
+        if (dep.builder.lazyDependency("opengl", .{ .target = target, .optimize = module.optimize.? })) |gl|
+            module.addImport("opengl", gl.module("opengl"));
+    }
     module.addIncludePath(dep.path("vendor/glad/include"));
     inline for (.{ "gl.c", "glad_egl.c" }) |src| module.addCSourceFile(.{ .file = dep.path("vendor/glad/src/" ++ src) });
     module.linkSystemLibrary("egl", .{ .use_pkg_config = .force });
