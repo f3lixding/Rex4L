@@ -32,8 +32,12 @@ pub fn setActive(self: Self, window: ?*const Window) void {
     }
 }
 
-/// Returns a session picker with one owned GTK reference.
-pub fn new(state: *const AppState, activate: Activate) !Self {
+/// Returns one owned GTK reference, or null when there are no selectable windows.
+pub fn new(state: *const AppState, activate: Activate) !?Self {
+    for (state.sessions.items) |session| {
+        if (session.windows.items.len != 0) break;
+    } else return null;
+
     const scroll = gtk.ScrolledWindow.new();
     const widget = scroll.as(gtk.Widget);
     const object = widget.as(gobject.Object);
@@ -51,25 +55,17 @@ pub fn new(state: *const AppState, activate: Activate) !Self {
 
     var picker = Self{ .widget = widget };
     for (state.sessions.items) |session| {
+        if (session.windows.items.len == 0) continue;
         const group = gtk.Expander.new(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
         group.as(gtk.Widget).addCssClass("session");
         group.setExpanded(1);
         groups.append(group.as(gtk.Widget));
         const rows = gtk.Box.new(.vertical, 0);
         group.setChild(rows.as(gtk.Widget));
-        if (session.windows.items.len == 0) appendMessage(rows, if (session.load_failed) "Could not load windows" else "No windows");
         for (session.windows.items, 0..) |window, index| try picker.appendWindow(state.alloc, rows, window, index, activate);
     }
     picker.setActive(state.active_window);
     return picker;
-}
-
-fn appendMessage(box: *gtk.Box, text: [*:0]const u8) void {
-    const label = gtk.Label.new(text);
-    label.setXalign(0);
-    label.setWrap(1);
-    label.as(gtk.Widget).addCssClass("empty");
-    box.append(label.as(gtk.Widget));
 }
 
 fn appendWindow(self: *Self, alloc: std.mem.Allocator, rows: *gtk.Box, window: *const Window, index: usize, activate: Activate) !void {

@@ -125,7 +125,7 @@ For finer control, set `css_file` to an absolute path or a path relative to `ini
 
 - `.rex-status-line` and `.rex-status-list` — strip and drawer, with a position class (`.top`, `.bottom`, `.left` or `.right`).
 - `.rex-command-palette` — `.dialog-title`, `.dialog-input`, `.command-palette row:selected`, `.empty`, `.dialog-actions` and `.run`. Use `.rex-palette-backdrop` for the area behind the panel.
-- `.rex-session-picker` — vertical sidebar with `.sessions`, `.session title`, `.window`, `.window.active`, `.index` and `.empty`.
+- `.rex-session-picker` — vertical sidebar with `.sessions`, `.session title`, `.window`, `.window.active` and `.index`. Only sessions with windows appear in the sidebar.
 
 Use `@rex_surface`, `@rex_raised`, `@rex_gold` and `@rex_ink` for the configured background, segment, accent and automatic text color. See the [built-in rules](pkg/rex4l/src/ui/status-line.css) for all selectors. For example:
 

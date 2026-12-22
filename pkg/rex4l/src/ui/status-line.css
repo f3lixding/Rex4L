@@ -121,7 +121,7 @@
 .rex-prompt button { padding: 6px 14px; border-radius: 5px; }
 .rex-prompt .primary-action { color: @rex_gold; background: alpha(@rex_gold, 0.12); font-weight: 600; }
 .rex-prompt .primary-action:hover { background: alpha(@rex_gold, 0.22); color: @rex_gold; }
-.rex-command-palette .empty, .rex-session-picker .empty { padding: 12px; color: alpha(@rex_ink, 0.62); }
+.rex-command-palette .empty { padding: 12px; color: alpha(@rex_ink, 0.62); }
 
 /* Only the copy indicator and search prompt overlay the terminal texture. */
 .rex-copy-mode {

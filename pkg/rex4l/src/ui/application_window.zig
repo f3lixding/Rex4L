@@ -218,7 +218,7 @@ pub const MainWindow = extern struct {
     pub fn showSessions(self: *Self) !void {
         self.pruneAreas();
         self.context.status_line.refresh();
-        const next = if (self.state.sessions.items.len == 0) null else try SessionPicker.new(self.state, .{ .context = self, .callback = activateWindow });
+        const next = try SessionPicker.new(self.state, .{ .context = self, .callback = activateWindow });
         if (self.context.session_picker) |old| self.layout.remove(old.widget);
         self.context.session_picker = next;
         if (next) |picker| {
@@ -496,7 +496,12 @@ test "empty server accepts New Session from the palette and restores the splash 
     try std.testing.expect(win.context.session_picker == null);
     try std.testing.expect(win.layout.as(gtk.Widget).getFirstChild() == win.content.as(gtk.Widget));
     win.toggleSessionPicker();
-    try state.sessions.append(arena, .{ .id = "other", .label = "other" });
+    try state.sessions.append(arena, .{ .id = "other", .label = "default" });
+    try win.showSessions();
+    try std.testing.expect(win.context.session_picker == null);
+    const other = try Window.create(state.alloc, "other", "w2", .{ .window_id = "w2" });
+    try state.sessions.items[0].windows.append(arena, other);
+    state.active_window = other;
     try win.showSessions();
     try std.testing.expectEqual(hidden, win.context.session_picker.?.widget.getVisible() != 0);
 }
