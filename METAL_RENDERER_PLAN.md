@@ -8,7 +8,7 @@
 
 ## Phase 1 — Compile Ghostty’s Metal renderer
 
-- [ ] Record the working toolchain, macOS deployment target and baseline `zig build` / `zig build test` results. Capture a reproducible software-renderer benchmark before changing the default.
+- [ ] Record the working toolchain, macOS deployment target and baseline `zig build` / `zig build test` results. The reproducible software baseline is `zig build bench-mac-pane -Doptimize=ReleaseFast`: on the reference Mac, 150×50 at 2×, typing measured 0.71 ms median and scrolling down measured 18.86 ms median / 20.05 ms p95, excluding GTK presentation.
 - [ ] Inspect Ghostty’s macOS build for font dependencies, Apple frameworks, Objective-C bindings and Metal shader compilation/packaging. Document any Xcode tool requirements. Verify that the app bundle can find its shaders outside the source tree.
 - [ ] Add an opt-in macOS build option, proposed `-Dmacos-renderer=metal`, retaining `software` as the default. Wire it through the root build, `pkg/rex4l/build.zig` and `pkg/ghostty-renderer/build.zig`.
 - [ ] Split the Linux-only library lookup and EGL setup out of the shared work in `pkg/ghostty-renderer/core_build.zig`. Build the Metal variant from the same Ghostty source as the VT state so the renderer and app share terminal types. Review the local `upstream/renderer/` adaptations for OpenGL-only assumptions.

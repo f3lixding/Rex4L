@@ -72,6 +72,21 @@ pub fn build(b: *std.Build) void {
         run_cmd.addPassthruArgs();
     }
 
+    if (target.result.os.tag == .macos) {
+        const bench = b.addExecutable(.{
+            .name = "bench-mac-pane",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/bench_mac_pane.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        });
+        addGTKToModule(bench.root_module, bindings);
+        bench.root_module.addImport("ghostty-renderer", renderer.module("ghostty-renderer"));
+        bench.root_module.addImport("ghostty-vt", vt);
+        b.step("bench-mac-pane", "Measure macOS software terminal frame work").dependOn(&b.addRunArtifact(bench).step);
+    }
+
     const mod_tests = b.addTest(.{
         // The x86_64 debug backend faults on VT vector stores in the emulator test.
         .use_llvm = if (optimize == .debug and target.result.cpu.arch == .x86_64) true else null,
