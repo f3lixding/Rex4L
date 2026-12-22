@@ -38,7 +38,9 @@ pub fn build(b: *std.Build) void {
         },
     });
 
-    b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presentation })).step);
+    const tests = b.addTest(.{ .root_module = presentation });
+    if (metal) tests.bundle_ubsan_rt = true;
+    b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(tests).step);
     if (metal_core) |module| cores.addMetalSmoke(b, target, optimize, module);
     if (macos) return;
 

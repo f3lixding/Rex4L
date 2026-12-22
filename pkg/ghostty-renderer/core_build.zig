@@ -47,6 +47,7 @@ pub fn addMetalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
             .imports = &.{.{ .name = "ghostty-core", .module = module }},
         }),
     });
+    smoke.bundle_ubsan_rt = true;
     b.step("test-ghostty-metal", "Verify offscreen Ghostty rendering on Metal").dependOn(&b.addRunArtifact(smoke).step);
 }
 

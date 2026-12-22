@@ -19,12 +19,16 @@ pub fn build(b: *std.Build) void {
     });
 
     const optimize = b.standardOptimizeOption(.{});
+    const macos_renderer = b.option([]const u8, "macos-renderer", "macOS renderer: software (default) or metal") orelse "software";
+    // The upstream test build used as the Metal module template links
+    // instrumented C archives even when the Rex4L executable is ReleaseFast.
+    const metal = std.mem.eql(u8, macos_renderer, "metal");
     const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
     const renderer = b.dependency("ghostty_renderer", .{
         .target = target,
         .optimize = optimize,
         .@"dynamic-linker" = if (target.query.dynamic_linker) |linker| linker.get() else null,
-        .@"macos-renderer" = b.option([]const u8, "macos-renderer", "macOS renderer: software (default) or metal") orelse "software",
+        .@"macos-renderer" = macos_renderer,
         .@"ghostty-metal-smoke" = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false,
     });
     const vt = renderer.module("ghostty-core");
@@ -64,6 +68,7 @@ pub fn build(b: *std.Build) void {
         } else null,
     });
 
+    if (metal) exe.bundle_ubsan_rt = true;
     b.installArtifact(exe);
     b.getInstallStep().dependOn(&b.addInstallFile(renderer.path("LICENSE"), "share/licenses/Rex4L/Ghostty-LICENSE").step);
 
@@ -86,10 +91,11 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
             }),
         });
+        if (metal) bench.bundle_ubsan_rt = true;
         addGTKToModule(bench.root_module, bindings);
         bench.root_module.addImport("ghostty-renderer", renderer.module("ghostty-renderer"));
         bench.root_module.addImport("ghostty-vt", vt);
-        b.step("bench-mac-pane", "Measure macOS software terminal frame work").dependOn(&b.addRunArtifact(bench).step);
+        b.step("bench-mac-pane", "Measure frame work for the selected macOS renderer").dependOn(&b.addRunArtifact(bench).step);
     }
 
     const mod_tests = b.addTest(.{
@@ -97,11 +103,13 @@ pub fn build(b: *std.Build) void {
         .use_llvm = if (optimize == .debug and target.result.cpu.arch == .x86_64) true else null,
         .root_module = mod,
     });
+    if (metal) mod_tests.bundle_ubsan_rt = true;
     const run_mod_tests = b.addRunArtifact(mod_tests);
     const exe_tests = b.addTest(.{
         .root_module = exe.root_module,
     });
 
+    if (metal) exe_tests.bundle_ubsan_rt = true;
     const run_exe_tests = b.addRunArtifact(exe_tests);
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&run_mod_tests.step);
