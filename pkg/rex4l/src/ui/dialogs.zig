@@ -10,11 +10,10 @@ const CopyMode = @import("CopyMode.zig");
 const View = @import("TerminalView.zig");
 const Window = @import("application_window.zig").MainWindow;
 
-pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
-    const window = win.state.active_window orelse return error.NotReady;
-    const session = win.state.sessionById(window.session_id) orelse return error.NotReady;
+pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
+    if (origin == null and cmd != .palette_open) return error.NotReady;
     if (win.layout.as(gtk.Widget).getSensitive() == 0) return;
-    const alloc = view.replica.emulator.alloc;
+    const alloc = win.state.alloc;
     const self = try alloc.create(Dialog);
     const backdrop = gtk.Overlay.new();
     const widget = backdrop.as(gtk.Widget);
@@ -24,9 +23,11 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     self.* = .{ .win = win, .arena = .init(alloc), .action = cmd, .widget = widget };
     obj.setDataFull("rex4l-dialog", self, Dialog.destroy);
     const a = self.arena.allocator();
-    self.session = try a.dupe(u8, window.session_id);
-    self.window = try a.dupe(u8, window.window_id);
-    self.block = try a.dupe(u8, view.block_id);
+    if (origin) |view| {
+        self.session = try a.dupe(u8, view.session_id);
+        self.window = try a.dupe(u8, try win.activeWindowId());
+        self.block = try a.dupe(u8, view.block_id);
+    }
     const keys = gtk.EventControllerKey.new();
     keys.as(gtk.EventController).setPropagationPhase(.capture);
     _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Dialog, Dialog.keyPressed, self, .{});
@@ -37,6 +38,7 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     const frame = panel.as(gtk.Widget);
     backdrop.addOverlay(frame);
     if (cmd == .copy_mode_enter) {
+        const view = origin.?;
         _ = gtk.Overlay.signals.get_child_position.connect(backdrop, *Dialog, Dialog.positionCopy, self, .{});
         self.copy_mode = try CopyMode.init(a, panel, &view.replica.emulator, view.run_ctx.bindings, win.appearance.status_line.accent);
         self.copy_mode.?.attach(view);
@@ -75,6 +77,8 @@ pub fn open(win: *Window, view: *View, cmd: commands.Command) !void {
     const focus: *gtk.Widget = switch (cmd) {
         .palette_open => self.commandList(box),
         else => blk: {
+            const window = win.state.active_window orelse return error.NotReady;
+            const session = win.state.sessionById(window.session_id) orelse return error.NotReady;
             const entry = gtk.Entry.new();
             self.entry = entry;
             entry.as(gtk.Widget).addCssClass("dialog-input");
@@ -115,7 +119,7 @@ const Dialog = struct {
     action: commands.Command,
     session: []const u8 = "",
     window: []const u8 = "",
-    block: []const u8 = "",
+    block: ?[]const u8 = null,
     arena: std.heap.ArenaAllocator,
     entry: ?*gtk.Entry = null,
     copy_mode: ?CopyMode = null,
@@ -156,6 +160,10 @@ const Dialog = struct {
         while (list.getRowAtIndex(0)) |row| list.remove(row.as(gtk.Widget));
         self.count = 0;
         for (palette.items, 0..) |item, index| {
+            if (self.block == null) switch (item.command) {
+                .session_new, .session_picker_toggle, .session_pick, .window_pick => {},
+                else => continue,
+            };
             if (!item.matches(query)) continue;
             self.matches[self.count] = index;
             self.count += 1;
@@ -187,18 +195,18 @@ const Dialog = struct {
         const row = self.results.?.getSelectedRow() orelse return;
         const cmd = palette.items[self.matches[@intCast(row.getIndex())]].command;
         const win = self.win;
-        // Resolve the original pane again: the layout can change while typing.
-        const view = win.findActiveView(self.session, self.block);
+        // Never retarget a pane command if the layout changed while typing.
+        const view = if (self.block) |block| win.findActiveView(self.session, block) else null;
         win.dismissOverlay(self.widget);
         // Dismiss first so commands such as Rename can open another overlay.
-        if (view) |v| v.handleCommand(cmd) catch |err| win.showError(err);
+        win.handleCommand(view, cmd) catch |err| win.showError(err);
     }
 
     fn positionCopy(overlay: *gtk.Overlay, _: *gtk.Widget, rect: *gdk.Rectangle, self: *Dialog) callconv(.c) c_int {
         const area = self.win.displayed orelse return 0;
         for (area.slots) |slot| {
             const view = slot.view orelse continue;
-            if (!std.mem.eql(u8, view.block_id, self.block) or !std.mem.eql(u8, view.session_id, self.session)) continue;
+            if (!std.mem.eql(u8, view.block_id, self.block.?) or !std.mem.eql(u8, view.session_id, self.session)) continue;
             const pane = view.asWidget();
             var x: f64 = 0;
             var y: f64 = 0;

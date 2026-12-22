@@ -69,9 +69,8 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../F
     self.asWidget().as(gobject.Object).setDataFull("rex4l-terminal-view", self, destroy);
     _ = gobject.Object.signals.notify.connect(self.asWidget(), *Self, onFocusChanged, self, .{ .detail = "has-focus" });
 
-    // Key handling
+    // Only the focused pane receives keys. Capture Tab before GTK focus traversal.
     const keys = gtk.EventControllerKey.new();
-    // Give the terminal a chance to consume Tab before GTK focus traversal.
     keys.as(gtk.EventController).setPropagationPhase(.capture);
     _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
     self.asWidget().addController(keys.as(gtk.EventController));
@@ -291,7 +290,9 @@ fn onKeyPressed(
         .pass => {},
         .consumed => return 1,
         .command => |cmd| {
-            self.handleCommand(cmd) catch |err| std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
+            const root = self.asWidget().getRoot() orelse return 0;
+            const win = gobject.ext.cast(MainWindow, root) orelse return 0;
+            win.handleCommand(self, cmd) catch |err| std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
             return 1;
         },
     }
@@ -349,9 +350,7 @@ fn queueKey(self: *Self, event: KeyEvent) c_int {
 
 /// Execute a resolved command on the GTK thread, capturing the originating
 /// pane before handing server operations off to the worker.
-pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
-    const root = self.asWidget().getRoot() orelse return error.NotReady;
-    const win = gobject.ext.cast(MainWindow, root) orelse return error.NotReady;
+pub fn handlePaneCommand(self: *Self, win: *MainWindow, cmd: commands.Command) !void {
     const term = self.replica.emulator.terminal;
 
     const ctx = commands.Context{
@@ -372,16 +371,11 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
         .pane_focus, .pane_select, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
 
         .window_select => |target| try win.selectWindow(target),
-        .window_pick => win.pickWindow(),
-        .session_pick => win.pickSession(),
-
         .session_select => |target| try win.selectSession(target),
         .session_toggle_last => try win.toggleLastSession(),
-        .session_picker_toggle => win.toggleSessionPicker(),
         .font_increase => |scope| try win.zoom(self, scope, 1),
         .font_decrease => |scope| try win.zoom(self, scope, -1),
 
-        .palette_open,
         .prompt_window_rename,
         .prompt_session_rename,
         .prompt_pane_rename,

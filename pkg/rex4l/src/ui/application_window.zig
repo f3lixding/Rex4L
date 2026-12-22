@@ -35,6 +35,7 @@ pub const MainWindow = extern struct {
         status_line: StatusLine = undefined,
         session_picker: ?SessionPicker = null,
         session_picker_hidden: bool,
+        splash_keys: @import("Shortcuts.zig") = .{},
         areas: std.ArrayList(*TerminalArea) = .empty,
     };
 
@@ -72,7 +73,7 @@ pub const MainWindow = extern struct {
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
         window.setChild(ctx.status_line.init(self, subscriptions.run_ctx.bindings));
-        // Bubble unhandled keys so the picker also works without a focused terminal.
+        // Bubble unhandled keys so focused dialogs and drawers keep their own bindings.
         const keys = gtk.EventControllerKey.new();
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
         window.as(gtk.Widget).addController(keys.as(gtk.EventController));
@@ -102,6 +103,7 @@ pub const MainWindow = extern struct {
         splash.addOverlay(image.as(gtk.Widget));
         const widget = splash.as(gtk.Widget);
         widget.setVexpand(1);
+        widget.setFocusable(1);
         widget.setVisible(0);
         return widget;
     }
@@ -166,19 +168,49 @@ pub const MainWindow = extern struct {
         }
     }
 
-    fn onKeyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
+    fn onKeyPressed(controller: *gtk.EventControllerKey, key: c_uint, code: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
         if (self.layout.as(gtk.Widget).getSensitive() == 0) return 0;
-        const chord = TerminalView.chordFromKey(key, mods) orelse return 0;
+        if (self.splash.getVisible() != 0) {
+            const ctx = self.context;
+            return self.handleSplashShortcut(ctx.splash_keys.press(ctx.subscriptions.run_ctx.bindings, controller, key, code, mods));
+        }
+        const chord = @import("Shortcuts.zig").chordFromKey(key, mods) orelse return 0;
         if (!chord.isSessionPickerToggle()) return 0;
         self.toggleSessionPicker();
         return 1;
+    }
+
+    fn handleSplashShortcut(self: *Self, result: @import("../keymap.zig").Matcher.Result) c_int {
+        switch (result) {
+            .pass => return 0,
+            .consumed => return 1,
+            .command => |cmd| {
+                self.handleCommand(null, cmd) catch |err| self.showError(err);
+                return 1;
+            },
+        }
+    }
+
+    pub fn handleCommand(self: *Self, view: ?*TerminalView, cmd: commands.Command) !void {
+        switch (cmd) {
+            .session_new => try self.context.subscriptions.run_ctx.dispatch(.{ .session_id = if (view) |v| v.session_id else null }, cmd),
+            .palette_open => try @import("dialogs.zig").open(self, view, cmd),
+            .session_picker_toggle => self.toggleSessionPicker(),
+            .session_pick, .window_pick => {
+                // The drawers need a current session. The sidebar also represents an empty server.
+                if (self.state.active_window == null) {
+                    if (self.context.session_picker_hidden) self.toggleSessionPicker();
+                } else if (cmd == .session_pick) self.pickSession() else self.pickWindow();
+            },
+            else => if (view) |pane| try pane.handlePaneCommand(self, cmd),
+        }
     }
 
     pub fn toggleSessionPicker(self: *Self) void {
         const ctx = self.context;
         ctx.session_picker_hidden = !ctx.session_picker_hidden;
         if (ctx.session_picker) |picker| picker.widget.setVisible(@intFromBool(!ctx.session_picker_hidden));
-        if (ctx.session_picker_hidden) if (self.terminal_area) |area| restoreFocus(area);
+        if (ctx.session_picker_hidden) self.focusContent();
     }
 
     pub fn showSessions(self: *Self) !void {
@@ -199,6 +231,7 @@ pub const MainWindow = extern struct {
                 self.displayed = null;
             }
             self.splash.setVisible(1);
+            if (self.layout.as(gtk.Widget).getSensitive() != 0) _ = self.splash.grabFocus();
         }
     }
 
@@ -228,11 +261,15 @@ pub const MainWindow = extern struct {
         self.overlay.removeOverlay(widget);
         self.context.status_line.bar.as(gtk.Widget).setSensitive(1);
         self.layout.as(gtk.Widget).setSensitive(1);
-        self.focusTerminal();
+        self.focusContent();
     }
 
-    pub fn focusTerminal(self: *Self) void {
-        if (self.terminal_area) |area| restoreFocus(area);
+    pub fn focusContent(self: *Self) void {
+        if (self.terminal_area) |area| {
+            restoreFocus(area);
+        } else if (self.state.active_window == null and self.splash.getVisible() != 0) {
+            _ = self.splash.grabFocus();
+        }
     }
 
     fn restoreFocus(area: *TerminalArea) void {
@@ -284,6 +321,7 @@ pub const MainWindow = extern struct {
     pub fn openWindow(self: *Self, window: *Window, take: bool) !void {
         const area = try self.areaFor(window);
         try self.context.subscriptions.open(window, take);
+        self.context.splash_keys = .{};
         self.splash.setVisible(0);
         if (self.displayed == null) {
             self.content.append(area.asWidget());
@@ -370,3 +408,70 @@ pub const MainWindow = extern struct {
         gobject.ext.as(gtk.Window, self).present();
     }
 };
+
+test "empty server accepts New Session from the palette and restores the splash after the last window" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const RunCtx = @import("../RunCtx.zig");
+    const Recorder = struct {
+        created: usize = 0,
+
+        fn enqueue(ptr: *anyopaque, ctx: commands.Context, cmd: commands.Command) RunCtx.RunCtxError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            switch (cmd) {
+                .session_new => {
+                    if (ctx.session_id != null or ctx.block_id != null) return error.MissingTarget;
+                    self.created += 1;
+                },
+                .open_window => {},
+                else => unreachable,
+            }
+        }
+    };
+    var recorder = Recorder{};
+    var state = AppState.init(std.testing.allocator);
+    defer state.deinit();
+    const app = gtk.Application.new(null, .{});
+    defer app.as(gobject.Object).unref();
+    try std.testing.expect(app.as(gio.Application).register(null, null) != 0);
+    const arena = state.arena.allocator();
+    const bindings = try @import("../keymap.zig").resolve(arena, &.{.{ .keys = &.{ "up", "up" }, .action = "session.new" }});
+    const win = try MainWindow.new(app, &.{}, .{
+        .state = &state,
+        .run_ctx = .{ .ptr = &recorder, .enqueue = Recorder.enqueue, .bindings = bindings },
+    });
+    defer win.destroyForQuit();
+    const window = gobject.ext.as(gtk.Window, win);
+    try std.testing.expect(win.splash.getVisible() == 0);
+    try win.showSessions();
+    try std.testing.expect(win.splash.getVisible() != 0 and window.getFocus() == win.splash);
+    try win.handleCommand(null, .pane_close);
+    try win.handleCommand(null, .palette_open);
+    const entry = window.getFocus().?.getAncestor(gtk.Entry.getGObjectType()).?;
+    const search = gobject.ext.cast(gtk.Entry, entry).?.as(gtk.Editable);
+    search.setText("New Window");
+    gobject.signalEmitByName(entry.as(gobject.Object), "activate");
+    try std.testing.expect(win.layout.as(gtk.Widget).getSensitive() == 0);
+    search.setText("New Session");
+    gobject.signalEmitByName(entry.as(gobject.Object), "activate");
+    try std.testing.expectEqual(1, recorder.created);
+    try std.testing.expect(window.getFocus() == win.splash);
+
+    const matcher = &win.context.splash_keys.matcher;
+    const up = @import("Shortcuts.zig").chordFromKey(gdk.KEY_Up, .{}).?;
+    for (1..3) |expected| {
+        try std.testing.expectEqual(1, win.handleSplashShortcut(matcher.pressTimedKey(bindings, up, 0, 0)));
+        try std.testing.expectEqual(expected, recorder.created);
+    }
+
+    try state.sessions.append(arena, .{ .id = "s", .label = "session" });
+    const active = try Window.create(state.alloc, "s", "w", .{ .window_id = "w" });
+    try state.sessions.items[0].windows.append(arena, active);
+    state.active_window = active;
+    try win.showSessions();
+    try std.testing.expect(win.splash.getVisible() == 0 and win.displayed != null);
+    state.active_window = null;
+    state.sessions.clearRetainingCapacity();
+    active.unref();
+    try win.showSessions();
+    try std.testing.expect(win.displayed == null and window.getFocus() == win.splash);
+}

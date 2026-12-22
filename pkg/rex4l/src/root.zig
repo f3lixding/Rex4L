@@ -448,28 +448,41 @@ const App = struct {
                 },
 
                 .window_new, .window_close, .window_rename, .session_new, .session_rename, .pane_close, .pane_toggle_zoom, .pane_move, .pane_swap, .pane_resize, .layout_equalize, .pane_select, .pane_rename, .input_send_text => {
-                    self.tmuxCommand(updates, queued.context, queued.command) catch |err| reportFailure(self.io, updates, err);
+                    self.executeRexCommand(updates, queued.context, queued.command) catch |err| reportFailure(self.io, updates, err);
                 },
                 else => std.log.warn("unhandled {s} command: {s}", .{ @tagName(queued.command.destination()), @tagName(queued.command) }),
             }
         }
     }
 
-    fn tmuxCommand(self: *App, updates: *events.PaneQueue, ctx: commands.Context, cmd: commands.Command) !void {
+    fn selectCreated(self: *App, updates: *events.PaneQueue, window_id: []const u8) !void {
+        const id = try self.alloc.dupe(u8, window_id);
+        errdefer self.alloc.free(id);
+        try updates.putOne(self.io, .{ .select_window = id });
+    }
+
+    fn executeRexCommand(self: *App, updates: *events.PaneQueue, ctx: commands.Context, cmd: commands.Command) !void {
         const Actions = @import("rex/PaneActions.zig");
+        if (cmd == .session_new) {
+            // session.create is server-scoped: the first session has nothing to attach to.
+            const client = if (ctx.session_id) |id| try self.sessionClient(id) else try rex.Client.connect(self.io, self.alloc, self.socket_path);
+            defer if (ctx.session_id == null) client.deinit();
+            const reply = try client.call(rex.protocol.NewSession, .{});
+            defer reply.deinit();
+            const result = try reply.value.parseResult(rex.protocol.NewSession, self.alloc);
+            defer result.deinit();
+            if (result.value.initial_windows.len == 0) return error.MissingTarget;
+            return self.selectCreated(updates, result.value.initial_windows[0].window_id);
+        }
         const session = ctx.session_id orelse return error.MissingTarget;
         const client = try self.sessionClient(session);
         switch (cmd) {
-            inline .window_new, .session_new => |_, tag| {
-                const New = if (tag == .window_new) rex.protocol.NewWindow else rex.protocol.NewSession;
-                const reply = try client.call(New, if (tag == .window_new) .{ .session_id = session } else .{});
+            .window_new => {
+                const reply = try client.call(rex.protocol.NewWindow, .{ .session_id = session });
                 defer reply.deinit();
-                const result = try reply.value.parseResult(New, self.alloc);
+                const result = try reply.value.parseResult(rex.protocol.NewWindow, self.alloc);
                 defer result.deinit();
-                const created = if (tag == .window_new) result.value else if (result.value.initial_windows.len != 0) result.value.initial_windows[0] else return error.MissingTarget;
-                const id = try self.alloc.dupe(u8, created.window_id);
-                errdefer self.alloc.free(id);
-                try updates.putOne(self.io, .{ .select_window = id });
+                try self.selectCreated(updates, result.value.window_id);
             },
             .window_close => try Actions.call(client, "session.close_window", .{ .session_id = session, .window_id = ctx.window_id orelse return error.MissingTarget, .undoable = true }),
             .window_rename => |label| try Actions.call(client, "session.set_window_label", .{ .session_id = session, .window_id = ctx.window_id orelse return error.MissingTarget, .label = label }),

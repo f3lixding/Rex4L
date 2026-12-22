@@ -490,7 +490,7 @@ fn close(self: *Self) void {
     self.panel.as(gtk.Widget).setVisible(0);
     self.clearHighlight();
     self.win.layout.as(gtk.Widget).setSensitive(1);
-    self.win.focusTerminal();
+    self.win.focusContent();
 }
 
 fn clicked(button: *gtk.Button, self: *Self) callconv(.c) void {
