@@ -1,6 +1,9 @@
-# Rex4L
+<h1 align="center">
+  <img src="assets/macos/Rex4L.svg" alt="" width="128" height="128"><br>
+  Rex4L
+</h1>
 
-Linux and macOS client for the Rex multiplexer, built with Zig and GTK4.
+<p align="center">Linux and macOS client for the Rex multiplexer, built with Zig and GTK4.</p>
 
 ## Rex4L in action
 

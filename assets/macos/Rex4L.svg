@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">Rex4L</title>
+  <desc id="desc">An amber dinosaur with a block cursor eye and a stacked pane collar on charcoal.</desc>
+  <defs>
+    <linearGradient id="slate" x2="0" y2="1">
+      <stop stop-color="#313339"/>
+      <stop offset=".48" stop-color="#232529"/>
+      <stop offset="1" stop-color="#191a1d"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".25"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".04"/>
+    </linearGradient>
+    <linearGradient id="amber" x1=".3" y1="0" x2=".6" y2="1">
+      <stop stop-color="#ffd29a"/>
+      <stop offset=".54" stop-color="#ffb86c"/>
+      <stop offset="1" stop-color="#ff984b"/>
+    </linearGradient>
+    <path id="tile" d="M94 25H162C186 25 198 25 209 31Q220 37 225 47C231 58 231 70 231 94
+      V162C231 186 231 198 225 209Q219 220 209 225C198 231 186 231 162 231
+      H94C70 231 58 231 47 225Q36 219 31 209C25 198 25 186 25 162
+      V94C25 70 25 58 31 47Q37 36 47 31C58 25 70 25 94 25Z"/>
+    <filter id="shadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <use href="#tile" y="3" filter="url(#shadow)" opacity=".22"/>
+  <use href="#tile" fill="url(#slate)" stroke="url(#rim)" stroke-width="1"/>
+  <g transform="translate(5 6) scale(.96)">
+    <path fill="url(#amber)" d="M78 154L55 141Q49 137 54 132L65 121Q67 119 65 116
+      L53 103Q48 97 56 95L73 90Q77 89 76 85L73 68Q72 61 79 63L96 68Q100 69 101 65
+      L105 51Q107 45 113 49L128 61H143C179 61 206 81 206 109C206 135 186 149 149 149
+      H129Q122 149 125 154Q129 161 163 161Q169 161 165 165L127 183Q122 185.5 117 183L78 165Z
+      M78 176L118 195Q122 197 126 195L166 176V183Q166 188 161 190L127 206Q122 208.5 117 206L83 190Q78 188 78 183Z"/>
+    <rect x="100" y="113" width="22" height="29" rx="5" fill="#191a1d"/>
+  </g>
+</svg>
