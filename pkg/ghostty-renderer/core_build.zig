@@ -27,13 +27,16 @@ pub fn metalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
         if (std.mem.eql(u8, compile.name, "ghostty-test")) break compile.root_module;
     } else @panic("missing Ghostty full test build module");
     const tree = b.addWriteFiles();
-    _ = tree.addCopyDirectory(dep.path("src"), "", .{});
+    const overrides = &.{ "renderer/generic.zig", "renderer/Options.zig", "renderer/Metal.zig" };
+    _ = tree.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = overrides });
+    inline for (overrides.*) |path| _ = tree.addCopyFile(b.path("upstream/" ++ path), path);
+    _ = tree.addCopyFile(b.path("PaneRenderer.zig"), "PaneRenderer.zig");
     module.root_source_file = tree.addCopyFile(b.path("metal_smoke.zig"), "metal_smoke.zig");
     module.resolved_target = target;
     module.optimize = optimize;
     module.linkFramework("Metal", .{});
     const smoke = b.addExecutable(.{ .name = "ghostty-metal-smoke", .root_module = module });
-    b.step("test-ghostty-metal", "Load Ghostty’s Metal shaders on the GPU").dependOn(&b.addRunArtifact(smoke).step);
+    b.step("test-ghostty-metal", "Verify offscreen Ghostty rendering on Metal").dependOn(&b.addRunArtifact(smoke).step);
 }
 
 /// Upstream only publishes the VT module. Reuse the dependency setup of its

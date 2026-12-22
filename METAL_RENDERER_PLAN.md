@@ -19,9 +19,9 @@
 ## Phase 2 — Render and verify an offscreen pane
 
 - [ ] Generalize `pkg/ghostty-renderer/PaneRenderer.zig` around the existing host and pane lifecycle. Share font grids where supported, keep renderer state alive across frames and expose cell metrics, copy-mode state and resize without exposing graphics APIs to the UI.
-- [ ] Adapt Ghostty’s Metal initialization, sizing and presentation to use a pane-sized offscreen target rather than a native view. Preserve the upstream generic renderer, text shaping, glyph caching and shaders.
-- [ ] Define frame ownership: pixel format, orientation, row stride, scale, completion signal and release callback. Never read an unfinished GPU frame or recycle a target still held by a consumer. Start with a correctness-first readback path if needed.
-- [ ] Add a macOS GPU smoke test, analogous to `pkg/ghostty-renderer/gpu_smoke.zig`, runnable without GTK or a Rex server. Render known VT input, check foreground/background pixels and cursor changes, then exercise repeated frames, scrolling, resize and teardown. Verify cache reuse with counters or instrumentation.
+- [x] Adapt Ghostty’s Metal initialization, sizing and presentation to use a pane-sized offscreen target rather than a native view. Preserve the upstream generic renderer, text shaping, glyph caching and shaders.
+- [x] Establish a correctness-first readback: wait for GPU completion, then copy strided IOSurface data into owned, tightly packed top-down Display P3 BGRA pixels. The consumer never holds a swap-chain target. Asynchronous submission and GTK texture ownership remain Phase 3 work.
+- [x] Add a macOS GPU smoke test, analogous to `pkg/ghostty-renderer/gpu_smoke.zig`, runnable without GTK or a Rex server. Render known VT input, check foreground/background pixels and cursor changes, then exercise repeated frames, scrolling, resize and teardown. Verify cache reuse with counters or instrumentation.
 
 **Exit:** The smoke test passes on real Metal hardware. Repeated frames update correctly, and holding a prior frame across redraw or resize does not corrupt it. Missing hardware is reported as untested, not a pass.
 

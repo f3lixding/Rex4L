@@ -1,0 +1,298 @@
+//! Graphics API wrapper for Metal.
+pub const Metal = @This();
+
+const std = @import("std");
+const assert = @import("../quirks.zig").inlineAssert;
+const Allocator = std.mem.Allocator;
+const objc = @import("objc");
+const font = @import("../font/main.zig");
+const configpkg = @import("../config.zig");
+const rendererpkg = @import("../renderer.zig");
+const Renderer = rendererpkg.GenericRenderer(Metal);
+const shadertoy = @import("shadertoy.zig");
+
+const mtl = @import("metal/api.zig");
+pub const Device = @import("metal/Device.zig");
+
+pub const GraphicsAPI = Metal;
+pub const Target = @import("metal/Target.zig");
+pub const Frame = @import("metal/Frame.zig");
+pub const RenderPass = @import("metal/RenderPass.zig");
+pub const Pipeline = @import("metal/Pipeline.zig");
+const bufferpkg = @import("metal/buffer.zig");
+pub const Buffer = bufferpkg.Buffer;
+pub const Sampler = @import("metal/Sampler.zig");
+pub const Texture = @import("metal/Texture.zig");
+pub const shaders = @import("metal/shaders.zig");
+
+pub const custom_shader_target: shadertoy.Target = .msl;
+// The fragCoord for Metal shaders is +Y = down.
+pub const custom_shader_y_is_down = true;
+
+/// Triple buffering.
+pub const swap_chain_count = 3;
+
+// Rex supplies the size and consumes finished pixels without an NSView.
+viewport: rendererpkg.ScreenSize,
+completed: ?Target = null,
+
+/// The shared render device.
+device: *const Device,
+
+/// MTLCommandQueue
+queue: objc.Object,
+
+/// Alpha blending mode
+blending: configpkg.Config.AlphaBlending,
+
+/// We start an AutoreleasePool before `drawFrame` and end it afterwards.
+autorelease_pool: ?*objc.AutoreleasePool = null,
+
+pub fn init(
+    alloc: Allocator,
+    device: *const Device,
+    opts: rendererpkg.Options,
+) !Metal {
+    _ = alloc;
+    const queue = device.device.msgSend(?*anyopaque, objc.sel("newCommandQueue"), .{}) orelse return error.MetalCommandQueue;
+    return .{
+        .viewport = opts.size.screen,
+        .device = device,
+        .queue = .fromId(queue),
+        .blending = opts.config.blending,
+    };
+}
+
+pub fn deinit(self: *Metal) void {
+    self.queue.release();
+}
+
+/// Actions taken before doing anything in `drawFrame`.
+///
+/// Right now we use this to start an AutoreleasePool.
+pub fn drawFrameStart(self: *Metal) void {
+    assert(self.autorelease_pool == null);
+    self.autorelease_pool = .init();
+}
+
+/// Actions taken after `drawFrame` is done.
+///
+/// Right now we use this to end our AutoreleasePool.
+pub fn drawFrameEnd(self: *Metal) void {
+    assert(self.autorelease_pool != null);
+    self.autorelease_pool.?.deinit();
+    self.autorelease_pool = null;
+}
+
+pub fn initShaders(
+    self: *const Metal,
+    alloc: Allocator,
+    custom_shaders: []const [:0]const u8,
+) !shaders.Shaders {
+    return try shaders.Shaders.init(
+        alloc,
+        self.device.device,
+        custom_shaders,
+        // Using an `*_srgb` pixel format makes Metal gamma encode
+        // the pixels written to it *after* blending, which means
+        // we get linear alpha blending rather than gamma-incorrect
+        // blending.
+        if (self.blending.isLinear())
+            mtl.MTLPixelFormat.bgra8unorm_srgb
+        else
+            mtl.MTLPixelFormat.bgra8unorm,
+    );
+}
+
+/// Get the current size of the runtime surface.
+pub fn surfaceSize(self: *const Metal) !rendererpkg.ScreenSize {
+    if (self.viewport.width > self.device.max_texture_size or self.viewport.height > self.device.max_texture_size) return error.MetalTargetTooLarge;
+    return self.viewport;
+}
+
+/// Initialize a new render target which can be presented by this API.
+pub fn initTarget(self: *const Metal, width: usize, height: usize) !Target {
+    return Target.init(.{
+        .device = self.device.device,
+        // Using an `*_srgb` pixel format makes Metal gamma encode the pixels
+        // written to it *after* blending, which means we get linear alpha
+        // blending rather than gamma-incorrect blending.
+        .pixel_format = if (self.blending.isLinear())
+            .bgra8unorm_srgb
+        else
+            .bgra8unorm,
+        .storage_mode = self.device.default_storage_mode,
+        .width = width,
+        .height = height,
+    });
+}
+
+/// Present the provided target.
+pub inline fn present(self: *Metal, target: Target, sync: bool) !void {
+    // Synchronous offscreen draws invoke completion on the calling thread.
+    // The target is borrowed from the swap chain until the next draw.
+    if (!sync) return error.AsyncPresentationUnsupported;
+    self.completed = target;
+}
+
+extern "IOSurface" fn IOSurfaceLock(*anyopaque, u32, ?*u32) c_int;
+extern "IOSurface" fn IOSurfaceUnlock(*anyopaque, u32, ?*u32) c_int;
+
+/// Copy top-down BGRA pixels before the swap chain can reuse the surface.
+pub fn copyPixels(alloc: Allocator, target: Target) ![]u8 {
+    const surface = target.surface;
+    const read_only = 1; // kIOSurfaceLockReadOnly
+    if (IOSurfaceLock(surface, read_only, null) != 0) return error.MetalSurfaceLock;
+    defer _ = IOSurfaceUnlock(surface, read_only, null);
+    const src = surface.getBaseAddress() orelse return error.MissingFramePixels;
+    const src_stride = surface.getBytesPerRow();
+    const stride = target.width * 4;
+    if (src_stride < stride) return error.UnexpectedFrameStride;
+    const pixels = try alloc.alloc(u8, stride * target.height);
+    for (0..target.height) |y| @memcpy(pixels[y * stride ..][0..stride], src[y * src_stride ..][0..stride]);
+    return pixels;
+}
+
+/// Returns the options to use when constructing buffers.
+pub inline fn bufferOptions(self: Metal) bufferpkg.Options {
+    return .{
+        .device = self.device.device,
+        .resource_options = .{
+            // Indicate that the CPU writes to this resource but never reads it.
+            .cpu_cache_mode = .write_combined,
+            .storage_mode = self.device.default_storage_mode,
+        },
+    };
+}
+
+pub const instanceBufferOptions = bufferOptions;
+pub const uniformBufferOptions = bufferOptions;
+pub const fgBufferOptions = bufferOptions;
+pub const bgBufferOptions = bufferOptions;
+pub const imageBufferOptions = bufferOptions;
+pub const bgImageBufferOptions = bufferOptions;
+
+/// Returns the options to use when constructing textures.
+pub inline fn textureOptions(self: Metal) Texture.Options {
+    return .{
+        .device = self.device.device,
+        // Using an `*_srgb` pixel format makes Metal gamma encode the pixels
+        // written to it *after* blending, which means we get linear alpha
+        // blending rather than gamma-incorrect blending.
+        .pixel_format = if (self.blending.isLinear())
+            .bgra8unorm_srgb
+        else
+            .bgra8unorm,
+        .resource_options = .{
+            // Indicate that the CPU writes to this resource but never reads it.
+            .cpu_cache_mode = .write_combined,
+            .storage_mode = self.device.default_storage_mode,
+        },
+        .usage = .{
+            // textureOptions is currently only used for custom shaders,
+            // which require both the shader read (for when multiple shaders
+            // are chained) and render target (for the final output) usage.
+            // Disabling either of these will lead to metal validation
+            // errors in Xcode.
+            .shader_read = true,
+            .render_target = true,
+        },
+    };
+}
+
+pub inline fn samplerOptions(self: Metal) Sampler.Options {
+    return .{
+        .device = self.device.device,
+
+        // These parameters match Shadertoy behaviors.
+        .min_filter = .linear,
+        .mag_filter = .linear,
+        .s_address_mode = .clamp_to_edge,
+        .t_address_mode = .clamp_to_edge,
+    };
+}
+
+/// Pixel format for image texture options.
+pub const ImageTextureFormat = enum {
+    /// 1 byte per pixel grayscale.
+    gray,
+    /// 4 bytes per pixel RGBA.
+    rgba,
+    /// 4 bytes per pixel BGRA.
+    bgra,
+
+    fn toPixelFormat(
+        self: ImageTextureFormat,
+        srgb: bool,
+    ) mtl.MTLPixelFormat {
+        return switch (self) {
+            .gray => if (srgb) .r8unorm_srgb else .r8unorm,
+            .rgba => if (srgb) .rgba8unorm_srgb else .rgba8unorm,
+            .bgra => if (srgb) .bgra8unorm_srgb else .bgra8unorm,
+        };
+    }
+};
+
+/// Returns the options to use when constructing textures for images.
+pub inline fn imageTextureOptions(
+    self: Metal,
+    format: ImageTextureFormat,
+    srgb: bool,
+) Texture.Options {
+    return .{
+        .device = self.device.device,
+        .pixel_format = format.toPixelFormat(srgb),
+        .resource_options = .{
+            // Indicate that the CPU writes to this resource but never reads it.
+            .cpu_cache_mode = .write_combined,
+            .storage_mode = self.device.default_storage_mode,
+        },
+        .usage = .{
+            // We only need to read from this texture from a shader.
+            .shader_read = true,
+        },
+    };
+}
+
+/// Initializes a Texture suitable for the provided font atlas.
+pub fn initAtlasTexture(
+    self: *const Metal,
+    atlas: *const font.Atlas,
+) Texture.Error!Texture {
+    const pixel_format: mtl.MTLPixelFormat = switch (atlas.format) {
+        .grayscale => .r8unorm,
+        .bgra => .bgra8unorm_srgb,
+        else => @panic("unsupported atlas format for Metal texture"),
+    };
+
+    return try Texture.init(
+        .{
+            .device = self.device.device,
+            .pixel_format = pixel_format,
+            .resource_options = .{
+                // Indicate that the CPU writes to this resource but never reads it.
+                .cpu_cache_mode = .write_combined,
+                .storage_mode = self.device.default_storage_mode,
+            },
+            .usage = .{
+                // We only need to read from this texture from a shader.
+                .shader_read = true,
+            },
+        },
+        atlas.size,
+        atlas.size,
+        null,
+    );
+}
+
+/// Begin a frame.
+pub inline fn beginFrame(
+    self: *const Metal,
+    /// Once the frame has been completed, the `frameCompleted` method
+    /// on the renderer is called with the health status of the frame.
+    renderer: *Renderer,
+    /// The target is presented via the provided renderer's API when completed.
+    target: *Target,
+) !Frame {
+    return try Frame.begin(.{ .queue = self.queue }, renderer, target);
+}

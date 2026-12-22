@@ -1,5 +1,6 @@
-//! Linux host for Ghostty's renderer; the terminal is borrowed from Rex.
+//! Offscreen host for Ghostty's renderer; the terminal is borrowed from Rex.
 const std = @import("std");
+const metal = @import("builtin").os.tag == .macos;
 const r = @import("renderer.zig");
 const font = @import("font/main.zig");
 const Config = @import("config/Config.zig");
@@ -72,7 +73,7 @@ pub const Pane = struct {
         return .{ .host = host, .key = key, .renderer = renderer };
     }
     pub fn deinit(self: *Pane) void {
-        self.renderer.api.enterContext() catch unreachable;
+        if (!metal) self.renderer.api.enterContext() catch unreachable;
         self.renderer.threadExit();
         self.renderer.deinit();
         self.host.grids.deref(self.key);
@@ -90,8 +91,12 @@ pub const Pane = struct {
     }
 
     pub fn frame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
-        try self.renderer.api.enterContext();
-        defer self.renderer.api.threadExit();
+        if (metal) {
+            if (width == 0 or height == 0) return error.EmptyMetalTarget;
+            self.renderer.api.viewport = .{ .width = width, .height = height };
+            self.renderer.api.completed = null;
+        } else try self.renderer.api.enterContext();
+        defer if (!metal) self.renderer.api.threadExit();
         var size = self.renderer.size;
         size.screen = .{ .width = width, .height = height };
         size.padding = .{ .left = pad_x, .right = pad_x, .top = pad_y, .bottom = pad_y };
@@ -99,8 +104,14 @@ pub const Pane = struct {
         if (self.renderer.focused != focused) try self.renderer.setFocus(focused);
         var state: r.State = .{ .mutex = &self.mutex, .terminal = terminal };
         try self.renderer.updateFrame(&state, true);
-        self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
+        if (!metal) self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
         try self.renderer.drawFrame(true);
+        if (metal) {
+            const target = self.renderer.api.completed orelse return error.NoCompletedFrame;
+            defer self.renderer.api.completed = null;
+            if (target.width != width or target.height != height) return error.UnexpectedFrameSize;
+            return r.Metal.copyPixels(self.host.alloc, target);
+        }
         const output = self.renderer.takeFrame() orelse return error.NoCompletedFrame;
         return switch (output) {
             .memory => |m| m.pixels,

@@ -1,18 +1,60 @@
 const std = @import("std");
+const core = @import("PaneRenderer.zig");
 const objc = @import("objc");
-const Device = @import("renderer/metal/Device.zig");
-const Shaders = @import("renderer/metal/shaders.zig").Shaders;
 
 pub fn main(init: std.process.Init) !void {
-    const globals = @import("global.zig");
-    try globals.init(.{ .tool = init.minimal });
-    defer globals.deinit();
-    const alloc = init.gpa;
+    try core.globals.init(.{ .tool = init.minimal });
+    defer core.globals.deinit();
     const pool = objc.AutoreleasePool.init();
     defer pool.deinit();
-    const device = try Device.init(alloc, .{});
-    defer device.deinit(alloc);
-    var shaders = try Shaders.init(alloc, device.device, &.{}, .bgra8unorm_srgb);
-    defer shaders.deinit(alloc);
-    std.debug.print("Ghostty Metal shader pipelines loaded\n", .{});
+    const alloc = init.gpa;
+    var host = try core.Host.init(alloc, "Menlo", "");
+    defer host.deinit();
+    var pane = try core.Pane.init(&host, 2, 10.5);
+    defer pane.deinit();
+    var term = try core.Terminal.init(init.io, alloc, .{ .cols = 8, .rows = 3 });
+    defer term.deinit(alloc);
+    var stream: core.TerminalStream = .init(.{ .allocator = alloc, .handler = .init(&term) });
+    defer stream.deinit();
+    stream.nextSlice("\x1b[?25l\x1b[48;2;208;64;32m \x1b[m\r\n\x1b[1;38;2;32;240;64mAe\u{301}界\x1b[m");
+    const cell = pane.renderer.size.cell;
+    const w = cell.width * 8;
+    const h = cell.height * 3;
+    const pixels = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(pixels);
+    try std.testing.expectEqual(@as(usize, w) * h * 4, pixels.len);
+    // Ghostty converts the terminal's sRGB colors to the target's Display P3.
+    const background = [4]u8{ 46, 75, 192, 255 };
+    for (pixels[0..4], background) |got, expected| try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(expected)), @as(f32, @floatFromInt(got)), 2);
+    for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 4 } }) |span| {
+        const ink = find: for (cell.height..2 * cell.height) |y| {
+            for (span[0] * cell.width..span[1] * cell.width) |x| {
+                const p = pixels[(y * w + x) * 4 ..][0..4];
+                if (p[1] > 100 and p[2] < p[1] / 2) break :find true;
+            }
+        } else false;
+        try std.testing.expect(ink);
+    }
+    const atlas = &pane.renderer.font_grid.atlas_grayscale;
+    const version = atlas.modified.load(.monotonic);
+    const repeated = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(repeated);
+    try std.testing.expectEqualSlices(u8, pixels, repeated);
+    try std.testing.expectEqual(version, atlas.modified.load(.monotonic));
+
+    stream.nextSlice("\x1b[?25h\x1b[2 q");
+    const cursor = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(cursor);
+    try std.testing.expect(!std.mem.eql(u8, repeated, cursor));
+    stream.nextSlice("\x1b[?25l\x1b[3;1H\r\nscroll");
+    const scrolled = try pane.frame(&term, w, h, 0, 0, true);
+    defer alloc.free(scrolled);
+    const row_bytes: usize = @as(usize, w) * cell.height * 4;
+    try std.testing.expectEqualSlices(u8, repeated[row_bytes..][0..row_bytes], scrolled[0..row_bytes]);
+
+    const resized = try pane.frame(&term, w + cell.width, h, 0, 0, false);
+    defer alloc.free(resized);
+    try std.testing.expectEqual(@as(usize, w + cell.width) * h * 4, resized.len);
+    try std.testing.expectEqualSlices(u8, repeated, pixels);
+    std.debug.print("Ghostty Metal offscreen frame checks passed\n", .{});
 }
