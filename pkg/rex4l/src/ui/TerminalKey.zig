@@ -1,4 +1,5 @@
 //! Storage for a client.key event, borrowed until dispatch copies it.
+//! This is used to decode input events that are not captured by the pane / block
 const std = @import("std");
 const gdk = @import("gdk");
 const KeyEvent = @import("../rex/root.zig").protocol.KeyEvent;

@@ -11,6 +11,8 @@
 
 To follow along, press and release **Ctrl+B**, then press **u** for scrolling view, **w** for the window overview, or **s** for the session overview. **Ctrl+T** toggles the sidebar without a leader.
 
+Paste clipboard text into the active pane with **Cmd+V** on macOS or **Ctrl+Shift+V** on Linux. **Ctrl+V** goes to the terminal application.
+
 ## Development
 
 ```sh

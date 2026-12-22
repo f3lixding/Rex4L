@@ -177,6 +177,7 @@ fn copyBinding(comptime key: []const u8, comptime cmd: commands.CopyAction) Wire
 
 // Submit defaults to Rex so rex.bind and rex.unbind apply before matching.
 const clientDefaults = [_]Wire.Binding{
+    .{ .keys = &.{if (@import("builtin").os.tag == .macos) "super+v" else "ctrl+shift+v"}, .action = "pane.paste" },
     .{ .keys = &.{"ctrl+t"}, .action = "client.session_picker.toggle" },
     .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
@@ -551,4 +552,17 @@ test "resolve server bindings in order, keeping modes and typed arguments" {
     try std.testing.expectEqual(5, bindings[1].command.pane_resize.cells.?);
     try std.testing.expect(Chord.parse("ctrl++").?.key.character == '+');
     try std.testing.expect(Chord.parse("bad+x") == null);
+}
+
+test "paste uses the platform shortcut only when bound and leaves Ctrl+V alone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), request.defaults[0].bindings);
+    const mac = @import("builtin").os.tag == .macos;
+    const paste = Chord.parse(if (mac) "cmd+v" else "ctrl+shift+v").?;
+    const cp: u32 = if (mac) 'v' else 'V';
+    var matcher = Matcher{};
+    try std.testing.expect(matcher.pressKey(bindings, paste, cp).command == .clipboard_paste);
+    try std.testing.expect(matcher.pressKey(&.{}, paste, cp) == .pass);
+    try std.testing.expect(matcher.pressKey(bindings, Chord.parse("ctrl+v").?, 'v') == .pass);
 }
