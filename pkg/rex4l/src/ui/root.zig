@@ -45,9 +45,19 @@ pub fn run(state: *AppState, run_ctx: RunCtx, appearance: *const Appearance, io:
     defer _ = glib.Source.remove(recovery);
 
     _ = app.as(gio.Application).run(0, null);
+
+    closeWindows(app);
+}
+
+fn closeWindows(app: *gtk.Application) void {
+    while (app.getActiveWindow()) |window| {
+        if (gobject.ext.cast(MainWindow, window)) |main| main.destroyForQuit() else window.destroy();
+    }
 }
 
 fn onQuit(_: *gio.SimpleAction, _: ?*glib.Variant, app: *gtk.Application) callconv(.c) void {
+    // Tear down pane rendering before stopping the GTK event loop.
+    closeWindows(app);
     app.as(gio.Application).quit();
 }
 

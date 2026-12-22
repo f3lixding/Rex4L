@@ -77,9 +77,26 @@ pub const MainWindow = extern struct {
     fn destroyContext(data: ?*anyopaque) callconv(.c) void {
         const ctx: *Context = @ptrCast(@alignCast(data orelse return));
         ctx.status_line.deinit();
+        releaseAreas(ctx);
+        ctx.alloc.destroy(ctx);
+    }
+
+    fn releaseAreas(ctx: *Context) void {
         for (ctx.areas.items) |area| area.asWidget().as(gobject.Object).unref();
         ctx.areas.deinit(ctx.alloc);
-        ctx.alloc.destroy(ctx);
+        ctx.areas = .empty;
+    }
+
+    pub fn destroyForQuit(self: *Self) void {
+        const window = gobject.ext.as(gtk.Window, self);
+        // Detach the widget tree and drop cached areas now, rather than
+        // relying on when GTK releases its last reference to the window.
+        window.setChild(null);
+        self.terminal_area = null;
+        self.displayed = null;
+        for (self.context.areas.items) |area| area.detachViews();
+        releaseAreas(self.context);
+        window.destroy();
     }
 
     fn cachedArea(self: *Self, window: *Window) ?*TerminalArea {

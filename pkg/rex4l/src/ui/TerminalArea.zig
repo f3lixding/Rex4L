@@ -139,6 +139,18 @@ pub fn asWidget(self: *Self) *gtk.Widget {
     return self.widget.as(gtk.Widget);
 }
 
+pub fn detachViews(self: *Self) void {
+    if (self.tick_id != 0) self.asWidget().removeTickCallback(self.tick_id);
+    self.tick_id = 0;
+    for (self.slots) |*slot| {
+        const view = slot.view orelse continue;
+        slot.view = null;
+        view.setSelected(false);
+        view.surface.clearTexture();
+        slot.container.remove(view.asWidget());
+    }
+}
+
 pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     self.slots[index].view = view;
     const widget = view.asWidget();

@@ -67,10 +67,14 @@ pub const RenderSurface = extern struct {
         self.asWidget().setOverflow(.hidden);
     }
 
-    fn dispose(self: *Self) callconv(.c) void {
+    pub fn clearTexture(self: *Self) void {
         const old = self.texture;
         self.texture = null;
         if (old) |texture| texture.as(gobject.Object).unref();
+    }
+
+    fn dispose(self: *Self) callconv(.c) void {
+        self.clearTexture();
         gobject.Object.virtual_methods.dispose.call(Class.parent, self.asWidget());
     }
 
