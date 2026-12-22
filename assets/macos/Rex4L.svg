@@ -24,9 +24,11 @@
       <feGaussianBlur stdDeviation="3"/>
     </filter>
   </defs>
-  <use href="#tile" y="3" filter="url(#shadow)" opacity=".22"/>
-  <use href="#tile" fill="url(#slate)" stroke="url(#rim)" stroke-width="1"/>
-  <g transform="translate(5 6) scale(.96)">
+  <g id="icon-background">
+    <use href="#tile" y="3" filter="url(#shadow)" opacity=".22"/>
+    <use href="#tile" fill="url(#slate)" stroke="url(#rim)" stroke-width="1"/>
+  </g>
+  <g id="logo" transform="translate(5 6) scale(.96)">
     <path fill="url(#amber)" d="M78 154L55 141Q49 137 54 132L65 121Q67 119 65 116
       L53 103Q48 97 56 95L73 90Q77 89 76 85L73 68Q72 61 79 63L96 68Q100 69 101 65
       L105 51Q107 45 113 49L128 61H143C179 61 206 81 206 109C206 135 186 149 149 149

@@ -1,5 +1,7 @@
 const std = @import("std");
 const gtk = @import("gtk");
+const gio = @import("gio");
+const glib = @import("glib");
 const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const Appearance = @import("../config.zig").Appearance;
@@ -19,6 +21,7 @@ pub const MainWindow = extern struct {
     state: *AppState,
     appearance: *const Appearance,
     status: *gtk.Label,
+    splash: *gtk.Widget,
     content: *gtk.Box,
     layout: *gtk.Box,
     overlay: *gtk.Overlay,
@@ -62,6 +65,8 @@ pub const MainWindow = extern struct {
         self.content = gtk.Box.new(.vertical, 0);
         self.content.as(gtk.Widget).setHexpand(1);
         self.content.append(self.status.as(gtk.Widget));
+        self.splash = newSplash(appearance);
+        self.content.append(self.splash);
         self.layout = gtk.Box.new(.horizontal, 0);
         self.layout.append(self.content.as(gtk.Widget));
         self.overlay = gtk.Overlay.new();
@@ -72,6 +77,33 @@ pub const MainWindow = extern struct {
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
         window.as(gtk.Widget).addController(keys.as(gtk.EventController));
         return self;
+    }
+
+    fn newSplash(appearance: *const Appearance) *gtk.Widget {
+        // Keep the shared SVG definitions and logo, skipping the icon-only backdrop.
+        const svg = comptime blk: {
+            @setEvalBranchQuota(20_000);
+            const icon = @embedFile("Rex4L.svg");
+            const background = std.mem.find(u8, icon, "<g id=\"icon-background\"") orelse @compileError("Missing Rex4L icon background");
+            const logo = std.mem.find(u8, icon, "<g id=\"logo\"") orelse @compileError("Missing Rex4L logo");
+            if (logo <= background) @compileError("Rex4L logo must follow the icon background");
+            break :blk icon[0..background] ++ icon[logo..];
+        };
+        const bytes = glib.Bytes.newStatic(svg.ptr, svg.len);
+        defer bytes.unref();
+        const icon = gio.BytesIcon.new(bytes);
+        defer icon.as(gobject.Object).unref();
+        const image = gtk.Image.newFromGicon(icon.as(gio.Icon));
+        image.setPixelSize(160);
+        image.as(gtk.Widget).setOpacity(0.25);
+
+        const splash = gtk.Overlay.new();
+        splash.setChild(TerminalArea.newBackground(appearance).as(gtk.Widget));
+        splash.addOverlay(image.as(gtk.Widget));
+        const widget = splash.as(gtk.Widget);
+        widget.setVexpand(1);
+        widget.setVisible(0);
+        return widget;
     }
 
     fn destroyContext(data: ?*anyopaque) callconv(.c) void {
@@ -161,9 +193,12 @@ pub const MainWindow = extern struct {
         self.status.as(gtk.Widget).setVisible(0);
         if (self.state.active_window) |window| {
             if (self.terminal_area == null or self.terminal_area.?.window != window) try self.openWindow(window, false);
-        } else if (self.displayed) |area| {
-            self.content.remove(area.asWidget());
-            self.displayed = null;
+        } else {
+            if (self.displayed) |area| {
+                self.content.remove(area.asWidget());
+                self.displayed = null;
+            }
+            self.splash.setVisible(1);
         }
     }
 
@@ -249,6 +284,7 @@ pub const MainWindow = extern struct {
     pub fn openWindow(self: *Self, window: *Window, take: bool) !void {
         const area = try self.areaFor(window);
         try self.context.subscriptions.open(window, take);
+        self.splash.setVisible(0);
         if (self.displayed == null) {
             self.content.append(area.asWidget());
             self.displayed = area;

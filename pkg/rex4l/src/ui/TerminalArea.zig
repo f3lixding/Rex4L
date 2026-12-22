@@ -98,9 +98,7 @@ pub fn new(
     };
 
     // Paint the background across the entire viewport.
-    const base = gtk.DrawingArea.new();
-    base.setDrawFunc(drawBackground, self, null);
-    base.as(gtk.Widget).setCanTarget(0);
+    const base = newBackground(appearance);
     self.widget.setChild(base.as(gtk.Widget));
 
     // Draw borders above the background without intercepting pointer events.
@@ -192,9 +190,16 @@ fn contentRect(r: PixelRect, w: c_int, h: c_int, t: c_int) PixelRect {
     return .{ .x = x, .y = y, .width = @max(0, bandStart(r.x + r.width, w, t) - x), .height = @max(0, bandStart(r.y + r.height, h, t) - y) };
 }
 
+pub fn newBackground(appearance: *const Appearance) *gtk.DrawingArea {
+    const base = gtk.DrawingArea.new();
+    base.setDrawFunc(drawBackground, @constCast(appearance), null);
+    base.as(gtk.Widget).setCanTarget(0);
+    return base;
+}
+
 fn drawBackground(_: *gtk.DrawingArea, cr: *@import("cairo").Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
-    const self: *Self = @ptrCast(@alignCast(data.?));
-    const color = rgba(self.appearance.scroll_background);
+    const appearance: *const Appearance = @ptrCast(@alignCast(data.?));
+    const color = rgba(appearance.scroll_background);
     cr.setSourceRgb(color.f_red, color.f_green, color.f_blue);
     cr.paint();
 }

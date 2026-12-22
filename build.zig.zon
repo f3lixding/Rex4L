@@ -38,6 +38,7 @@
         "build.zig",
         "build.zig.zon",
         "pkg",
+        "assets/macos/Rex4L.svg",
         // For example...
         //"LICENSE",
         //"README.md",

@@ -36,6 +36,7 @@ pub fn build(b: *std.Build) void {
     ) catch |err| std.debug.panic("could not register GTK tutorials: {s}", .{@errorName(err)});
 
     const mod = b.addModule("Rex4L", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
+    mod.addAnonymousImport("Rex4L.svg", .{ .root_source_file = b.path("../../assets/macos/Rex4L.svg") });
     mod.link_libc = true;
     mod.linkSystemLibrary("lua", .{ .use_pkg_config = .force });
     addGTKToModule(mod, bindings);
