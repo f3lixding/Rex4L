@@ -35,7 +35,7 @@ pub const MainWindow = extern struct {
         status_line: StatusLine = undefined,
         session_picker: ?SessionPicker = null,
         session_picker_hidden: bool,
-        splash_keys: @import("Shortcuts.zig") = .{},
+        window_keys: @import("Shortcuts.zig") = .{},
         areas: std.ArrayList(*TerminalArea) = .empty,
     };
 
@@ -170,17 +170,18 @@ pub const MainWindow = extern struct {
 
     fn onKeyPressed(controller: *gtk.EventControllerKey, key: c_uint, code: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
         if (self.layout.as(gtk.Widget).getSensitive() == 0) return 0;
-        if (self.splash.getVisible() != 0) {
-            const ctx = self.context;
-            return self.handleSplashShortcut(ctx.splash_keys.press(ctx.subscriptions.run_ctx.bindings, controller, key, code, mods));
+        // A focused terminal already matched this event, including its current mode.
+        // Never retry a passed key against a second matcher in normal mode.
+        if (self.displayed) |area| {
+            if (gobject.ext.as(gtk.Window, self).getFocus()) |focus| {
+                if (focus.isAncestor(area.asWidget()) != 0) return 0;
+            }
         }
-        const chord = @import("Shortcuts.zig").chordFromKey(key, mods) orelse return 0;
-        if (!chord.isSessionPickerToggle()) return 0;
-        self.toggleSessionPicker();
-        return 1;
+        const ctx = self.context;
+        return self.handleWindowShortcut(ctx.window_keys.press(ctx.subscriptions.run_ctx.bindings, controller, key, code, mods));
     }
 
-    fn handleSplashShortcut(self: *Self, result: @import("../keymap.zig").Matcher.Result) c_int {
+    fn handleWindowShortcut(self: *Self, result: @import("../keymap.zig").Matcher.Result) c_int {
         switch (result) {
             .pass => return 0,
             .consumed => return 1,
@@ -321,7 +322,7 @@ pub const MainWindow = extern struct {
     pub fn openWindow(self: *Self, window: *Window, take: bool) !void {
         const area = try self.areaFor(window);
         try self.context.subscriptions.open(window, take);
-        self.context.splash_keys = .{};
+        self.context.window_keys = .{};
         self.splash.setVisible(0);
         if (self.displayed == null) {
             self.content.append(area.asWidget());
@@ -434,7 +435,11 @@ test "empty server accepts New Session from the palette and restores the splash 
     defer app.as(gobject.Object).unref();
     try std.testing.expect(app.as(gio.Application).register(null, null) != 0);
     const arena = state.arena.allocator();
-    const bindings = try @import("../keymap.zig").resolve(arena, &.{.{ .keys = &.{ "up", "up" }, .action = "session.new" }});
+    const keymap = @import("../keymap.zig");
+    const bindings = try keymap.resolve(arena, &.{
+        .{ .keys = &.{ "up", "up" }, .action = "session.new" },
+        .{ .keys = &.{"ctrl+shift+t"}, .action = "client.session_picker.toggle" },
+    });
     const win = try MainWindow.new(app, &.{}, .{
         .state = &state,
         .run_ctx = .{ .ptr = &recorder, .enqueue = Recorder.enqueue, .bindings = bindings },
@@ -456,10 +461,16 @@ test "empty server accepts New Session from the palette and restores the splash 
     try std.testing.expectEqual(1, recorder.created);
     try std.testing.expect(window.getFocus() == win.splash);
 
-    const matcher = &win.context.splash_keys.matcher;
+    const matcher = &win.context.window_keys.matcher;
+    const picker = win.context.session_picker.?.widget;
+    const visible = picker.getVisible();
+    try std.testing.expectEqual(0, win.handleWindowShortcut(matcher.pressKey(bindings, keymap.Chord.parse("ctrl+t").?, 't')));
+    try std.testing.expectEqual(visible, picker.getVisible());
+    try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressKey(bindings, keymap.Chord.parse("ctrl+shift+t").?, 'T')));
+    try std.testing.expect(visible != picker.getVisible());
     const up = @import("Shortcuts.zig").chordFromKey(gdk.KEY_Up, .{}).?;
     for (1..3) |expected| {
-        try std.testing.expectEqual(1, win.handleSplashShortcut(matcher.pressTimedKey(bindings, up, 0, 0)));
+        try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressTimedKey(bindings, up, 0, 0)));
         try std.testing.expectEqual(expected, recorder.created);
     }
 

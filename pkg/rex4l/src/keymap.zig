@@ -57,7 +57,6 @@ pub const Matcher = struct {
             }
         }
         if (chord.super) return .pass;
-        if (normal and chord.isSessionPickerToggle()) return .{ .command = .session_picker_toggle };
         if (normal and chord.ctrl and !chord.shift and chord.key == .character and chord.key.character == 'b') {
             for (bindings) |b| {
                 if (b.command == .input_enter_mode and eql(u8, b.command.input_enter_mode, "tmux")) return .pass;
@@ -152,10 +151,6 @@ pub const Chord = struct {
     alt: bool = false,
     super: bool = false,
 
-    pub fn isSessionPickerToggle(self: Chord) bool {
-        return std.meta.eql(self, comptime Chord.parse("ctrl+t").?);
-    }
-
     pub fn parse(text: []const u8) ?Chord {
         var chord = Chord{ .key = undefined };
         var rest = text;
@@ -186,6 +181,7 @@ fn copyBinding(comptime key: []const u8, comptime cmd: commands.CopyAction) Wire
 
 // Submit defaults to Rex so rex.bind and rex.unbind apply before matching.
 const clientDefaults = [_]Wire.Binding{
+    .{ .keys = &.{"ctrl+t"}, .action = "client.session_picker.toggle" },
     .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+o"}, .action = "session.toggle_last" },
@@ -305,6 +301,7 @@ fn action(b: Wire.Binding) ?commands.Command {
     });
     if (simple.get(a)) |cmd| return cmd;
     if (eql(u8, a, "client.palette.toggle")) return .palette_open;
+    if (eql(u8, a, "client.session_picker.toggle")) return .session_picker_toggle;
     if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;
     if (eql(u8, a, "session.rename")) return .prompt_session_rename;
     if (eql(u8, a, "layout.center")) return .layout_center;
@@ -371,7 +368,6 @@ test "zoom uses Ctrl on Linux and Command on macOS, with Shift for all panes" {
         try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("shift+" ++ mod ++ "-").?, '_').command.font_decrease == .all);
         try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse(other).?, '-') == .pass);
         try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("ctrl+super+-").?, '-') == .pass);
-        try std.testing.expect(matcher.pressKeyForOs(os, &.{}, Chord.parse("ctrl+t").?, 't').command == .session_picker_toggle);
         const override = Binding{ .mode = "", .keys = &.{minus}, .command = .window_new, .once = false };
         try std.testing.expect(matcher.pressKeyForOs(os, &.{override}, minus, '-').command == .window_new);
         matcher = .{ .mode = "tmux", .once = true };
@@ -379,15 +375,22 @@ test "zoom uses Ctrl on Linux and Command on macOS, with Shift for all panes" {
     }
 }
 
-test "Ctrl+T toggles the session picker only as an unbound normal shortcut" {
+test "session picker toggle respects defaults, removal, reassignment and leader sequences" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const defaults = try resolve(arena.allocator(), request.defaults[0].bindings);
+    const custom = try resolve(arena.allocator(), &.{
+        .{ .keys = &.{"ctrl+t"}, .action = "client.tab.new" },
+        .{ .mode = "tmux", .keys = &.{ "g", "t" }, .action = "client.session_picker.toggle" },
+    });
     var matcher: Matcher = .{};
     const toggle = Chord.parse("ctrl+t").?;
-    try std.testing.expect(matcher.pressKey(&.{}, toggle, 't').command == .session_picker_toggle);
-    try std.testing.expect(matcher.pressKey(&.{}, Chord.parse("ctrl+shift+t").?, 'T') == .pass);
-    const override = Binding{ .mode = "", .keys = &.{toggle}, .command = .window_new, .once = false };
-    try std.testing.expect(matcher.pressKey(&.{override}, toggle, 't').command == .window_new);
-    matcher = .{ .mode = "tmux", .once = true };
+    try std.testing.expect(matcher.pressKey(defaults, toggle, 't').command == .session_picker_toggle);
     try std.testing.expect(matcher.pressKey(&.{}, toggle, 't') == .pass);
+    try std.testing.expect(matcher.pressKey(custom, toggle, 't').command == .window_new);
+    try std.testing.expect(matcher.pressKey(custom, Chord.parse("ctrl+b").?, 'b') == .consumed);
+    try std.testing.expect(matcher.pressKey(custom, Chord.parse("g").?, 'g') == .consumed);
+    try std.testing.expect(matcher.pressKey(custom, Chord.parse("t").?, 't').command == .session_picker_toggle);
 }
 
 test "copy mode obeys server order, sequences, canonical keys and removals" {

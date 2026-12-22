@@ -157,7 +157,14 @@ Set it to `false` to hide them again. This setting does not affect the Rex4L sta
 
 ## SessionPicker
 
-Press **Ctrl+T** (no leader) to hide or show the session and window list, or choose **Toggle SessionPicker** in the command palette. Explicit terminal bindings take precedence.
+By default, **Ctrl+T** (no leader) shows or hides the session and window list. You can also choose **Toggle SessionPicker** in the command palette. To move the shortcut to **Ctrl+Shift+T**, put these lines in Rex's `init.lua` outside the `if rex4l then` guard:
+
+```lua
+rex.unbind("ctrl+t")
+rex.bind("ctrl+shift+t", "client.session_picker.toggle")
+```
+
+Run `rex config reload` and restart Rex4L. The same binding applies in terminals and on the splash screen.
 
 The SessionPicker starts visible. To start hidden, add this to your Rex `init.lua`:
 
