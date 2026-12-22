@@ -48,7 +48,7 @@ blending: configpkg.Config.AlphaBlending,
 device: *const Device,
 
 egl_context: *gl.egl.Context,
-// GLAD dispatch belongs to this EGL context; panes share the GTK thread.
+// Restore this context's GLAD dispatch on whichever thread owns the pane.
 dispatch: gl.glad.Context,
 
 pub fn init(
@@ -209,6 +209,8 @@ pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
 }
 
 pub fn enterContext(self: *OpenGL) !void {
+    // EGL's client API binding is thread-local. Workers can change per draw.
+    try egl.bindApi(egl.c.EGL_OPENGL_API);
     try self.device.display.makeCurrent(null, null, self.egl_context);
     gl.glad.context = self.dispatch;
 }

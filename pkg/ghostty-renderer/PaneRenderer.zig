@@ -95,17 +95,19 @@ pub const Pane = struct {
     }
 
     pub fn frame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
-        if (!metal) try self.renderer.api.enterContext();
-        defer if (!metal) self.renderer.api.threadExit();
         try self.prepareFrame(terminal, width, height, pad_x, pad_y, focused);
         return self.drawPrepared();
     }
 
-    /// Snapshot the borrowed terminal on its owner thread. A Metal worker may
+    /// Snapshot the borrowed terminal on its owner thread. A GPU worker may
     /// then draw the prepared state with exclusive access to this pane.
     pub fn prepareFrame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) !void {
         const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
         defer if (metal) pool.deinit();
+        // setScreenSize updates the GL viewport. Unbind even on error so
+        // the next draw can acquire this pane's context on a different thread.
+        if (!metal) try self.renderer.api.enterContext();
+        defer if (!metal) self.renderer.api.threadExit();
         if (metal) {
             if (width == 0 or height == 0) return error.EmptyMetalTarget;
             self.renderer.api.viewport = .{ .width = width, .height = height };
@@ -123,6 +125,8 @@ pub const Pane = struct {
     pub fn drawPrepared(self: *Pane) ![]u8 {
         const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
         defer if (metal) pool.deinit();
+        if (!metal) try self.renderer.api.enterContext();
+        defer if (!metal) self.renderer.api.threadExit();
         if (!metal) self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
         try self.renderer.drawFrame(true);
         if (metal) {
