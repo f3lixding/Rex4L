@@ -129,10 +129,6 @@ const eql = std.mem.eql;
 
 pub const Chord = struct {
     pub const Named = enum {
-        up,
-        down,
-        left,
-        right,
         enter,
         escape,
         tab,
@@ -204,10 +200,6 @@ const clientDefaults = [_]Wire.Binding{
     copyBinding("l", .right),
     copyBinding("k", .up),
     copyBinding("j", .down),
-    copyBinding("left", .left),
-    copyBinding("right", .right),
-    copyBinding("up", .up),
-    copyBinding("down", .down),
     copyBinding("backspace", .left),
     copyBinding("ctrl+h", .left),
     copyBinding("ctrl+b", .page_up),

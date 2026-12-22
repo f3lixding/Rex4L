@@ -551,8 +551,8 @@ pub fn handleKey(self: *Self, key: c_uint, mods: gdk.ModifierType) c_int {
         },
         gdk.KEY_Home => self.focusRow(0),
         gdk.KEY_G, gdk.KEY_End => self.focusRow(self.row_count - 1),
-        gdk.KEY_j, gdk.KEY_Down => self.stepRow(row.getIndex() + 1),
-        gdk.KEY_k, gdk.KEY_Up => self.stepRow(row.getIndex() - 1),
+        gdk.KEY_j => self.stepRow(row.getIndex() + 1),
+        gdk.KEY_k => self.stepRow(row.getIndex() - 1),
         gdk.KEY_Return, gdk.KEY_KP_Enter => activateRow(self.list, row, self),
         else => return 0,
     }

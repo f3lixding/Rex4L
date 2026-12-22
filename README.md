@@ -48,7 +48,7 @@ Press **Leader + [** (normally `Ctrl+B`, then `[`) or choose **Enter Copy Mode**
 
 | Keys | Action names | Behavior |
 | --- | --- | --- |
-| `h` `j` `k` `l` or arrows | `left` `down` `up` `right` | Move one cell or row |
+| `h` `j` `k` `l` | `left` `down` `up` `right` | Move one cell or row |
 | `1`–`9`, then `0`–`9` | `count` | Prefix a motion or search with a count (up to 9999) |
 | `Ctrl+U` / `Ctrl+D`, `Ctrl+B` / `Ctrl+F`, Page Up / Down | `page_up` / `page_down` | Move one visible page |
 | `K` / `J`, `Ctrl+Y` / `Ctrl+E` | `scroll_up` / `scroll_down` | Scroll the viewport, keeping the cursor on its row when possible |

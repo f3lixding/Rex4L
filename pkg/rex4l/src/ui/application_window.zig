@@ -440,7 +440,8 @@ test "empty server accepts New Session from the palette and restores the splash 
     const arena = state.arena.allocator();
     const keymap = @import("../keymap.zig");
     const bindings = try keymap.resolve(arena, &.{
-        .{ .keys = &.{ "up", "up" }, .action = "session.new" },
+        // Test-only sequence to exercise multi-key shortcuts on the splash screen.
+        .{ .keys = &.{ "x", "x" }, .action = "session.new" },
         .{ .keys = &.{"ctrl+shift+t"}, .action = "client.session_picker.toggle" },
     });
     const win = try MainWindow.new(app, &.{}, .{
@@ -470,9 +471,14 @@ test "empty server accepts New Session from the palette and restores the splash 
     try std.testing.expect(win.context.session_picker == null);
     try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressKey(bindings, toggle, 'T')));
     try std.testing.expectEqual(hidden, win.context.session_picker_hidden);
-    const up = @import("Shortcuts.zig").chordFromKey(gdk.KEY_Up, .{}).?;
+    const chordFromKey = @import("Shortcuts.zig").chordFromKey;
+    for ([_]c_uint{ gdk.KEY_Up, gdk.KEY_Down, gdk.KEY_Left, gdk.KEY_Right }) |key| {
+        try std.testing.expect(chordFromKey(key, .{}) == null);
+        try std.testing.expect(chordFromKey(key, .{ .control_mask = true }) == null);
+    }
+    const x = chordFromKey('x', .{}).?;
     for (1..3) |expected| {
-        try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressTimedKey(bindings, up, 0, 0)));
+        try std.testing.expectEqual(1, win.handleWindowShortcut(matcher.pressTimedKey(bindings, x, 'x', 0)));
         try std.testing.expectEqual(expected, recorder.created);
     }
 

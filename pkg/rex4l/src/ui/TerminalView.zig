@@ -197,36 +197,6 @@ fn expireSync(data: ?*anyopaque) callconv(.c) c_int {
     return 0;
 }
 
-test "split synchronized redraw cancels pending paint until the final chunk" {
-    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 }) };
-    defer replica.emulator.deinit();
-    var view: Self = .{
-        .surface = undefined,
-        .trace_frames = false,
-        .replica = &replica,
-        .viewport = .{ 100, 60, 1 },
-        .font_size = 10,
-        .run_ctx = undefined,
-        .session_id = "s",
-        .block_id = "b",
-    };
-    defer view.cancelFrame();
-    view.scheduleFrame(.focus);
-    try std.testing.expect(view.frame_source != 0);
-    replica.emulator.feed("\x1b[?2026hfirst");
-    view.didFeed("\x1b[?2026hfirst");
-    const timer = view.sync_timeout;
-    try std.testing.expect(timer != 0 and view.frame_source == 0);
-    replica.emulator.feed("\r\nsecond\x1b[?202");
-    view.didFeed("\r\nsecond\x1b[?202");
-    try std.testing.expect(view.sync_timeout == timer and view.frame_source == 0);
-    replica.emulator.feed("6l");
-    view.didFeed("6l");
-    try std.testing.expect(view.sync_timeout == 0 and view.frame_source != 0);
-    view.setSelected(false);
-    try std.testing.expect(view.frame_source == 0);
-}
-
 fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
     const self: *Self = @ptrCast(@alignCast(data orelse return 0));
     self.frame_source = 0;
@@ -327,47 +297,6 @@ fn discardDrawing(self: *Self) void {
     }
 }
 
-test "a busy pane coalesces redraws and retires its pending completion before teardown" {
-    const io = std.testing.io;
-    const alloc = std.testing.allocator;
-    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(io, alloc, .{ .cols = 12, .rows = 3 }) };
-    defer replica.emulator.deinit();
-    var view: Self = .{
-        .surface = undefined,
-        .trace_frames = false,
-        .replica = &replica,
-        .viewport = .{ 100, 60, 1 },
-        .font_size = 10,
-        .run_ctx = undefined,
-        .session_id = "s",
-        .block_id = "b",
-    };
-    const Fake = struct {
-        fn complete() Drawn {
-            return .{
-                .source = glib.idleAdd(unexpectedCompletion, null),
-                .width = 1,
-                .height = 1,
-                .pixels = std.testing.allocator.alloc(u8, 4),
-                .start = 0,
-                .end = 0,
-            };
-        }
-        fn unexpectedCompletion(_: ?*anyopaque) callconv(.c) c_int {
-            @panic("completion outlived its pane");
-        }
-    };
-    view.drawing = try io.concurrent(Fake.complete, .{});
-    defer view.discardDrawing();
-    for (0..32) |_| view.scheduleFrame(.output);
-    try std.testing.expect(view.redraw and view.frame_source == 0);
-    view.setViewport(80, 40, 1);
-    try std.testing.expect(view.stale and view.redraw);
-    view.setSelected(false);
-    view.discardDrawing();
-    try std.testing.expect(view.drawing == null and !view.redraw);
-}
-
 fn finishGpu(data: ?*anyopaque) callconv(.c) c_int {
     const self: *Self = @ptrCast(@alignCast(data orelse return 0));
     const result = self.drawing.?.await(self.replica.emulator.io);
@@ -463,6 +392,23 @@ pub const chordFromKey = @import("Shortcuts.zig").chordFromKey;
 
 const KeyEvent = @import("../rex/root.zig").protocol.KeyEvent;
 
+fn arrowEvent(keyval: c_uint, mods: gdk.ModifierType, buf: *[32]u8) ?KeyEvent {
+    const key: []const u8 = switch (keyval) {
+        gdk.KEY_Up, gdk.KEY_KP_Up => "arrow_up",
+        gdk.KEY_Down, gdk.KEY_KP_Down => "arrow_down",
+        gdk.KEY_Left, gdk.KEY_KP_Left => "arrow_left",
+        gdk.KEY_Right, gdk.KEY_KP_Right => "arrow_right",
+        else => return null,
+    };
+    const flags = std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{
+        if (mods.shift_mask) "shift+" else "",
+        if (mods.control_mask) "ctrl+" else "",
+        if (mods.alt_mask) "alt+" else "",
+        if (mods.super_mask or mods.meta_mask) "super+" else "",
+    }) catch unreachable;
+    return .{ .key = key, .mods = std.mem.trimEnd(u8, flags, "+") };
+}
+
 fn tabEvent(keyval: c_uint, mods: gdk.ModifierType) ?KeyEvent {
     switch (keyval) {
         gdk.KEY_Tab, gdk.KEY_KP_Tab, gdk.KEY_ISO_Left_Tab => {},
@@ -474,17 +420,6 @@ fn tabEvent(keyval: c_uint, mods: gdk.ModifierType) ?KeyEvent {
     else if (shift) "shift" else "" };
 }
 
-test "Tab and reverse Tab are named terminal events, not printable input" {
-    const tab = tabEvent(gdk.KEY_Tab, .{}).?;
-    try std.testing.expectEqualStrings("tab", tab.key);
-    try std.testing.expectEqualStrings("", tab.text);
-    try std.testing.expectEqualStrings("", tab.mods);
-    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_ISO_Left_Tab, .{}).?.mods);
-    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_Tab, .{ .shift_mask = true }).?.mods);
-    try std.testing.expectEqualStrings("ctrl", tabEvent(gdk.KEY_KP_Tab, .{ .control_mask = true }).?.mods);
-    try std.testing.expect(tabEvent(gdk.KEY_Return, .{}) == null);
-}
-
 fn onKeyPressed(
     controller: *gtk.EventControllerKey,
     keyval: c_uint,
@@ -493,6 +428,11 @@ fn onKeyPressed(
     self: *Self,
 ) callconv(.c) c_int {
     if (!self.selected or self.closed) return 0;
+
+    // Arrows have no printable text. Send named keys to Rex and stop them
+    // bubbling to GtkWindow's default focus navigation.
+    var arrow_mods: [32]u8 = undefined;
+    if (arrowEvent(keyval, modifiers, &arrow_mods)) |event| return self.queueKey(event);
 
     switch (self.shortcuts.press(self.run_ctx.bindings, controller, keyval, keycode, modifiers)) {
         .pass => {},
@@ -631,4 +571,97 @@ fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, dat
     defer glib.free(text);
     if (!view.selected or view.closed or view.asWidget().getRoot() == null) return;
     view.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .input_send_text = std.mem.span(text) }) catch |err| std.log.warn("paste: {s}", .{@errorName(err)});
+}
+
+test "Tab and reverse Tab are named terminal events, not printable input" {
+    const tab = tabEvent(gdk.KEY_Tab, .{}).?;
+    try std.testing.expectEqualStrings("tab", tab.key);
+    try std.testing.expectEqualStrings("", tab.text);
+    try std.testing.expectEqualStrings("", tab.mods);
+    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_ISO_Left_Tab, .{}).?.mods);
+    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_Tab, .{ .shift_mask = true }).?.mods);
+    try std.testing.expectEqualStrings("ctrl", tabEvent(gdk.KEY_KP_Tab, .{ .control_mask = true }).?.mods);
+    try std.testing.expect(tabEvent(gdk.KEY_Return, .{}) == null);
+}
+
+test "arrows produce named terminal events without text" {
+    var buf: [32]u8 = undefined;
+    for ([_]c_uint{ gdk.KEY_Up, gdk.KEY_Down, gdk.KEY_Left, gdk.KEY_Right }, [_][]const u8{ "arrow_up", "arrow_down", "arrow_left", "arrow_right" }) |key, name| {
+        const event = arrowEvent(key, .{}, &buf).?;
+        try std.testing.expectEqualStrings(name, event.key);
+        try std.testing.expectEqualStrings("", event.text);
+        try std.testing.expectEqualStrings("", event.mods);
+    }
+    try std.testing.expectEqualStrings("ctrl", arrowEvent(gdk.KEY_KP_Left, .{ .control_mask = true }, &buf).?.mods);
+}
+
+test "a busy pane coalesces redraws and retires its pending completion before teardown" {
+    const io = std.testing.io;
+    const alloc = std.testing.allocator;
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(io, alloc, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    var view: Self = .{
+        .surface = undefined,
+        .trace_frames = false,
+        .replica = &replica,
+        .viewport = .{ 100, 60, 1 },
+        .font_size = 10,
+        .run_ctx = undefined,
+        .session_id = "s",
+        .block_id = "b",
+    };
+    const Fake = struct {
+        fn complete() Drawn {
+            return .{
+                .source = glib.idleAdd(unexpectedCompletion, null),
+                .width = 1,
+                .height = 1,
+                .pixels = std.testing.allocator.alloc(u8, 4),
+                .start = 0,
+                .end = 0,
+            };
+        }
+        fn unexpectedCompletion(_: ?*anyopaque) callconv(.c) c_int {
+            @panic("completion outlived its pane");
+        }
+    };
+    view.drawing = try io.concurrent(Fake.complete, .{});
+    defer view.discardDrawing();
+    for (0..32) |_| view.scheduleFrame(.output);
+    try std.testing.expect(view.redraw and view.frame_source == 0);
+    view.setViewport(80, 40, 1);
+    try std.testing.expect(view.stale and view.redraw);
+    view.setSelected(false);
+    view.discardDrawing();
+    try std.testing.expect(view.drawing == null and !view.redraw);
+}
+
+test "split synchronized redraw cancels pending paint until the final chunk" {
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    var view: Self = .{
+        .surface = undefined,
+        .trace_frames = false,
+        .replica = &replica,
+        .viewport = .{ 100, 60, 1 },
+        .font_size = 10,
+        .run_ctx = undefined,
+        .session_id = "s",
+        .block_id = "b",
+    };
+    defer view.cancelFrame();
+    view.scheduleFrame(.focus);
+    try std.testing.expect(view.frame_source != 0);
+    replica.emulator.feed("\x1b[?2026hfirst");
+    view.didFeed("\x1b[?2026hfirst");
+    const timer = view.sync_timeout;
+    try std.testing.expect(timer != 0 and view.frame_source == 0);
+    replica.emulator.feed("\r\nsecond\x1b[?202");
+    view.didFeed("\r\nsecond\x1b[?202");
+    try std.testing.expect(view.sync_timeout == timer and view.frame_source == 0);
+    replica.emulator.feed("6l");
+    view.didFeed("6l");
+    try std.testing.expect(view.sync_timeout == 0 and view.frame_source != 0);
+    view.setSelected(false);
+    try std.testing.expect(view.frame_source == 0);
 }

@@ -26,10 +26,7 @@ pub fn press(
 
 pub fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
     const named: ?Chord.Named = switch (keyval) {
-        gdk.KEY_Up => .up,
-        gdk.KEY_Down => .down,
-        gdk.KEY_Left => .left,
-        gdk.KEY_Right => .right,
+        gdk.KEY_Up, gdk.KEY_Down, gdk.KEY_Left, gdk.KEY_Right => return null,
         gdk.KEY_Return, gdk.KEY_KP_Enter => .enter,
         gdk.KEY_Tab, gdk.KEY_KP_Tab, gdk.KEY_ISO_Left_Tab => .tab,
         gdk.KEY_BackSpace => .backspace,
