@@ -392,34 +392,6 @@ pub const chordFromKey = @import("Shortcuts.zig").chordFromKey;
 
 const KeyEvent = @import("../rex/root.zig").protocol.KeyEvent;
 
-fn arrowEvent(keyval: c_uint, mods: gdk.ModifierType, buf: *[32]u8) ?KeyEvent {
-    const key: []const u8 = switch (keyval) {
-        gdk.KEY_Up, gdk.KEY_KP_Up => "arrow_up",
-        gdk.KEY_Down, gdk.KEY_KP_Down => "arrow_down",
-        gdk.KEY_Left, gdk.KEY_KP_Left => "arrow_left",
-        gdk.KEY_Right, gdk.KEY_KP_Right => "arrow_right",
-        else => return null,
-    };
-    const flags = std.fmt.bufPrint(buf, "{s}{s}{s}{s}", .{
-        if (mods.shift_mask) "shift+" else "",
-        if (mods.control_mask) "ctrl+" else "",
-        if (mods.alt_mask) "alt+" else "",
-        if (mods.super_mask or mods.meta_mask) "super+" else "",
-    }) catch unreachable;
-    return .{ .key = key, .mods = std.mem.trimEnd(u8, flags, "+") };
-}
-
-fn tabEvent(keyval: c_uint, mods: gdk.ModifierType) ?KeyEvent {
-    switch (keyval) {
-        gdk.KEY_Tab, gdk.KEY_KP_Tab, gdk.KEY_ISO_Left_Tab => {},
-        else => return null,
-    }
-    const shift = mods.shift_mask or keyval == gdk.KEY_ISO_Left_Tab;
-    return .{ .key = "tab", .mods = if (mods.control_mask)
-        (if (shift) "shift+ctrl" else "ctrl")
-    else if (shift) "shift" else "" };
-}
-
 fn onKeyPressed(
     controller: *gtk.EventControllerKey,
     keyval: c_uint,
@@ -429,12 +401,8 @@ fn onKeyPressed(
 ) callconv(.c) c_int {
     if (!self.selected or self.closed) return 0;
 
-    // Arrows have no printable text. Send named keys to Rex and stop them
-    // bubbling to GtkWindow's default focus navigation.
-    var arrow_mods: [32]u8 = undefined;
-    if (arrowEvent(keyval, modifiers, &arrow_mods)) |event| return self.queueKey(event);
-
-    switch (self.shortcuts.press(self.run_ctx.bindings, controller, keyval, keycode, modifiers)) {
+    const base = @import("Shortcuts.zig").baseKey(controller, keyval, keycode);
+    switch (self.shortcuts.pressTranslated(self.run_ctx.bindings, base, keyval, modifiers)) {
         .pass => {},
         .consumed => return 1,
         .command => |cmd| {
@@ -445,46 +413,17 @@ fn onKeyPressed(
         },
     }
 
-    if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
-
-    if (tabEvent(keyval, modifiers)) |event| return self.queueKey(event);
-
-    if (modifiers.control_mask) {
-        const cp = gdk.keyvalToUnicode(keyval);
-        if (cp > 0x7f) return 0;
-        const letter = std.ascii.toLower(@intCast(cp));
-        if (!std.ascii.isLower(letter)) return 0;
-        var key_name = [_]u8{ 'k', 'e', 'y', '_', letter };
-        return self.queueKey(.{
-            .key = &key_name,
-            .mods = if (modifiers.shift_mask) "shift+ctrl" else "ctrl",
-            .unshifted_codepoint = letter,
-        });
+    const macos = @import("builtin").os.tag == .macos;
+    var translated = keyval;
+    if (macos and modifiers.alt_mask) {
+        // Option is terminal Alt, not a request for a symbol or dead key.
+        var state = modifiers;
+        state.alt_mask = false;
+        if (self.asWidget().getDisplay().translateKey(keycode, state, 0, &translated, null, null, null) == 0) translated = base;
     }
-
-    var text_buffer: [4]u8 = undefined;
-    const key = switch (keyval) {
-        gdk.KEY_Return => "enter",
-        gdk.KEY_KP_Enter => "numpad_enter",
-        gdk.KEY_BackSpace => "backspace",
-        else => "unidentified",
-    };
-
-    const text = if (keyval == gdk.KEY_Return or keyval == gdk.KEY_KP_Enter or keyval == gdk.KEY_BackSpace)
-        ""
-    else blk: {
-        const cp = gdk.keyvalToUnicode(keyval);
-        if (cp < 0x20 or (cp >= 0x7f and cp <= 0x9f) or cp > 0x10ffff) return 0;
-        const len = std.unicode.utf8Encode(@intCast(cp), &text_buffer) catch return 0;
-        break :blk text_buffer[0..len];
-    };
-
-    return self.queueKey(.{
-        .key = key,
-        .text = text,
-        .mods = if (modifiers.shift_mask) "shift" else "",
-        .consumed_mods = if (text.len != 0 and modifiers.shift_mask) "shift" else "",
-    });
+    var buf: @import("TerminalKey.zig") = .{};
+    const event = buf.encode(base, translated, modifiers, macos) orelse return 0;
+    return self.queueKey(event);
 }
 
 fn queueKey(self: *Self, event: KeyEvent) c_int {
@@ -571,28 +510,6 @@ fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, dat
     defer glib.free(text);
     if (!view.selected or view.closed or view.asWidget().getRoot() == null) return;
     view.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .input_send_text = std.mem.span(text) }) catch |err| std.log.warn("paste: {s}", .{@errorName(err)});
-}
-
-test "Tab and reverse Tab are named terminal events, not printable input" {
-    const tab = tabEvent(gdk.KEY_Tab, .{}).?;
-    try std.testing.expectEqualStrings("tab", tab.key);
-    try std.testing.expectEqualStrings("", tab.text);
-    try std.testing.expectEqualStrings("", tab.mods);
-    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_ISO_Left_Tab, .{}).?.mods);
-    try std.testing.expectEqualStrings("shift", tabEvent(gdk.KEY_Tab, .{ .shift_mask = true }).?.mods);
-    try std.testing.expectEqualStrings("ctrl", tabEvent(gdk.KEY_KP_Tab, .{ .control_mask = true }).?.mods);
-    try std.testing.expect(tabEvent(gdk.KEY_Return, .{}) == null);
-}
-
-test "arrows produce named terminal events without text" {
-    var buf: [32]u8 = undefined;
-    for ([_]c_uint{ gdk.KEY_Up, gdk.KEY_Down, gdk.KEY_Left, gdk.KEY_Right }, [_][]const u8{ "arrow_up", "arrow_down", "arrow_left", "arrow_right" }) |key, name| {
-        const event = arrowEvent(key, .{}, &buf).?;
-        try std.testing.expectEqualStrings(name, event.key);
-        try std.testing.expectEqualStrings("", event.text);
-        try std.testing.expectEqualStrings("", event.mods);
-    }
-    try std.testing.expectEqualStrings("ctrl", arrowEvent(gdk.KEY_KP_Left, .{ .control_mask = true }, &buf).?.mods);
 }
 
 test "a busy pane coalesces redraws and retires its pending completion before teardown" {

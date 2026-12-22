@@ -15,11 +15,21 @@ pub fn press(
     keycode: c_uint,
     mods: gdk.ModifierType,
 ) keymap.Matcher.Result {
+    return self.pressTranslated(bindings, baseKey(controller, keyval, keycode), keyval, mods);
+}
+
+pub fn baseKey(controller: *gtk.EventControllerKey, keyval: c_uint, keycode: c_uint) c_uint {
     // Match the unshifted key (e.g. Shift+5), but keep the produced character
     // for layout-dependent shortcuts such as the palette's ':'.
-    const widget = controller.as(gtk.EventController).getWidget() orelse return .pass;
+    const widget = controller.as(gtk.EventController).getWidget() orelse return keyval;
     var base = keyval;
-    if (widget.getDisplay().translateKey(keycode, .{}, @intCast(controller.getGroup()), &base, null, null, null) == 0) base = keyval;
+    // GDK on macOS can select the alternate key group for Option.
+    const group: c_int = if (@import("builtin").os.tag == .macos) 0 else @intCast(controller.getGroup());
+    if (widget.getDisplay().translateKey(keycode, .{}, group, &base, null, null, null) == 0) base = keyval;
+    return base;
+}
+
+pub fn pressTranslated(self: *@This(), bindings: []const keymap.Binding, base: c_uint, keyval: c_uint, mods: gdk.ModifierType) keymap.Matcher.Result {
     const chord = chordFromKey(base, mods) orelse return .pass;
     return self.matcher.pressTimedKey(bindings, chord, gdk.keyvalToUnicode(keyval), glib.getMonotonicTime());
 }
