@@ -29,7 +29,7 @@
 
 - [ ] Route `pkg/rex4l/src/ui/TerminalView.zig` through the selected backend. Replace assumptions based solely on `macos` with backend-provided metrics and frame metadata. Keep the existing `RenderSurface` widget and GTK pane composition.
 - [x] Present completed frames through a `GdkTexture`, tagging Metal’s Display P3 color state and retaining storage until GTK releases it. The opt-in app built and presented a live pane against a disposable local Rex server. Multi-pane lifecycle testing is still pending.
-- [ ] Bound frames in flight and coalesce redundant render requests, not terminal bytes or key events. Avoid blocking GTK on GPU completion. Ignore stale completions after resize, pane switches or destruction; marshal GTK work back to the main thread.
+- [x] Bound frames in flight to one per pane. Snapshot the VT on GTK, draw and wait for the GPU on a worker, and publish completed pixels on GTK. Coalesce requests, discard stale results and join jobs before renderer replacement or teardown. In a 35-step `tuicr` probe the median GTK frame preparation time was 1.02 ms, versus 3.79 ms for the old synchronous path. This excludes final presentation and does not measure key-to-display latency.
 - [ ] Extend `REX4L_TRACE_FRAMES=1` on macOS to distinguish scheduling delay, CPU preparation, GPU completion, readback and GTK handoff. Do not label texture submission as physical display time.
 - [ ] Check whether the supported GTK/GDK version can safely import an `IOSurface` without copying. Pursue that route if supported and measurements justify it; do not require zero-copy for the first working path.
 

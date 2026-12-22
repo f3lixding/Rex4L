@@ -7,10 +7,11 @@ const gobject = @import("gobject");
 const renderer = @import("ghostty-renderer");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
-const macos = @import("builtin").os.tag == .macos;
-const core = @import("ghostty-vt");
-const software = macos and !@hasDecl(core, "Pane");
-const vt = if (software) @import("MacPane.zig") else core;
+const backend = @import("build_options").renderer;
+const vt = switch (backend) {
+    .software => @import("MacPane.zig"),
+    .metal, .opengl => @import("ghostty-vt"),
+};
 const Replica = @import("../model/Replica.zig");
 const CopyViewport = @import("CopyViewport.zig");
 const RunCtx = @import("../RunCtx.zig");
@@ -28,6 +29,14 @@ var views: usize = 0;
 surface: *renderer.RenderSurface,
 frame_source: c_uint = 0,
 sync_timeout: c_uint = 0,
+cell: [2]c_int = .{ 0, 0 },
+drawing: ?std.Io.Future(Drawn) = null,
+/// Render the latest terminal state after the in-flight draw finishes.
+/// New output requests another frame without invalidating the current one.
+redraw: bool = false,
+/// Discard the in-flight frame because its viewport or visibility changed.
+/// A hidden pane doesn't need a replacement frame until it becomes visible.
+stale: bool = false,
 trace_frames: bool,
 viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
@@ -88,6 +97,7 @@ pub fn asWidget(self: *Self) *gtk.Widget {
 /// The copy controller retains this surface until it detaches the viewport.
 pub fn setCopyViewport(self: *Self, viewport: ?*CopyViewport) void {
     if (viewport != self.copy_viewport) {
+        self.stale = true;
         const term = if (viewport) |v| v.frozen.terminal else self.replica.emulator.terminal;
         // Switching between replicas must invalidate cached cells, even if
         // the live terminal has not received any output while frozen.
@@ -114,12 +124,14 @@ pub fn didFeed(self: *Self, bytes: []const u8) void {
 }
 
 pub fn didResize(self: *Self) void {
+    self.stale = true;
     self.scheduleFrame(.resize);
 }
 
 pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void {
     const next = [3]c_int{ width, height, scale };
     if (std.meta.eql(self.viewport, next)) return;
+    self.stale = true;
     self.viewport = next;
     self.scheduleFrame(.viewport);
 }
@@ -131,15 +143,18 @@ fn onFocusChanged(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.
 pub fn setRendering(self: *Self, enabled: bool) void {
     if (self.rendering == enabled) return;
     self.rendering = enabled;
+    if (!enabled) self.stale = true;
     if (enabled) self.scheduleFrame(.viewport) else self.cancelFrame();
 }
 
 pub fn setSelected(self: *Self, selected: bool) void {
     self.selected = selected;
+    if (!selected) self.stale = true;
     if (selected) self.scheduleFrame(.viewport) else self.cancelFrame();
 }
 
 fn cancelFrame(self: *Self) void {
+    self.redraw = false;
     if (self.sync_timeout != 0) {
         _ = glib.Source.remove(self.sync_timeout);
         self.sync_timeout = 0;
@@ -164,6 +179,12 @@ fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) 
         return;
     }
     if (self.sync_timeout != 0) self.cancelFrame();
+    if (self.drawing != null) {
+        // Do not queue a snapshot per packet. Prepare the latest terminal state
+        // once, after the worker returns exclusive ownership of the renderer.
+        self.redraw = true;
+        return;
+    }
     if (self.frame_source == 0) self.frame_source = glib.idleAdd(renderFrame, self);
 }
 
@@ -217,11 +238,11 @@ fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
         return 0;
     };
 
-    self.render_failed = false;
+    if (backend != .metal) self.render_failed = false;
     if (self.trace_frames) {
         const end = glib.getMonotonicTime();
-        if (macos) {
-            std.debug.print("frame-trace pane={s} backend={s} start_us={d} end_us={d} work_us={d}\n", .{ self.block_id, if (software) "software" else "metal", start, end, end - start });
+        if (backend != .opengl) {
+            std.debug.print("frame-trace pane={s} backend={s} start_us={d} end_us={d} work_us={d}\n", .{ self.block_id, if (backend == .software) "software" else "metal-prepare", start, end, end - start });
         } else if (self.pane) |*pane| {
             const wake = pane.renderer.animationWake();
             std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
@@ -242,13 +263,13 @@ pub fn cellSize(self: *Self, scale: c_int) ![2]c_int {
         const gtk_context = releaseGtkContext();
         defer if (gtk_context) |ctx| ctx.makeCurrent();
         const next = try vt.Pane.init(&gpu.?, @intCast(scale), self.font_size);
+        self.discardDrawing();
         if (self.pane) |*old| old.deinit();
         self.pane = next;
         self.pane_scale = scale;
+        self.cell = if (backend == .software) next.cell else .{ @intCast(next.renderer.size.cell.width), @intCast(next.renderer.size.cell.height) };
     }
-    if (software) return self.pane.?.cell;
-    const cell = self.pane.?.renderer.size.cell;
-    return .{ @intCast(cell.width), @intCast(cell.height) };
+    return self.cell;
 }
 
 fn presentFrame(self: *Self) !void {
@@ -256,25 +277,139 @@ fn presentFrame(self: *Self) !void {
     if (width <= 0 or height <= 0) return;
     const w = try std.math.mul(c_int, width, scale);
     const h = try std.math.mul(c_int, height, scale);
-    const alloc = self.replica.emulator.alloc;
     _ = try self.cellSize(scale);
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
     const copy = self.copy_viewport;
     const term = if (copy) |v| v.frozen.terminal else self.replica.emulator.terminal;
     self.pane.?.setCopyMode(if (copy) |v| v.cursor() else null, if (copy) |v| v.selection_colors else null);
-    const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), copy != null or self.asWidget().hasFocus() != 0);
+    const focused = copy != null or self.asWidget().hasFocus() != 0;
+    if (backend == .metal) {
+        const pane = &self.pane.?;
+        try pane.prepareFrame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
+        self.stale = false;
+        self.drawing = try self.replica.emulator.io.concurrent(drawMetal, .{ pane, self, w, h, self.trace_frames });
+        return;
+    }
+    const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
+    try self.publish(w, h, pixels);
+}
+
+const Drawn = struct {
+    source: c_uint,
+    width: c_int,
+    height: c_int,
+    pixels: anyerror![]u8,
+    start: i64,
+    end: i64,
+};
+
+// Worker: only touch the prepared pane, never GTK objects or the live VT.
+fn drawMetal(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool) Drawn {
+    const start = if (trace) glib.getMonotonicTime() else 0;
+    const pixels = pane.drawPrepared();
+    const end = if (trace) glib.getMonotonicTime() else 0;
+    return .{
+        .source = glib.idleAddFull(glib.PRIORITY_HIGH_IDLE, finishMetal, context, null),
+        .width = width,
+        .height = height,
+        .pixels = pixels,
+        .start = start,
+        .end = end,
+    };
+}
+
+// GTK thread. Joining before removing the source also handles destruction
+// while the worker is still drawing and hasn't posted its callback yet.
+fn discardDrawing(self: *Self) void {
+    if (self.drawing) |*job| {
+        const result = job.await(self.replica.emulator.io);
+        self.drawing = null;
+        _ = glib.Source.remove(result.source);
+        if (result.pixels) |pixels| self.replica.emulator.alloc.free(pixels) else |_| {}
+        self.redraw = false;
+    }
+}
+
+test "a busy pane coalesces redraws and retires its pending completion before teardown" {
+    const io = std.testing.io;
+    const alloc = std.testing.allocator;
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(io, alloc, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    var view: Self = .{
+        .surface = undefined,
+        .trace_frames = false,
+        .replica = &replica,
+        .viewport = .{ 100, 60, 1 },
+        .font_size = 10,
+        .run_ctx = undefined,
+        .session_id = "s",
+        .block_id = "b",
+    };
+    const Fake = struct {
+        fn complete() Drawn {
+            return .{
+                .source = glib.idleAdd(unexpectedCompletion, null),
+                .width = 1,
+                .height = 1,
+                .pixels = std.testing.allocator.alloc(u8, 4),
+                .start = 0,
+                .end = 0,
+            };
+        }
+        fn unexpectedCompletion(_: ?*anyopaque) callconv(.c) c_int {
+            @panic("completion outlived its pane");
+        }
+    };
+    view.drawing = try io.concurrent(Fake.complete, .{});
+    defer view.discardDrawing();
+    for (0..32) |_| view.scheduleFrame(.output);
+    try std.testing.expect(view.redraw and view.frame_source == 0);
+    view.setViewport(80, 40, 1);
+    try std.testing.expect(view.stale and view.redraw);
+    view.setSelected(false);
+    view.discardDrawing();
+    try std.testing.expect(view.drawing == null and !view.redraw);
+}
+
+fn finishMetal(data: ?*anyopaque) callconv(.c) c_int {
+    const self: *Self = @ptrCast(@alignCast(data orelse return 0));
+    const result = self.drawing.?.await(self.replica.emulator.io);
+    self.drawing = null;
+    defer if (self.redraw) {
+        self.redraw = false;
+        self.scheduleFrame(.output);
+    };
+    if (self.trace_frames) std.debug.print("frame-trace pane={s} backend=metal draw_us={d} handoff_us={d} stale={} redraw={}\n", .{ self.block_id, result.end - result.start, glib.getMonotonicTime() - result.end, self.stale, self.redraw });
+    const pixels = result.pixels catch |err| {
+        if (!self.render_failed) std.log.err("Metal draw failed: {t}", .{err});
+        self.render_failed = true;
+        return 0;
+    };
+    if (self.stale) {
+        self.replica.emulator.alloc.free(pixels);
+        return 0;
+    }
+    self.publish(result.width, result.height, pixels) catch |err| {
+        if (!self.render_failed) std.log.err("Metal presentation failed: {t}", .{err});
+        self.render_failed = true;
+        return 0;
+    };
+    self.render_failed = false;
+    return 0;
+}
+
+fn publish(self: *Self, w: c_int, h: c_int, pixels: []u8) !void {
+    const alloc = self.replica.emulator.alloc;
     errdefer alloc.free(pixels);
-    const texture = if (software)
-        try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied)
-    else if (macos)
-        try renderer.memoryTextureDisplayP3(alloc, w, h, pixels)
-    else
-        try renderer.memoryTexture(alloc, w, h, pixels);
+    const texture = switch (backend) {
+        .software => try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied),
+        .metal => try renderer.memoryTextureDisplayP3(alloc, w, h, pixels),
+        .opengl => try renderer.memoryTexture(alloc, w, h, pixels),
+    };
     defer texture.as(gobject.Object).unref();
     if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
-    // Cairo frames are top-down; Ghostty's OpenGL readback is bottom-up.
-    self.surface.setTexture(texture, if (macos) .top_left else .bottom_left);
+    self.surface.setTexture(texture, if (backend == .opengl) .bottom_left else .top_left);
     if (!self.has_frame) {
         self.has_frame = true;
         std.log.debug("Presented first terminal frame ({d}×{d})", .{ w, h });
@@ -286,6 +421,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     const alloc = self.replica.emulator.alloc;
 
     self.cancelFrame();
+    self.discardDrawing();
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
 

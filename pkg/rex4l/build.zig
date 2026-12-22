@@ -23,6 +23,10 @@ pub fn build(b: *std.Build) void {
     // The upstream test build used as the Metal module template links
     // instrumented C archives even when the Rex4L executable is ReleaseFast.
     const metal = std.mem.eql(u8, macos_renderer, "metal");
+    const Renderer = enum { software, metal, opengl };
+    const backend: Renderer = if (target.result.os.tag != .macos) .opengl else if (metal) .metal else .software;
+    const options = b.addOptions();
+    options.addOption(Renderer, "renderer", backend);
     const bindings = b.dependency("gobject", .{ .target = target, .optimize = optimize });
     const renderer = b.dependency("ghostty_renderer", .{
         .target = target,
@@ -45,6 +49,7 @@ pub fn build(b: *std.Build) void {
     ) catch |err| std.debug.panic("could not register GTK tutorials: {s}", .{@errorName(err)});
 
     const mod = b.addModule("Rex4L", .{ .root_source_file = b.path("src/root.zig"), .target = target, .optimize = optimize });
+    mod.addOptions("build_options", options);
     mod.addAnonymousImport("Rex4L.svg", .{ .root_source_file = b.path("../../assets/macos/Rex4L.svg") });
     mod.link_libc = true;
     mod.linkSystemLibrary("lua", .{ .use_pkg_config = .force });
