@@ -95,7 +95,7 @@ pub const MainWindow = extern struct {
         const icon = gio.BytesIcon.new(bytes);
         defer icon.as(gobject.Object).unref();
         const image = gtk.Image.newFromGicon(icon.as(gio.Icon));
-        image.setPixelSize(160);
+        image.setPixelSize(320);
         image.as(gtk.Widget).setOpacity(0.25);
 
         const splash = gtk.Overlay.new();
