@@ -27,6 +27,7 @@ var views: usize = 0;
 
 surface: *renderer.RenderSurface,
 frame_source: c_uint = 0,
+sync_timeout: c_uint = 0,
 trace_frames: bool,
 viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
@@ -130,14 +131,20 @@ fn onFocusChanged(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.
 pub fn setRendering(self: *Self, enabled: bool) void {
     if (self.rendering == enabled) return;
     self.rendering = enabled;
-    if (enabled) self.scheduleFrame(.viewport);
+    if (enabled) self.scheduleFrame(.viewport) else self.cancelFrame();
 }
 
 pub fn setSelected(self: *Self, selected: bool) void {
     self.selected = selected;
-    if (selected) {
-        self.scheduleFrame(.viewport);
-    } else if (self.frame_source != 0) {
+    if (selected) self.scheduleFrame(.viewport) else self.cancelFrame();
+}
+
+fn cancelFrame(self: *Self) void {
+    if (self.sync_timeout != 0) {
+        _ = glib.Source.remove(self.sync_timeout);
+        self.sync_timeout = 0;
+    }
+    if (self.frame_source != 0) {
         _ = glib.Source.remove(self.frame_source);
         self.frame_source = 0;
     }
@@ -145,8 +152,58 @@ pub fn setSelected(self: *Self, selected: bool) void {
 
 fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) void {
     if (self.trace_frames) std.debug.print("frame-trace pane={s} request_us={d} reason={t} pending={} visible_size={}\n", .{ self.block_id, glib.getMonotonicTime(), reason, self.frame_source != 0, self.viewport[0] > 0 and self.viewport[1] > 0 });
-    if (!self.selected or !self.rendering or self.frame_source != 0 or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
-    self.frame_source = glib.idleAdd(renderFrame, self);
+    if (!self.selected or !self.rendering or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
+    // A single DEC 2026 redraw may span many Rex stream messages. Keep the
+    // previous texture until the live terminal releases its render hold.
+    if (self.copy_viewport == null and self.replica.emulator.terminal.modes.get(.synchronized_output)) {
+        if (self.sync_timeout == 0) {
+            self.cancelFrame();
+            self.sync_timeout = glib.timeoutAdd(1000, expireSync, self);
+            if (self.trace_frames) std.debug.print("frame-trace pane={s} hold_us={d}\n", .{ self.block_id, glib.getMonotonicTime() });
+        }
+        return;
+    }
+    if (self.sync_timeout != 0) self.cancelFrame();
+    if (self.frame_source == 0) self.frame_source = glib.idleAdd(renderFrame, self);
+}
+
+// Match Ghostty's fail-safe for clients that never send the closing sequence.
+fn expireSync(data: ?*anyopaque) callconv(.c) c_int {
+    const self: *Self = @ptrCast(@alignCast(data orelse return 0));
+    self.sync_timeout = 0;
+    self.replica.emulator.terminal.modes.set(.synchronized_output, false);
+    self.scheduleFrame(.output);
+    return 0;
+}
+
+test "split synchronized redraw cancels pending paint until the final chunk" {
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    var view: Self = .{
+        .surface = undefined,
+        .trace_frames = false,
+        .replica = &replica,
+        .viewport = .{ 100, 60, 1 },
+        .font_size = 10,
+        .run_ctx = undefined,
+        .session_id = "s",
+        .block_id = "b",
+    };
+    defer view.cancelFrame();
+    view.scheduleFrame(.focus);
+    try std.testing.expect(view.frame_source != 0);
+    replica.emulator.feed("\x1b[?2026hfirst");
+    view.didFeed("\x1b[?2026hfirst");
+    const timer = view.sync_timeout;
+    try std.testing.expect(timer != 0 and view.frame_source == 0);
+    replica.emulator.feed("\r\nsecond\x1b[?202");
+    view.didFeed("\r\nsecond\x1b[?202");
+    try std.testing.expect(view.sync_timeout == timer and view.frame_source == 0);
+    replica.emulator.feed("6l");
+    view.didFeed("6l");
+    try std.testing.expect(view.sync_timeout == 0 and view.frame_source != 0);
+    view.setSelected(false);
+    try std.testing.expect(view.frame_source == 0);
 }
 
 fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
@@ -228,7 +285,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
     const alloc = self.replica.emulator.alloc;
 
-    if (self.frame_source != 0) _ = glib.Source.remove(self.frame_source);
+    self.cancelFrame();
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
 
