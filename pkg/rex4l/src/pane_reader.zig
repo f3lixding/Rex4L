@@ -58,7 +58,8 @@ pub const Inbox = struct {
         self.wake();
     }
 
-    fn wake(self: *Inbox) void {
+    // GTK also wakes this poller when it frees slots in the update queue.
+    pub fn wake(self: *Inbox) void {
         // If the pipe is full, its existing bytes already wake the poller.
         while (posix.errno(posix.write(self.write_fd, "\x01", 1)) == .INTR) {}
     }
@@ -264,9 +265,6 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *events.PaneQue
 
         var index: usize = 0;
         var immediate = command_budget_hit;
-        // This ultimately affects how long we wait when we poll
-        // The truthy value of this denotes that there are pending items that the GTK layer has not yet processed
-        var backpressure = false;
         fds.clearRetainingCapacity();
 
         try fds.append(alloc, .{ .fd = inbox.fd, .events = posix.POLL.IN, .revents = 0 });
@@ -287,9 +285,9 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *events.PaneQue
 
             const blocked = pane.pending.items.len != pane.sent;
             if (blocked) {
-                // Try newly produced updates on the next pass; retry a full
-                // GTK queue on a short deadline rather than blocking here.
-                if (drained) immediate = true else backpressure = true;
+                // Flush new updates immediately. If the GTK queue is full,
+                // its consumer wakes us via the inbox pipe after draining.
+                if (drained) immediate = true;
             } else if (pane.ready and !pane.ended and pane.reply == null) {
                 immediate = true;
             }
@@ -306,7 +304,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *events.PaneQue
         const result = posix.poll(
             fds.items.ptr,
             @intCast(fds.items.len),
-            if (immediate) 0 else if (backpressure) 16 else -1,
+            if (immediate) 0 else -1,
         );
 
         switch (posix.errno(result)) {

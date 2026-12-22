@@ -8,6 +8,7 @@ const gobject = @import("gobject");
 const MainWindow = @import("application_window.zig").MainWindow;
 const PaneUpdate = @import("../updates.zig").PaneUpdate;
 const PaneQueue = @import("../updates.zig").PaneQueue;
+const ReaderInbox = @import("../pane_reader.zig").Inbox;
 const RunCtx = @import("../RunCtx.zig");
 const AppState = @import("../model/AppState.zig");
 const Subscriptions = @import("../rex/Subscriptions.zig");
@@ -20,9 +21,10 @@ const UiContext = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
     updates: *PaneQueue,
+    reader: *ReaderInbox,
 };
 
-pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue) void {
+pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue, reader: *ReaderInbox) void {
     var state = AppState.init(alloc);
     defer state.deinit();
     state.default_font_size = config.appearance.font.size;
@@ -39,7 +41,7 @@ pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Al
         app.setAccelsForAction("app.quit", &shortcuts);
     }
 
-    var ctx: UiContext = .{ .subscriptions = .{ .state = &state, .run_ctx = run_ctx }, .config = config, .app = app, .io = io, .alloc = alloc, .updates = updates };
+    var ctx: UiContext = .{ .subscriptions = .{ .state = &state, .run_ctx = run_ctx }, .config = config, .app = app, .io = io, .alloc = alloc, .updates = updates, .reader = reader };
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
     // Drain the local handoff queue on the GTK thread; network I/O stays on the worker.
@@ -89,11 +91,17 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
     const ctx: *UiContext = @ptrCast(@alignCast(data orelse return 0));
     const window = if (ctx.app.getActiveWindow()) |active| gobject.ext.cast(MainWindow, active) else null;
 
-    for (0..8) |_| {
+    // Feed a whole burst before yielding to paint, but bound the main-thread
+    // work so continuous output cannot starve keyboard input.
+    const deadline = glib.getMonotonicTime() + 1500;
+    var drained = false;
+    while (true) {
+        if (drained and glib.getMonotonicTime() >= deadline) break;
         var item: [1]PaneUpdate = undefined;
         const count = ctx.updates.getUncancelable(ctx.io, &item, 0) catch break;
 
         if (count == 0) break;
+        drained = true;
 
         const update = item[0];
         defer update.deinit(ctx.alloc);
@@ -104,6 +112,8 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         };
         if (window) |win| presentChange(win, change) catch |err| win.showError(err);
     }
+
+    if (drained) ctx.reader.wake();
 
     ctx.subscriptions.subscribeNext() catch |err| {
         if (window) |win| win.showError(err);

@@ -120,7 +120,8 @@ const App = struct {
         self.bindings = try keymap.resolve(arena.allocator(), raw);
         // A queue for events to be ingested by GTK UI thread
         // It is being written to by all other threads
-        var storage: [4]events.PaneUpdate = undefined;
+        // A single TUI repaint can span dozens of small stream messages.
+        var storage: [64]events.PaneUpdate = undefined;
         var updates = events.PaneQueue.init(&storage);
 
         var command_storage: [64]QueuedCommand = undefined;
@@ -182,7 +183,7 @@ const App = struct {
 
         // Main ui thread
         // GTK lives here
-        ui.run(self.runCtx(), &self.config, self.io, self.alloc, &updates);
+        ui.run(self.runCtx(), &self.config, self.io, self.alloc, &updates, &reader_inbox);
     }
 
     fn ingress(self: *App, inbox: *pane_reader.Inbox, updates: *events.PaneQueue) void {
