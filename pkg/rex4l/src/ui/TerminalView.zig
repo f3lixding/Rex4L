@@ -31,7 +31,7 @@ render_failed: bool = false,
 has_frame: bool = false,
 selected: bool = true,
 rendering: bool = true,
-matcher: @import("../keymap.zig").Matcher = .{},
+shortcuts: @import("Shortcuts.zig") = .{},
 closed: bool = false,
 replica: *Replica,
 copy_viewport: ?*CopyViewport = null,
@@ -252,34 +252,7 @@ pub const MenuKeys = struct {
     }
 };
 
-pub fn chordFromKey(keyval: c_uint, mods: gdk.ModifierType) ?Chord {
-    const named: ?Chord.Named = switch (keyval) {
-        gdk.KEY_Up => .up,
-        gdk.KEY_Down => .down,
-        gdk.KEY_Left => .left,
-        gdk.KEY_Right => .right,
-        gdk.KEY_Return, gdk.KEY_KP_Enter => .enter,
-        gdk.KEY_Tab, gdk.KEY_KP_Tab, gdk.KEY_ISO_Left_Tab => .tab,
-        gdk.KEY_BackSpace => .backspace,
-        gdk.KEY_Escape => .escape,
-        gdk.KEY_Delete => .delete,
-        gdk.KEY_Insert => .insert,
-        gdk.KEY_Home => .home,
-        gdk.KEY_End => .end,
-        gdk.KEY_Page_Up => .page_up,
-        gdk.KEY_Page_Down => .page_down,
-        else => null,
-    };
-    const cp = gdk.keyvalToUnicode(keyval);
-    if (named == null and (cp < 32 or cp > 0x10ffff)) return null;
-    return .{
-        .key = if (named) |n| .{ .named = n } else .{ .character = @intCast(cp) },
-        .shift = mods.shift_mask,
-        .ctrl = mods.control_mask,
-        .alt = mods.alt_mask,
-        .super = mods.super_mask or mods.meta_mask,
-    };
-}
+pub const chordFromKey = @import("Shortcuts.zig").chordFromKey;
 
 const KeyEvent = @import("../rex/root.zig").protocol.KeyEvent;
 
@@ -305,25 +278,6 @@ test "Tab and reverse Tab are named terminal events, not printable input" {
     try std.testing.expect(tabEvent(gdk.KEY_Return, .{}) == null);
 }
 
-fn baseKey(self: *Self, controller: *gtk.EventControllerKey, keyval: c_uint, keycode: c_uint) c_uint {
-    // Translate without Shift: '%' is shift+5, not shift+%.
-    var base = keyval;
-    if (self.asWidget().getDisplay().translateKey(keycode, .{}, @intCast(controller.getGroup()), &base, null, null, null) == 0) return keyval;
-    return base;
-}
-
-fn handleBinding(self: *Self, base: c_uint, modifiers: gdk.ModifierType, keyval: c_uint) bool {
-    const chord = chordFromKey(base, modifiers) orelse return false;
-    switch (self.matcher.pressTimedKey(self.run_ctx.bindings, chord, gdk.keyvalToUnicode(keyval), glib.getMonotonicTime())) {
-        .pass => return false,
-        .consumed => return true,
-        .command => |cmd| {
-            self.handleCommand(cmd) catch |err| std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
-            return true;
-        },
-    }
-}
-
 fn onKeyPressed(
     controller: *gtk.EventControllerKey,
     keyval: c_uint,
@@ -333,7 +287,14 @@ fn onKeyPressed(
 ) callconv(.c) c_int {
     if (!self.selected or self.closed) return 0;
 
-    if (self.handleBinding(self.baseKey(controller, keyval, keycode), modifiers, keyval)) return 1;
+    switch (self.shortcuts.press(self.run_ctx.bindings, controller, keyval, keycode, modifiers)) {
+        .pass => {},
+        .consumed => return 1,
+        .command => |cmd| {
+            self.handleCommand(cmd) catch |err| std.log.warn("shortcut {s}: {s}", .{ @tagName(cmd), @errorName(err) });
+            return 1;
+        },
+    }
 
     if (modifiers.alt_mask or modifiers.super_mask or modifiers.meta_mask) return 0;
 
