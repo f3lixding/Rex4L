@@ -104,6 +104,7 @@ pub const Command = union(enum) {
     window_toggle_synchronized_input,
 
     session_select: Target,
+    session_toggle_last,
     session_new,
     session_rename: []const u8,
     session_detach,
@@ -190,6 +191,7 @@ pub const Command = union(enum) {
             .window_pick,
             .window_toggle_synchronized_input,
             .session_select,
+            .session_toggle_last,
             .session_pick,
             .session_picker_toggle,
             .session_picker_focus,

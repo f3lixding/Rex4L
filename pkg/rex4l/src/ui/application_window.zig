@@ -225,6 +225,10 @@ pub const MainWindow = extern struct {
         if (self.state.sessionTarget(target)) |selected| try self.openWindow(selected, true);
     }
 
+    pub fn toggleLastSession(self: *Self) !void {
+        if (self.state.lastSessionWindow()) |selected| try self.openWindow(selected, true);
+    }
+
     pub fn openWindow(self: *Self, window: *Window, take: bool) !void {
         const area = try self.areaFor(window);
         try self.context.subscriptions.open(window, take);
@@ -238,7 +242,7 @@ pub const MainWindow = extern struct {
         };
         for (area.slots) |slot| if (slot.view) |v| v.setSelected(true);
         self.terminal_area = area;
-        self.state.active_window = window;
+        self.state.setActiveWindow(window);
         self.context.status_line.refresh();
         if (self.context.session_picker) |picker| picker.setActive(window);
         self.status.setText(if (area.slots.len == 0) "No terminals in this window" else "Loading terminals…");

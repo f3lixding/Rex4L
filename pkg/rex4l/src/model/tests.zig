@@ -39,6 +39,37 @@ fn reconcile(state: *AppState, windows: []const View.Window) !void {
     try state.reconcile(.{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) });
 }
 
+test "last session toggles to the window left behind and survives reconciliation" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    var entries = [_]Overview.Entry{
+        .{
+            .session = .{ .session_id = "a", .label = "A" },
+            .details = .{ .view = .{ .session_id = "a", .revision = 1, .windows = &.{ .{ .window_id = "a1" }, .{ .window_id = "a2" } } } },
+            .backing = undefined,
+        },
+        .{
+            .session = .{ .session_id = "b", .label = "B" },
+            .details = .{ .view = .{ .session_id = "b", .revision = 1, .windows = &.{.{ .window_id = "b1" }} } },
+            .backing = undefined,
+        },
+    };
+    const overview: Overview = .{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) };
+    try state.reconcile(overview);
+    try expect(state.lastSessionWindow() == null);
+    const a2 = state.sessionById("a").?.find("a2").?;
+    const b1 = state.sessionById("b").?.find("b1").?;
+    state.setActiveWindow(a2);
+    try expect(state.lastSessionWindow() == null);
+    state.setActiveWindow(b1);
+    try state.reconcile(overview);
+    try expect(state.lastSessionWindow() == a2);
+    state.setActiveWindow(state.lastSessionWindow().?);
+    try expect(state.lastSessionWindow() == b1);
+    try state.reconcile(.{ .alloc = alloc, .entries = .fromOwnedSlice(entries[0..1]) });
+    try expect(state.lastSessionWindow() == null);
+}
+
 test "pane zoom follows block identity and global zoom includes hidden and future panes" {
     var state = AppState.init(alloc);
     defer state.deinit();

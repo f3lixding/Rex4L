@@ -14,6 +14,7 @@ alloc: std.mem.Allocator,
 arena: std.heap.ArenaAllocator,
 sessions: std.ArrayList(Session) = .empty,
 active_window: ?*Window = null,
+last_session_window: ?*Window = null,
 pending: ?[]const u8 = null,
 retired: std.ArrayList(PaneKey) = .empty,
 loaded: bool = false,
@@ -37,7 +38,7 @@ pub fn apply(self: *Self, io: std.Io, update: @import("../updates.zig").PaneUpda
             return .sessions;
         },
         .select_window => |id| if (try self.selectCreated(id)) |selected| {
-            self.active_window = selected;
+            self.setActiveWindow(selected);
             return .{ .selection = selected };
         },
         .block_closed => |key| if (self.lookup(key)) |loc| {
@@ -71,6 +72,7 @@ pub fn init(alloc: std.mem.Allocator) Self {
 }
 
 pub fn deinit(self: *Self) void {
+    if (self.last_session_window) |window| window.unref();
     for (self.sessions.items) |session| for (session.windows.items) |window| window.unref();
     self.arena.deinit();
     for (self.retired.items) |key| key.deinit(self.alloc);
@@ -212,10 +214,39 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
             } else block.font_size = self.default_font_size;
         }
     };
+    if (next.active_window) |active| {
+        const previous = if (self.active_window) |old|
+            next.otherSessionWindow(old, active)
+        else
+            null;
+        const remembered = previous orelse if (self.last_session_window) |old| next.otherSessionWindow(old, active) else null;
+        if (remembered) |window| next.last_session_window = window.ref();
+    }
     next.default_font_size = self.default_font_size;
     next.loaded = true;
     self.deinit();
     self.* = next;
+}
+
+pub fn setActiveWindow(self: *Self, window: *Window) void {
+    if (self.active_window) |old| {
+        if (!std.mem.eql(u8, old.session_id, window.session_id)) {
+            const retained = old.ref();
+            if (self.last_session_window) |previous| previous.unref();
+            self.last_session_window = retained;
+        }
+    }
+    self.active_window = window;
+}
+
+fn otherSessionWindow(self: *const Self, previous: *const Window, active: *const Window) ?*Window {
+    if (std.mem.eql(u8, previous.session_id, active.session_id)) return null;
+    const session = self.sessionById(previous.session_id) orelse return null;
+    return session.find(previous.window_id) orelse if (session.windows.items.len != 0) session.windows.items[0] else null;
+}
+
+pub fn lastSessionWindow(self: *const Self) ?*Window {
+    return self.otherSessionWindow(self.last_session_window orelse return null, self.active_window orelse return null);
 }
 
 pub fn sessionTarget(self: *const Self, target: commands.Target) ?*Window {

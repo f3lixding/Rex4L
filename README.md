@@ -96,6 +96,8 @@ You can also click a thumbnail, or click a session name or press **Enter** to sw
 
 For just the current session's window list, press **Leader+w** or click the windows or grid icon. Explicit Rex bindings take precedence.
 
+Press **Leader**, then **Ctrl+O**, to toggle between the current session and the last session you visited. This returns to the window you left in that session. The command palette action is **Toggle Last Session**, and the Rex binding action is `session.toggle_last`.
+
 ### Status line, command palette and session picker appearance
 
 The default pairs a graphite surface with tmux-power gold accents. Icons are drawn by Rex4L and don't require a special font. The command palette and vertical session picker share the strip's colors, font size and CSS file. Configure them in the shared Rex `init.lua` and restart Rex4L. All fields are optional; these are the defaults:

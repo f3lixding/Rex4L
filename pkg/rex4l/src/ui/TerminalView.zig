@@ -415,6 +415,7 @@ pub fn handleCommand(self: *Self, cmd: commands.Command) !void {
         .session_pick => win.pickSession(),
 
         .session_select => |target| try win.selectSession(target),
+        .session_toggle_last => try win.toggleLastSession(),
         .session_picker_toggle => win.toggleSessionPicker(),
         .font_increase => |scope| try win.zoom(self, scope, 1),
         .font_decrease => |scope| try win.zoom(self, scope, -1),
