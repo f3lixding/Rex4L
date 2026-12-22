@@ -8,7 +8,9 @@ const renderer = @import("ghostty-renderer");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
 const macos = @import("builtin").os.tag == .macos;
-const vt = if (macos) @import("MacPane.zig") else @import("ghostty-vt");
+const core = @import("ghostty-vt");
+const software = macos and !@hasDecl(core, "Pane");
+const vt = if (software) @import("MacPane.zig") else core;
 const Replica = @import("../model/Replica.zig");
 const CopyViewport = @import("CopyViewport.zig");
 const RunCtx = @import("../RunCtx.zig");
@@ -159,11 +161,15 @@ fn renderFrame(data: ?*anyopaque) callconv(.c) c_int {
     };
 
     self.render_failed = false;
-    if (!macos and self.trace_frames) if (self.pane) |*pane| {
+    if (self.trace_frames) {
         const end = glib.getMonotonicTime();
-        const wake = pane.renderer.animationWake();
-        std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
-    };
+        if (macos) {
+            std.debug.print("frame-trace pane={s} backend={s} start_us={d} end_us={d} work_us={d}\n", .{ self.block_id, if (software) "software" else "metal", start, end, end - start });
+        } else if (self.pane) |*pane| {
+            const wake = pane.renderer.animationWake();
+            std.debug.print("frame-trace pane={s} start_us={d} end_us={d} work_us={d} wake={s} due_us={?d}\n", .{ self.block_id, start, end, end - start, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| end + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
+        }
+    }
 
     return 0;
 }
@@ -183,7 +189,7 @@ pub fn cellSize(self: *Self, scale: c_int) ![2]c_int {
         self.pane = next;
         self.pane_scale = scale;
     }
-    if (macos) return self.pane.?.cell;
+    if (software) return self.pane.?.cell;
     const cell = self.pane.?.renderer.size.cell;
     return .{ @intCast(cell.width), @intCast(cell.height) };
 }
@@ -202,7 +208,12 @@ fn presentFrame(self: *Self) !void {
     self.pane.?.setCopyMode(if (copy) |v| v.cursor() else null, if (copy) |v| v.selection_colors else null);
     const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), copy != null or self.asWidget().hasFocus() != 0);
     errdefer alloc.free(pixels);
-    const texture = if (macos) try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied) else try renderer.memoryTexture(alloc, w, h, pixels);
+    const texture = if (software)
+        try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied)
+    else if (macos)
+        try renderer.memoryTextureDisplayP3(alloc, w, h, pixels)
+    else
+        try renderer.memoryTexture(alloc, w, h, pixels);
     defer texture.as(gobject.Object).unref();
     if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
     // Cairo frames are top-down; Ghostty's OpenGL readback is bottom-up.

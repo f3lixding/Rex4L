@@ -113,17 +113,44 @@ pub fn memoryTexture(alloc: std.mem.Allocator, width: c_int, height: c_int, pixe
 }
 
 pub fn memoryTextureFormat(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat) !*gdk.Texture {
+    return textureFromPixels(alloc, width, height, pixels, format, false);
+}
+
+pub fn memoryTextureDisplayP3(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8) !*gdk.Texture {
+    return textureFromPixels(alloc, width, height, pixels, .b8g8r8a8_premultiplied, true);
+}
+
+fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat, comptime display_p3: bool) !*gdk.Texture {
     if (format != .r8g8b8a8_premultiplied and format != .b8g8r8a8_premultiplied) return error.InvalidFrameFormat;
     if (width <= 0 or height <= 0) return error.InvalidFrameSize;
     const stride = try std.math.mul(usize, @intCast(width), 4);
     if (pixels.len != try std.math.mul(usize, stride, @intCast(height))) return error.InvalidFrameSize;
+    const color = if (display_p3) blk: {
+        const params = gdk.CicpParams.new();
+        defer params.unref();
+        params.setColorPrimaries(12); // SMPTE EG 432-1 (Display P3)
+        params.setTransferFunction(13); // sRGB transfer
+        params.setMatrixCoefficients(0); // RGB
+        params.setRange(.full);
+        break :blk params.buildColorState(null) orelse return error.UnsupportedDisplayP3;
+    } else {};
+    defer if (display_p3) color.unref();
     const holder = try alloc.create(MemoryHolder);
     holder.* = .{ .alloc = alloc, .pixels = pixels };
 
     // GdkMemoryTexture retains the GBytes, which frees pixels at last unref.
     const bytes = glib.Bytes.newWithFreeFunc(pixels.ptr, pixels.len, &memoryDestroy, holder);
     defer bytes.unref();
-    return gdk.MemoryTexture.new(width, height, format, bytes, stride).as(gdk.Texture);
+    if (!display_p3) return gdk.MemoryTexture.new(width, height, format, bytes, stride).as(gdk.Texture);
+    const builder = gdk.MemoryTextureBuilder.new();
+    defer builder.unref();
+    builder.setWidth(width);
+    builder.setHeight(height);
+    builder.setFormat(format);
+    builder.setStride(stride);
+    builder.setColorState(color);
+    builder.setBytes(bytes);
+    return builder.build();
 }
 
 fn memoryDestroy(data: ?*anyopaque) callconv(.c) void {
@@ -143,6 +170,21 @@ test "memory texture owns its frame storage" {
     defer texture.as(gobject.Object).unref();
     try std.testing.expectEqual(@as(c_int, 2), texture.getWidth());
     try std.testing.expectEqual(@as(c_int, 1), texture.getHeight());
+}
+
+test "Metal texture retains its Display P3 color state and bytes" {
+    if (@import("builtin").os.tag != .macos or !@hasDecl(@import("ghostty-vt"), "Pane")) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const pixels = try alloc.dupe(u8, &.{ 46, 75, 192, 255 });
+    const texture = memoryTextureDisplayP3(alloc, 1, 1, pixels) catch |err| {
+        alloc.free(pixels);
+        return err;
+    };
+    defer texture.as(gobject.Object).unref();
+    const cicp = texture.getColorState().createCicpParams() orelse return error.MissingColorState;
+    defer cicp.unref();
+    try std.testing.expectEqual(@as(c_uint, 12), cicp.getColorPrimaries());
+    try std.testing.expectEqual(@as(c_uint, 13), cicp.getTransferFunction());
 }
 
 test "invalid frame does not consume pixels" {

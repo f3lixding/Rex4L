@@ -6,8 +6,8 @@ fn findCompile(step: *std.Build.Step) ?*std.Build.Step.Compile {
 }
 
 /// Reuse the SDK, font libraries and embedded shader library configured by
-/// Ghostty's full test build. The probe does not launch the Ghostty app or GTK.
-pub fn metalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+/// Ghostty's full test build. No Ghostty application is built or launched.
+pub fn metalCore(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     const dep = b.dependency("ghostty", .{
         .target = target,
         .optimize = optimize,
@@ -30,12 +30,23 @@ pub fn metalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     const overrides = &.{ "renderer/generic.zig", "renderer/Options.zig", "renderer/Metal.zig" };
     _ = tree.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = overrides });
     inline for (overrides.*) |path| _ = tree.addCopyFile(b.path("upstream/" ++ path), path);
-    _ = tree.addCopyFile(b.path("PaneRenderer.zig"), "PaneRenderer.zig");
-    module.root_source_file = tree.addCopyFile(b.path("metal_smoke.zig"), "metal_smoke.zig");
+    module.root_source_file = tree.addCopyFile(b.path("PaneRenderer.zig"), "PaneRenderer.zig");
     module.resolved_target = target;
     module.optimize = optimize;
     module.linkFramework("Metal", .{});
-    const smoke = b.addExecutable(.{ .name = "ghostty-metal-smoke", .root_module = module });
+    return module;
+}
+
+pub fn addMetalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, module: *std.Build.Module) void {
+    const smoke = b.addExecutable(.{
+        .name = "ghostty-metal-smoke",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("metal_smoke.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "ghostty-core", .module = module }},
+        }),
+    });
     b.step("test-ghostty-metal", "Verify offscreen Ghostty rendering on Metal").dependOn(&b.addRunArtifact(smoke).step);
 }
 

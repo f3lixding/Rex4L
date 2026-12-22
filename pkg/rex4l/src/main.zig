@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
         return error.MissingRexSocketPath;
     };
 
-    const use_globals = @import("builtin").os.tag != .macos;
+    const use_globals = @hasDecl(@import("ghostty-core"), "globals");
 
     if (use_globals) try @import("ghostty-core").globals.init(.{ .tool = init.minimal });
     defer if (use_globals) @import("ghostty-core").globals.deinit();

@@ -22,6 +22,8 @@ pub const Host = struct {
     alloc: std.mem.Allocator,
 
     pub fn init(alloc: std.mem.Allocator, families: []const u8, settings: []const u8) !Host {
+        const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
+        defer if (metal) pool.deinit();
         var grids = try font.SharedGridSet.init(alloc);
         errdefer grids.deinit();
         const device = try r.Device.init(alloc, .{});
@@ -63,6 +65,8 @@ pub const Pane = struct {
     renderer: r.Renderer,
     mutex: std.Io.Mutex = .init,
     pub fn init(host: *Host, scale: u16, points: f32) !Pane {
+        const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
+        defer if (metal) pool.deinit();
         var fc = try font.SharedGridSet.DerivedConfig.init(host.alloc, &host.config);
         defer fc.deinit();
         const key, const grid = try host.grids.ref(&fc, .{ .points = points, .xdpi = scale * 96, .ydpi = scale * 96 });
@@ -91,6 +95,8 @@ pub const Pane = struct {
     }
 
     pub fn frame(self: *Pane, terminal: *Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
+        const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
+        defer if (metal) pool.deinit();
         if (metal) {
             if (width == 0 or height == 0) return error.EmptyMetalTarget;
             self.renderer.api.viewport = .{ .width = width, .height = height };

@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
         .@"dynamic-linker" = if (target.query.dynamic_linker) |linker| linker.get() else null,
+        .@"macos-renderer" = b.option([]const u8, "macos-renderer", "macOS renderer: software (default) or metal") orelse "software",
         .@"ghostty-metal-smoke" = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false,
     });
     const vt = renderer.module("ghostty-core");

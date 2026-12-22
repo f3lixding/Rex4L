@@ -1,12 +1,9 @@
 const std = @import("std");
-const core = @import("PaneRenderer.zig");
-const objc = @import("objc");
+const core = @import("ghostty-core");
 
 pub fn main(init: std.process.Init) !void {
     try core.globals.init(.{ .tool = init.minimal });
     defer core.globals.deinit();
-    const pool = objc.AutoreleasePool.init();
-    defer pool.deinit();
     const alloc = init.gpa;
     var host = try core.Host.init(alloc, "Menlo", "");
     defer host.deinit();

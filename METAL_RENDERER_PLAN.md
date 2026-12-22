@@ -10,7 +10,7 @@
 
 - [x] Record the working toolchain and baseline: Zig 0.17.0, Xcode 27.3 with its Metal Toolchain component, and passing `zig build` / `zig build test` on macOS. The reproducible software baseline is `zig build bench-mac-pane -Doptimize=ReleaseFast`: on the reference Mac, 150×50 at 2×, typing measured 0.71 ms median and scrolling down measured 18.86 ms median / 20.05 ms p95, excluding GTK presentation.
 - [ ] Verify shader loading from the finished app bundle. The standalone smoke test reuses pinned Ghostty’s SDK, CoreText, Objective-C bindings and embedded `ghostty_metallib`. Run `zig build test-ghostty-metal -Dghostty-metal-smoke=true`. If `xcrun -sdk macosx metal -v` fails, complete Xcode’s first-launch setup and install the Metal Toolchain with `xcodebuild -downloadComponent MetalToolchain`.
-- [ ] Add an opt-in macOS build option, proposed `-Dmacos-renderer=metal`, retaining `software` as the default. Wire it through the root build, `pkg/rex4l/build.zig` and `pkg/ghostty-renderer/build.zig`.
+- [x] Add `-Dmacos-renderer=metal`, retaining `software` as the default. Wire it through the root build, `pkg/rex4l/build.zig` and `pkg/ghostty-renderer/build.zig`.
 - [ ] Split the Linux-only library lookup and EGL setup out of the shared work in `pkg/ghostty-renderer/core_build.zig`. Build the Metal variant from the same Ghostty source as the VT state so the renderer and app share terminal types. Review the local `upstream/renderer/` adaptations for OpenGL-only assumptions.
 - [ ] Compile and link a minimal macOS target that actually instantiates the renderer and loads its shaders; an unused Zig import is not sufficient.
 
@@ -28,7 +28,7 @@
 ## Phase 3 — Present Metal frames in GTK
 
 - [ ] Route `pkg/rex4l/src/ui/TerminalView.zig` through the selected backend. Replace assumptions based solely on `macos` with backend-provided metrics and frame metadata. Keep the existing `RenderSurface` widget and GTK pane composition.
-- [ ] Present completed frames through a `GdkTexture`. For readback, validate channel order, premultiplied alpha, padding, orientation and stride. Release frame storage only after GTK drops its reference.
+- [x] Present completed frames through a `GdkTexture`, tagging Metal’s Display P3 color state and retaining storage until GTK releases it. The opt-in app built and presented a live pane against a disposable local Rex server. Multi-pane lifecycle testing is still pending.
 - [ ] Bound frames in flight and coalesce redundant render requests, not terminal bytes or key events. Avoid blocking GTK on GPU completion. Ignore stale completions after resize, pane switches or destruction; marshal GTK work back to the main thread.
 - [ ] Extend `REX4L_TRACE_FRAMES=1` on macOS to distinguish scheduling delay, CPU preparation, GPU completion, readback and GTK handoff. Do not label texture submission as physical display time.
 - [ ] Check whether the supported GTK/GDK version can safely import an `IOSurface` without copying. Pursue that route if supported and measurements justify it; do not require zero-copy for the first working path.

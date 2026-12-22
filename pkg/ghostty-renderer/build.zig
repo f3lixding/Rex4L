@@ -9,8 +9,18 @@ pub fn build(b: *std.Build) void {
         var seen: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
         for ([_][]const u8{ "gtk4", "cairo1" }) |name| normalizeMacLibraries(b, bindings.module(name), &seen);
     }
-    const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = macos, .@"app-runtime" = .none, .@"emit-docs" = false, .simd = false });
-    const core = if (macos) ghostty.module("ghostty-vt") else @import("core_build.zig").core(b, ghostty);
+    const choice = b.option([]const u8, "macos-renderer", "macOS renderer: software (default) or metal") orelse "software";
+    const metal = std.mem.eql(u8, choice, "metal");
+    if (!metal and !std.mem.eql(u8, choice, "software")) @panic("expected -Dmacos-renderer=software or metal");
+    const enable_smoke = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false;
+    if ((metal or enable_smoke) and !macos) @panic("the Metal renderer requires a macOS target");
+
+    const cores = @import("core_build.zig");
+    const metal_core = if (metal or enable_smoke) cores.metalCore(b, target, optimize) else null;
+    const core = if (metal) metal_core.? else blk: {
+        const ghostty = b.dependency("ghostty", .{ .target = target, .optimize = optimize, .@"emit-lib-vt" = macos, .@"app-runtime" = .none, .@"emit-docs" = false, .simd = false });
+        break :blk if (macos) ghostty.module("ghostty-vt") else cores.core(b, ghostty);
+    };
 
     if (optimize == .debug) disableSlowVtChecks(b, core);
     b.modules.put(b.allocator, "ghostty-core", core) catch @panic("OOM");
@@ -29,10 +39,7 @@ pub fn build(b: *std.Build) void {
     });
 
     b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presentation })).step);
-    if (b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false) {
-        if (!macos) @panic("the Ghostty Metal smoke test requires a macOS target");
-        @import("core_build.zig").metalSmoke(b, target, optimize);
-    }
+    if (metal_core) |module| cores.addMetalSmoke(b, target, optimize, module);
     if (macos) return;
 
     const smoke = b.addExecutable(.{

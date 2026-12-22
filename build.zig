@@ -5,6 +5,7 @@ pub fn build(b: *std.Build) void {
         .target = b.standardTargetOptions(.{}),
         .optimize = b.standardOptimizeOption(.{}),
         .@"run-target" = b.option([]const u8, "run-target", "GTK tutorial to run instead of Rex4L"),
+        .@"macos-renderer" = b.option([]const u8, "macos-renderer", "macOS renderer: software (default) or metal") orelse "software",
         .@"ghostty-metal-smoke" = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false,
     });
 
