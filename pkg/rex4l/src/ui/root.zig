@@ -12,17 +12,21 @@ const RunCtx = @import("../RunCtx.zig");
 const AppState = @import("../model/AppState.zig");
 const Subscriptions = @import("../rex/Subscriptions.zig");
 
-const Appearance = @import("../config.zig").Appearance;
+const Config = @import("../config.zig");
 const UiContext = struct {
     subscriptions: Subscriptions,
-    appearance: *const Appearance,
+    config: *const Config,
     app: *gtk.Application,
     io: std.Io,
     alloc: std.mem.Allocator,
     updates: *PaneQueue,
 };
 
-pub fn run(state: *AppState, run_ctx: RunCtx, appearance: *const Appearance, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue) void {
+pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue) void {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    state.default_font_size = config.appearance.font.size;
+
     const app = gtk.Application.new("com.github.f3lixding.Rex4L", .{});
     defer app.unref();
 
@@ -35,7 +39,7 @@ pub fn run(state: *AppState, run_ctx: RunCtx, appearance: *const Appearance, io:
         app.setAccelsForAction("app.quit", &shortcuts);
     }
 
-    var ctx: UiContext = .{ .subscriptions = .{ .state = state, .run_ctx = run_ctx }, .appearance = appearance, .app = app, .io = io, .alloc = alloc, .updates = updates };
+    var ctx: UiContext = .{ .subscriptions = .{ .state = &state, .run_ctx = run_ctx }, .config = config, .app = app, .io = io, .alloc = alloc, .updates = updates };
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
     // Drain the local handoff queue on the GTK thread; network I/O stays on the worker.
@@ -66,7 +70,7 @@ fn activate(application: *gtk.Application, ctx: *UiContext) callconv(.c) void {
         window.present();
         return;
     }
-    const window = MainWindow.new(application, ctx.appearance, ctx.subscriptions) catch |err| {
+    const window = MainWindow.new(application, &ctx.config.appearance, ctx.subscriptions) catch |err| {
         std.log.err("Creating main window: {s}", .{@errorName(err)});
         return;
     };
