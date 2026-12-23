@@ -16,6 +16,7 @@
 - [ ] Narrow `LayoutEvent.classify` so only relevant `session_*` events trigger discovery.
 
 ## Config layer
+- [ ] Live reload `init.lua` on save without disrupting running terminals. Keep the last valid config if reload fails.
 - [ ] Mode input window / debounce in size adjustments in normal mode
 - [ ] Command and shortcut for cycling through preset window sizes in scrolling mode
 - [ ] Command and shortcut for overview during scrolling mode
