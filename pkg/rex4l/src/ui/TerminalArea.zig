@@ -40,6 +40,7 @@ tick_id: c_uint = 0,
 started: ?i64 = null,
 tick_count: u32 = 0,
 transitioning: bool = false,
+pointer_hidden: bool = false,
 progress: f64 = 1,
 
 const Frame = struct {
@@ -126,6 +127,14 @@ pub fn new(
     widget.setHexpand(1);
     widget.setVexpand(1);
 
+    // The pointer may be over a different pane than the one receiving keys.
+    // Scope the cursor to this area so drawers and dialogs keep their own.
+    const motion = gtk.EventControllerMotion.new();
+    motion.as(gtk.EventController).setPropagationPhase(.capture);
+    _ = gtk.EventControllerMotion.signals.motion.connect(motion, *Self, onPointerMotion, self, .{});
+    _ = gtk.EventControllerMotion.signals.enter.connect(motion, *Self, onPointerMotion, self, .{});
+    widget.addController(motion.as(gtk.EventController));
+
     // Tie the area's lifetime to the widget and track viewport changes.
     widget.as(gobject.Object).setDataFull("rex4l-terminal-area", self, destroy);
     _ = gtk.DrawingArea.signals.resize.connect(base, *Self, onResize, self, .{});
@@ -165,7 +174,24 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     if (index == self.window.focus_index) _ = widget.grabFocus();
 }
 
+pub fn hidePointer(self: *Self) void {
+    if (self.pointer_hidden) return;
+    self.asWidget().setCursorFromName("none");
+    self.pointer_hidden = true;
+}
+
+fn restorePointer(self: *Self) void {
+    if (!self.pointer_hidden) return;
+    self.asWidget().setCursor(null);
+    self.pointer_hidden = false;
+}
+
+fn onPointerMotion(_: *gtk.EventControllerMotion, _: f64, _: f64, self: *Self) callconv(.c) void {
+    self.restorePointer();
+}
+
 fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {
+    self.restorePointer();
     const widget = click.as(gtk.EventController).getWidget() orelse return;
 
     for (self.slots, 0..) |slot, index| {
@@ -177,6 +203,7 @@ fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self
 }
 
 fn onFocus(_: *gtk.Widget, _: *gobject.ParamSpec, self: *Self) callconv(.c) void {
+    self.restorePointer();
     self.borders.queueDraw();
 }
 
@@ -499,6 +526,23 @@ test "outer borders stay inside and odd and even dividers occupy one band" {
         try std.testing.expectEqual(801 - t, b.x + b.width);
         try std.testing.expectEqual(500 - 2 * t, a.height);
     }
+}
+
+test "typing hides the area pointer until motion restores the inherited cursor" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    var area: Self = undefined;
+    area.widget = gtk.Overlay.new();
+    area.pointer_hidden = false;
+    const widget = area.asWidget();
+    _ = widget.as(gobject.Object).refSink();
+    defer widget.as(gobject.Object).unref();
+    const motion = gtk.EventControllerMotion.new();
+    defer motion.as(gobject.Object).unref();
+    area.hidePointer();
+    area.hidePointer();
+    try std.testing.expectEqualStrings("none", std.mem.span(widget.getCursor().?.getName().?));
+    onPointerMotion(motion, 10, 20, &area);
+    try std.testing.expect(widget.getCursor() == null);
 }
 
 test "scrolling backdrop stays opaque as a pane shrinks and grows" {

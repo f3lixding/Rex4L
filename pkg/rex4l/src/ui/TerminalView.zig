@@ -433,7 +433,13 @@ fn onKeyPressed(
     }
     var buf: @import("TerminalKey.zig") = .{};
     const event = buf.encode(base, translated, modifiers, macos) orelse return 0;
-    return self.queueKey(event);
+    if (self.queueKey(event) == 0) return 0;
+    if (self.asWidget().getRoot()) |root| {
+        if (gobject.ext.cast(MainWindow, root)) |win| {
+            if (win.terminal_area) |area| area.hidePointer();
+        }
+    }
+    return 1;
 }
 
 fn queueKey(self: *Self, event: KeyEvent) c_int {
