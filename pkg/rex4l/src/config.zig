@@ -5,6 +5,7 @@ const Config = @This();
 theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 
 appearance: Appearance = .{},
+shell_mode: ?@import("rex/protocol.zig").ShellMode = null,
 
 pub const Appearance = struct {
     font: @import("Font.zig") = .{},
@@ -77,7 +78,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 16, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 17, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -113,6 +114,9 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
         status.css_len = css.len;
     }
     config.appearance.window_decorations = lua_toboolean(L, 16) != 0;
+    if (lua_tolstring(L, 17, &len)) |name| {
+        config.shell_mode = std.meta.stringToEnum(@import("rex/protocol.zig").ShellMode, name[0..len]) orelse return error.InvalidLuaConfig;
+    }
     return config;
 }
 
@@ -212,4 +216,11 @@ test "shared Lua ignores server registrations and reads guarded client preferenc
     try std.testing.expectEqualStrings("#282828", (try evaluate("rex.set('foo', true)", "init.lua")).theme.background);
     try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.theme = 4", "init.lua"));
     try std.testing.expectError(error.UnknownTheme, evaluate("rex4l.theme = 'missing'", "init.lua"));
+}
+
+test "shell editing mode is optional and validated" {
+    try std.testing.expect((try evaluate("", "init.lua")).shell_mode == null);
+    try std.testing.expect((try evaluate("rex4l.shell_mode = 'vi'", "init.lua")).shell_mode == .vi);
+    try std.testing.expect((try evaluate("rex4l.shell_mode = 'emacs'", "init.lua")).shell_mode == .emacs);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.shell_mode = true", "init.lua"));
 }

@@ -305,14 +305,23 @@ pub const TerminalProcess = struct {
     };
 };
 
+pub const ShellMode = enum { vi, emacs };
+
 pub const ShellLayout = struct {
     block: struct {
         flavor: []const u8 = "com.superlogical.terminal.shell",
-        options: ?struct { cwd: ?[]const u8 = null } = null,
+        options: ?struct {
+            cwd: ?[]const u8,
+            env: ?struct { REX4L_SHELL_MODE: []const u8 },
+        } = null,
     } = .{},
 
-    pub fn init(cwd: ?[]const u8) ShellLayout {
-        return .{ .block = .{ .options = if (cwd) |path| .{ .cwd = path } else null } };
+    pub fn init(cwd: ?[]const u8, mode: ?ShellMode) ShellLayout {
+        if (cwd == null and mode == null) return .{};
+        return .{ .block = .{ .options = .{
+            .cwd = cwd,
+            .env = if (mode) |m| .{ .REX4L_SHELL_MODE = @tagName(m) } else null,
+        } } };
     }
 };
 
@@ -508,7 +517,7 @@ test "encode key event with no optional fields" {
 test "new terminal layouts inherit the foreground cwd with a shell fallback" {
     const alloc = std.testing.allocator;
     var process: TerminalProcess.Result = .{ .foreground = .{ .cwd = "/work/my repo" }, .child = .{ .cwd = "/home/me" } };
-    const layout = ShellLayout.init(process.directory());
+    const layout = ShellLayout.init(process.directory(), null);
     const split = try encodeRequest(alloc, SessionNewSplit, "1", .{ .session_id = "s", .anchor_id = "b", .direction = .vertical, .side = .after, .layout = layout });
     defer alloc.free(split);
     const window = try encodeRequest(alloc, NewWindow, "2", .{ .session_id = "s", .layout = layout });
@@ -519,5 +528,12 @@ test "new terminal layouts inherit the foreground cwd with a shell fallback" {
     process.foreground = .{};
     try std.testing.expectEqualStrings("/home/me", process.directory().?);
     process.child = null;
-    try std.testing.expect(ShellLayout.init(process.directory()).block.options == null);
+    try std.testing.expect(ShellLayout.init(process.directory(), null).block.options == null);
+}
+
+test "shell editing mode is sent as an environment variable alongside cwd" {
+    const layout = ShellLayout.init("/work", .vi);
+    const request = try encodeRequest(std.testing.allocator, NewSession, "1", .{ .initial_windows = .{.{ .layout = layout }} });
+    defer std.testing.allocator.free(request);
+    try std.testing.expect(std.mem.indexOf(u8, request, "\"cwd\":\"/work\",\"env\":{\"REX4L_SHELL_MODE\":\"vi\"}") != null);
 }

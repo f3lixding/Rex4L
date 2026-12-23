@@ -3,28 +3,35 @@
 - [ ] Go through rex4l changes for integrating ghostty renderer
 
 ## Ingress 
+- [ ] Mouse scroll event not listened to
 - [ ] Implement a work stealing system for ingress workers
 - [ ] Performance benchmarks
 - [ ] run function fds array optimization
 
 ## Config layer
-- [ ] Mode input window / debounce
+- [ ] Mode input window / debounce in size adjustments in normal mode
+- [ ] Command and shortcut for cycling through preset window sizes in scrolling mode
+- [ ] Command and shortcut for overview during scrolling mode
+- [ ] Command and shortcut for target navigationw during both modes (maybe it can be combined with the above item)
+- [ ] Possibility of command chaining
 
 ## Displays
+- [ ] Less intrusive coloring for inactive border color
+- [ ] Pane content does not fill the block
+- [ ] Background configuration
+- [ ] Block opacity configuration
 - [ ] Application window corner radius
 - [ ] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
 
-## Command Palette
-- [ ] Get a list of support commands
-
 ## Session picker
 - [ ] Connection to remote sessions
 - [ ] Persist state of the remote sessions 
 
 # DONE
+- [x] Get a list of support commands
 - [x] Copy mode
 - [x] Cosmetic changes
 - [x] Auto filtering

@@ -35,7 +35,7 @@ zig build run
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
-## Zsh history
+## Zsh history and editing mode
 
 Zsh's vi insert mode normally treats **Ctrl+P** as literal input. To recall the previous command in Rex panes, source the integration at the end of `~/.zshrc`, after plugins and `bindkey` settings (adjust the checkout path):
 
@@ -44,6 +44,16 @@ source ~/doodle/Rex4L/scripts/rex4l.zsh
 ```
 
 Start a new shell or source the script in an existing pane. This changes the shell prompt only, not Ctrl+P in foreground applications or the Ctrl+R history widget.
+
+To choose the editing mode for new shells, add this to Rex's `init.lua`:
+
+```lua
+if rex4l then
+    rex4l.shell_mode = "vi"  -- or "emacs"; omit to keep zsh's current mode
+end
+```
+
+Restart Rex4L and create a session, window or split. Rex4L passes `REX4L_SHELL_MODE` to the new shell, and the script selects the corresponding ZLE keymap. In vi mode, press **Esc** for command mode and **i** to insert. Existing shells are unaffected. For remote sessions, install the script on the shell host.
 
 ## Command palette
 

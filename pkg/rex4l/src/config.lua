@@ -130,6 +130,8 @@ init()
 assert(env.rex4l == preferences, 'set rex4l.theme instead of replacing rex4l')
 assert(preferences.theme == nil or type(preferences.theme) == 'string', 'rex4l.theme must be a string')
 
+local shell_mode = preferences.shell_mode
+assert(shell_mode == nil or shell_mode == 'vi' or shell_mode == 'emacs', "rex4l.shell_mode must be 'vi' or 'emacs'")
 local decorations = preferences.window_decorations
 assert(decorations == nil or type(decorations) == 'boolean', 'rex4l.window_decorations must be a boolean')
 local hidden = preferences.session_picker_hidden
@@ -140,4 +142,4 @@ for _, entry in pairs(font) do entries[#entries + 1] = entry end
 local settings = table.concat(entries)
 assert(#settings <= 8192, 'font settings exceed 8192 bytes')
 return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings,
-  status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations
+  status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations, shell_mode

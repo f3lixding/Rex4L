@@ -427,7 +427,7 @@ const App = struct {
                         callChecked(client, protocol.SessionNewSplit, .{
                             .session_id = session,
                             .anchor_id = block,
-                            .layout = protocol.ShellLayout.init(cwd),
+                            .layout = protocol.ShellLayout.init(cwd, self.config.shell_mode),
                             .direction = switch (payload.direction) {
                                 .left, .right => .horizontal,
                                 .up, .down => .vertical,
@@ -489,7 +489,9 @@ const App = struct {
             // session.create is server-scoped: the first session has nothing to attach to.
             const client = if (ctx.session_id) |id| try self.sessionClient(id) else try rex.Client.connect(self.io, self.alloc, self.socket_path);
             defer if (ctx.session_id == null) client.deinit();
-            const reply = try client.call(rex.protocol.NewSession, .{});
+            const reply = try client.call(rex.protocol.NewSession, .{
+                .initial_windows = .{.{ .layout = rex.protocol.ShellLayout.init(null, self.config.shell_mode) }},
+            });
             defer reply.deinit();
             const result = try reply.value.parseResult(rex.protocol.NewSession, self.alloc);
             defer result.deinit();
@@ -502,7 +504,7 @@ const App = struct {
             .window_new => {
                 const cwd = try self.terminalDirectory(client, session, ctx.block_id);
                 defer if (cwd) |path| self.alloc.free(path);
-                const reply = try client.call(rex.protocol.NewWindow, .{ .session_id = session, .layout = rex.protocol.ShellLayout.init(cwd) });
+                const reply = try client.call(rex.protocol.NewWindow, .{ .session_id = session, .layout = rex.protocol.ShellLayout.init(cwd, self.config.shell_mode) });
                 defer reply.deinit();
                 const result = try reply.value.parseResult(rex.protocol.NewWindow, self.alloc);
                 defer result.deinit();
