@@ -417,10 +417,17 @@ const App = struct {
                     } else continue;
                     const client = self.clients.get(session) orelse continue;
                     if (tag == .pane_split) {
+                        const cwd = self.terminalDirectory(client, session, block) catch |err| {
+                            if (err == error.Canceled) return;
+                            reportFailure(self.io, updates, err);
+                            continue;
+                        };
+                        defer if (cwd) |path| self.alloc.free(path);
                         // Let the layout listener subscribe to the new shell and apply focus.
                         callChecked(client, protocol.SessionNewSplit, .{
                             .session_id = session,
                             .anchor_id = block,
+                            .layout = protocol.ShellLayout.init(cwd),
                             .direction = switch (payload.direction) {
                                 .left, .right => .horizontal,
                                 .up, .down => .vertical,
@@ -456,6 +463,20 @@ const App = struct {
         }
     }
 
+    fn terminalDirectory(self: *App, client: *rex.Client, session: []const u8, block: ?[]const u8) !?[]const u8 {
+        const Process = rex.protocol.TerminalProcess;
+        const reply = try client.call(Process, .{ .session_id = session, .block_id = block orelse return null });
+        defer reply.deinit();
+        // Older servers may not expose process information. Keep their shell default.
+        const result = reply.value.parseResult(Process, self.alloc) catch |err| switch (err) {
+            error.RexRejectedRequest => return null,
+            else => return err,
+        };
+        defer result.deinit();
+        const path = result.value.directory() orelse return null;
+        return try self.alloc.dupe(u8, path);
+    }
+
     fn selectCreated(self: *App, updates: *events.PaneQueue, window_id: []const u8) !void {
         const id = try self.alloc.dupe(u8, window_id);
         errdefer self.alloc.free(id);
@@ -479,7 +500,9 @@ const App = struct {
         const client = try self.sessionClient(session);
         switch (cmd) {
             .window_new => {
-                const reply = try client.call(rex.protocol.NewWindow, .{ .session_id = session });
+                const cwd = try self.terminalDirectory(client, session, ctx.block_id);
+                defer if (cwd) |path| self.alloc.free(path);
+                const reply = try client.call(rex.protocol.NewWindow, .{ .session_id = session, .layout = rex.protocol.ShellLayout.init(cwd) });
                 defer reply.deinit();
                 const result = try reply.value.parseResult(rex.protocol.NewWindow, self.alloc);
                 defer result.deinit();

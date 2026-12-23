@@ -287,8 +287,33 @@ pub const DataConnect = struct {
     };
 };
 
-const ShellLayout = struct {
-    block: struct { flavor: []const u8 = "com.superlogical.terminal.shell" } = .{},
+pub const TerminalProcess = struct {
+    pub const name = "com.superlogical.terminal.process";
+    pub const Params = struct { session_id: []const u8, block_id: []const u8, args: struct {} = .{} };
+    const Process = struct { cwd: ?[]const u8 = null };
+    pub const Result = struct {
+        foreground: ?Process = null,
+        child: ?Process = null,
+
+        pub fn directory(self: @This()) ?[]const u8 {
+            for ([_]?Process{ self.foreground, self.child }) |process| {
+                const cwd = (process orelse continue).cwd orelse continue;
+                if (cwd.len != 0) return cwd;
+            }
+            return null;
+        }
+    };
+};
+
+pub const ShellLayout = struct {
+    block: struct {
+        flavor: []const u8 = "com.superlogical.terminal.shell",
+        options: ?struct { cwd: ?[]const u8 = null } = null,
+    } = .{},
+
+    pub fn init(cwd: ?[]const u8) ShellLayout {
+        return .{ .block = .{ .options = if (cwd) |path| .{ .cwd = path } else null } };
+    }
 };
 
 pub const NewWindow = struct {
@@ -478,4 +503,21 @@ test "encode key event with no optional fields" {
     try std.testing.expectEqualStrings(
         \\{"type":"request","id":"3","method":"client.key","payload":{"session_id":"session:abc","key":{"key":"enter","mods":"","consumed_mods":"","text":"","unshifted_codepoint":0,"composing":false,"action":"press"}}}
     , request);
+}
+
+test "new terminal layouts inherit the foreground cwd with a shell fallback" {
+    const alloc = std.testing.allocator;
+    var process: TerminalProcess.Result = .{ .foreground = .{ .cwd = "/work/my repo" }, .child = .{ .cwd = "/home/me" } };
+    const layout = ShellLayout.init(process.directory());
+    const split = try encodeRequest(alloc, SessionNewSplit, "1", .{ .session_id = "s", .anchor_id = "b", .direction = .vertical, .side = .after, .layout = layout });
+    defer alloc.free(split);
+    const window = try encodeRequest(alloc, NewWindow, "2", .{ .session_id = "s", .layout = layout });
+    defer alloc.free(window);
+    for ([_][]const u8{ split, window }) |request| {
+        try std.testing.expect(std.mem.indexOf(u8, request, "\"options\":{\"cwd\":\"/work/my repo\"}") != null);
+    }
+    process.foreground = .{};
+    try std.testing.expectEqualStrings("/home/me", process.directory().?);
+    process.child = null;
+    try std.testing.expect(ShellLayout.init(process.directory()).block.options == null);
 }
