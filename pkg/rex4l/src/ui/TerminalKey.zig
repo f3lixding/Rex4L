@@ -11,6 +11,10 @@ name: [8]u8 = undefined,
 pub fn encode(self: *@This(), base: c_uint, keyval: c_uint, mods: gdk.ModifierType, macos: bool) ?KeyEvent {
     const shift = mods.shift_mask or keyval == gdk.KEY_ISO_Left_Tab;
     const super = mods.super_mask or mods.meta_mask;
+    // Shortcuts have already had first refusal. Use the same terminal event
+    // as physical Escape for the traditional Ctrl+[ alias (ASCII 0x1b).
+    if (base == gdk.KEY_bracketleft and mods.control_mask and !shift and !mods.alt_mask and !super)
+        return .{ .key = "escape" };
     if (macos and super and !shift and !mods.control_mask and !mods.alt_mask) {
         // Leave the application accelerator to GTK. Legacy terminals have no
         // Command-delete sequence; use the standard kill-to-start binding.
@@ -105,11 +109,21 @@ test "unbound modified characters retain the base key and modifier" {
         try std.testing.expectEqualStrings(&.{letter}, event.text);
         try std.testing.expectEqual(letter, event.unshifted_codepoint);
     }
-    const ctrl = buf.encode('[', '[', .{ .control_mask = true }, false).?;
-    try std.testing.expectEqualStrings("bracket_left", ctrl.key);
+    const ctrl = buf.encode(']', ']', .{ .control_mask = true }, false).?;
+    try std.testing.expectEqualStrings("bracket_right", ctrl.key);
     try std.testing.expectEqualStrings("ctrl", ctrl.mods);
     try std.testing.expectEqualStrings("", ctrl.text);
     const shifted = buf.encode('5', '%', .{ .shift_mask = true }, false).?;
     try std.testing.expectEqualStrings("%", shifted.text);
     try std.testing.expectEqualStrings("shift", shifted.consumed_mods);
+}
+
+test "only unmodified Ctrl+[ aliases physical Escape after shortcut handling" {
+    var buf: @This() = .{};
+    const esc = buf.encode(gdk.KEY_Escape, gdk.KEY_Escape, .{}, false).?;
+    const alias = buf.encode('[', '[', .{ .control_mask = true }, false).?;
+    try std.testing.expectEqualDeep(esc, alias);
+    try std.testing.expectEqualStrings("[", buf.encode('[', '[', .{}, false).?.text);
+    try std.testing.expectEqualStrings("shift+ctrl", buf.encode('[', '{', .{ .control_mask = true, .shift_mask = true }, false).?.mods);
+    try std.testing.expectEqualStrings("ctrl+alt", buf.encode('[', '[', .{ .control_mask = true, .alt_mask = true }, true).?.mods);
 }
