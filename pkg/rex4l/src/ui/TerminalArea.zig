@@ -41,6 +41,7 @@ started: ?i64 = null,
 tick_count: u32 = 0,
 transitioning: bool = false,
 pointer_hidden: bool = false,
+column_scroll: f64 = 0,
 progress: f64 = 1,
 
 const Frame = struct {
@@ -169,6 +170,9 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     click.as(gtk.GestureSingle).setButton(gdk.BUTTON_PRIMARY);
     _ = gtk.GestureClick.signals.pressed.connect(click, *Self, onPanePressed, self, .{});
     widget.addController(click.as(gtk.EventController));
+    const scroll = gtk.EventControllerScroll.new(.{ .vertical = true, .horizontal = true });
+    _ = gtk.EventControllerScroll.signals.scroll.connect(scroll, *Self, onScroll, self, .{});
+    widget.addController(scroll.as(gtk.EventController));
     self.slots[index].container.append(widget);
     self.place(index);
     if (index == self.window.focus_index) _ = widget.grabFocus();
@@ -188,6 +192,40 @@ fn restorePointer(self: *Self) void {
 
 fn onPointerMotion(_: *gtk.EventControllerMotion, _: f64, _: f64, self: *Self) callconv(.c) void {
     self.restorePointer();
+}
+
+fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) callconv(.c) c_int {
+    self.restorePointer();
+    const controller = scroll.as(gtk.EventController);
+    const mods = controller.getCurrentEventState();
+    if (mods.control_mask or mods.alt_mask or mods.super_mask or mods.meta_mask) return 0;
+    const horizontal = @abs(dx) > @abs(dy);
+    const smooth = scroll.getUnit() == .surface;
+    if (horizontal or mods.shift_mask) {
+        if (!self.window.scrolling.enabled or self.window.zoomed or self.window.focus_index >= self.slots.len) return 0;
+        const focused = self.slots[self.window.focus_index].view orelse return 0;
+        const delta = if (horizontal) dx else dy;
+        if (delta == 0 or !std.math.isFinite(delta)) return 0;
+        // Trackpad deltas are logical pixels, not wheel notches. Accumulate
+        // across panes because the strip moves beneath the pointer.
+        if (delta * self.column_scroll < 0) self.column_scroll = 0;
+        self.column_scroll += if (smooth) delta / 100 else delta;
+        if (@abs(self.column_scroll) < 1) return 1;
+        const left = self.column_scroll < 0;
+        self.column_scroll = @rem(self.column_scroll, 1);
+        self.navigate(.{ .session_id = focused.session_id, .block_id = focused.block_id }, .{ .pane_focus = if (left) .left else .right }) catch |err| {
+            std.log.warn("scroll column: {s}", .{@errorName(err)});
+        };
+        return 1;
+    }
+    const widget = controller.getWidget() orelse return 0;
+    for (self.slots) |slot| {
+        const view = slot.view orelse continue;
+        if (view.asWidget() != widget) continue;
+        view.scrollHistory(dy, smooth);
+        return 1;
+    }
+    return 0;
 }
 
 fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {
@@ -327,6 +365,7 @@ fn setSize(self: *Self, width: c_int, height: c_int) void {
 }
 
 pub fn toggleScrolling(self: *Self) void {
+    self.column_scroll = 0;
     self.window.scrolling.enabled = !self.window.scrolling.enabled;
     self.layout(true, self.window.scrolling.enabled);
     self.transitioning = self.tick_id != 0;

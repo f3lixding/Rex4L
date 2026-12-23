@@ -3,7 +3,7 @@
 - [ ] Go through rex4l changes for integrating ghostty renderer
 
 ## Ingress 
-- [ ] Mouse scroll event not listened to
+- [x] Listen for mouse wheel and trackpad scrolling
 - [ ] Implement a work stealing system for ingress workers
 - [ ] Performance benchmarks
 - [ ] run function fds array optimization

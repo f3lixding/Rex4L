@@ -52,6 +52,7 @@ replica: *Replica,
 copy_viewport: ?*CopyViewport = null,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
+scroll_remainder: f64 = 0,
 cursor_shader: CursorShader.Effect = .off,
 font_size: f32,
 run_ctx: RunCtx,
@@ -137,6 +138,34 @@ pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void 
     if (std.meta.eql(self.viewport, next)) return;
     self.stale = true;
     self.viewport = next;
+    self.scheduleFrame(.viewport);
+}
+
+pub fn scrollHistory(self: *Self, dy: f64, smooth: bool) void {
+    if (dy == 0 or !std.math.isFinite(dy)) return;
+    const rows = if (smooth)
+        dy * @as(f64, @floatFromInt(self.viewport[2])) / @as(f64, @floatFromInt(@max(1, self.cell[1])))
+    else
+        dy * 3;
+    if (rows * self.scroll_remainder < 0) self.scroll_remainder = 0;
+    const total = std.math.clamp(self.scroll_remainder + rows, -65535, 65535);
+    const lines: isize = @intFromFloat(total);
+    self.scroll_remainder = total - @trunc(total);
+    if (lines == 0) return;
+    if (self.copy_viewport) |copy| {
+        copy.scroll(lines < 0, @abs(lines), false);
+        copy.update(null) catch |err| std.log.warn("scroll selection: {s}", .{@errorName(err)});
+    } else {
+        self.replica.emulator.terminal.scrollViewport(.{ .delta = lines });
+    }
+    self.scheduleFrame(.viewport);
+}
+
+fn followInput(self: *Self) void {
+    self.scroll_remainder = 0;
+    const term = self.replica.emulator.terminal;
+    if (self.copy_viewport != null or term.screens.active.viewportIsBottom()) return;
+    term.scrollViewport(.bottom);
     self.scheduleFrame(.viewport);
 }
 
@@ -434,6 +463,7 @@ fn onKeyPressed(
     var buf: @import("TerminalKey.zig") = .{};
     const event = buf.encode(base, translated, modifiers, macos) orelse return 0;
     if (self.queueKey(event) == 0) return 0;
+    self.followInput();
     if (self.asWidget().getRoot()) |root| {
         if (gobject.ext.cast(MainWindow, root)) |win| {
             if (win.terminal_area) |area| area.hidePointer();
@@ -525,7 +555,39 @@ fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, dat
     const text = clipboard.readTextFinish(result, null) orelse return;
     defer glib.free(text);
     if (!view.selected or view.closed or view.asWidget().getRoot() == null) return;
-    view.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .input_send_text = std.mem.span(text) }) catch |err| std.log.warn("paste: {s}", .{@errorName(err)});
+    view.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .input_send_text = std.mem.span(text) }) catch |err| {
+        std.log.warn("paste: {s}", .{@errorName(err)});
+        return;
+    };
+    view.followInput();
+}
+
+test "wheel and fractional trackpad scrolling use pane history and typing follows input" {
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    replica.emulator.feed("a\r\nb\r\nc\r\nd\r\ne\r\nf");
+    var view: Self = .{
+        .surface = undefined,
+        .trace_frames = false,
+        .replica = &replica,
+        .cell = .{ 16, 32 },
+        .viewport = .{ 0, 0, 2 },
+        .font_size = 10,
+        .run_ctx = undefined,
+        .session_id = "s",
+        .block_id = "b",
+    };
+    const screen = replica.emulator.terminal.screens.active;
+    view.scrollHistory(-8, true);
+    try std.testing.expect(screen.viewportIsBottom());
+    view.scrollHistory(-8, true);
+    try std.testing.expect(!screen.viewportIsBottom());
+    view.scrollHistory(1, false);
+    try std.testing.expect(screen.viewportIsBottom());
+    view.scrollHistory(-1, false);
+    try std.testing.expect(!screen.viewportIsBottom());
+    view.followInput();
+    try std.testing.expect(screen.viewportIsBottom());
 }
 
 test "a busy pane coalesces redraws and retires its pending completion before teardown" {

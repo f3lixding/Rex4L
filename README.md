@@ -199,6 +199,8 @@ Toggling affects only the current window and does not change the startup prefere
 
 ## Scrolling view
 
+Scroll vertically over a pane to browse its local terminal history without changing focus. Typing or pasting returns that pane to the live prompt. In scrolling view, swipe horizontally or use **Shift+wheel** over a pane to focus the previous or next column.
+
 Press your Rex leader (default **Ctrl+B**), release it, then press:
 
 - **u** — toggle between tiled and scrolling views with an animated transition.
