@@ -3,7 +3,8 @@
   Rex4L
 </h1>
 
-<p align="center">Linux and macOS client for the Rex multiplexer for people who prefer a minimal, tmux like experience, built with Zig and GTK4.</p>
+<p align="center">Linux and macOS client for the Rex multiplexer for people who prefer a minimal, tmux like experience.</p>
+<p align="center">Built with Zig and GTK4.</p>
 
 ## Rex4L in action
 
