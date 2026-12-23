@@ -35,6 +35,16 @@ zig build run
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
+## Zsh history
+
+Zsh's vi insert mode normally treats **Ctrl+P** as literal input. To recall the previous command in Rex panes, source the integration at the end of `~/.zshrc`, after plugins and `bindkey` settings (adjust the checkout path):
+
+```zsh
+source ~/doodle/Rex4L/scripts/rex4l.zsh
+```
+
+Start a new shell or source the script in an existing pane. This changes the shell prompt only, not Ctrl+P in foreground applications or the Ctrl+R history widget.
+
 ## Command palette
 
 In a terminal, enter the `tmux` mode (typically `Ctrl+B`), then press `:`. Type to filter commands, move with `↑`/`↓` or `Ctrl+P`/`Ctrl+N`, and press Enter to run or Esc to dismiss. For example, search for `new session` and press Enter to create a session. This is an action picker, not a tmux command interpreter.
