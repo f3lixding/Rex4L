@@ -16,6 +16,8 @@ window_label: [:0]const u8,
 tiled: Tiled,
 scrolling: Scrolling,
 focus_index: usize = 0,
+zoomed: bool,
+focus_after_unzoom: ?commands.Direction = null,
 renew_ownership: bool = false,
 
 pub fn create(alloc: std.mem.Allocator, session_id: []const u8, window_id: []const u8, view: View.Window) !*Self {
@@ -35,6 +37,7 @@ pub fn create(alloc: std.mem.Allocator, session_id: []const u8, window_id: []con
         .window_id = id,
         .window_label = label,
         .tiled = tiled,
+        .zoomed = view.zoomed_block_id != null,
         .scrolling = scrolling,
     };
     if (view.focused_block_id) |focused| {
@@ -69,7 +72,7 @@ pub fn indexOf(self: *const Self, id: []const u8) ?usize {
 }
 
 pub fn sameLayout(self: *const Self, other: *const Self) bool {
-    if (self.tiled.visible_count != other.tiled.visible_count or self.tiled.blocks.len != other.tiled.blocks.len) return false;
+    if (self.zoomed != other.zoomed or self.tiled.visible_count != other.tiled.visible_count or self.tiled.blocks.len != other.tiled.blocks.len) return false;
     for (self.tiled.blocks, other.tiled.blocks) |a, b| {
         if (!std.mem.eql(u8, a.id, b.id) or !std.meta.eql(a.rect, b.rect)) return false;
     }

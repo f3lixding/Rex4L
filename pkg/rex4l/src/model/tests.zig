@@ -206,3 +206,48 @@ fn reconcileFailure(a: std.mem.Allocator) !void {
 test "failed reconciliation does not partially retire blocks or invalidate the active window" {
     try std.testing.checkAllAllocationFailures(alloc, reconcileFailure, .{});
 }
+
+test "directional focus resumes once from the zoomed pane after the split returns" {
+    const commands = @import("../command.zig");
+    const Recorder = struct {
+        selections: usize = 0,
+
+        fn enqueue(ptr: *anyopaque, ctx: commands.Context, cmd: commands.Command) @import("../RunCtx.zig").RunCtxError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            switch (cmd) {
+                .open_window => {},
+                .pane_select => |target| {
+                    if (!std.mem.eql(u8, ctx.block_id.?, "p") or !std.mem.eql(u8, target.id, "sibling")) return error.MissingTarget;
+                    self.selections += 1;
+                },
+                else => unreachable,
+            }
+        }
+    };
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    var recorder: Recorder = .{};
+    const subscriptions: @import("../rex/Subscriptions.zig") = .{
+        .state = &state,
+        .run_ctx = .{ .ptr = &recorder, .enqueue = Recorder.enqueue },
+    };
+    var zoomed = split;
+    zoomed.zoomed_block_id = "p";
+    try reconcile(&state, &.{zoomed});
+    try expect(state.active_window.?.zoomed);
+    state.active_window.?.focus_after_unzoom = .left;
+    try reconcile(&state, &.{split});
+    const restored = state.active_window.?;
+    try expect(!restored.zoomed and restored.focus_index == 1);
+    try subscriptions.open(restored, false);
+    try expect(restored.focus_index == 0);
+    try subscriptions.open(restored, false);
+    try expect(recorder.selections == 1);
+
+    // Moving beyond the right edge still restores the layout without wrapping.
+    try reconcile(&state, &.{zoomed});
+    state.active_window.?.focus_after_unzoom = .right;
+    try reconcile(&state, &.{split});
+    try subscriptions.open(state.active_window.?, false);
+    try expect(state.active_window.?.focus_index == 1 and recorder.selections == 1);
+}

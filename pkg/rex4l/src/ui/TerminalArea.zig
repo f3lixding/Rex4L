@@ -570,6 +570,13 @@ test "fractional splits remain adjacent at different sizes" {
 
 pub fn navigate(self: *Self, ctx: commands.Context, cmd: commands.Command) !void {
     const panes = self.window.visible();
+    if (cmd == .pane_focus and self.window.zoomed) {
+        // The server restores the split geometry asynchronously. Don't toggle
+        // zoom twice if another direction arrives before the layout update.
+        if (self.window.focus_after_unzoom == null) try self.run_ctx.dispatch(ctx, .pane_toggle_zoom);
+        self.window.focus_after_unzoom = cmd.pane_focus;
+        return;
+    }
     const index = self.window.navigationTarget(cmd) orelse return;
     if (cmd == .pane_move or cmd == .pane_swap) {
         if (self.window.scrolling.enabled) {

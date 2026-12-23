@@ -206,6 +206,13 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
             }
             window.renew_ownership = existing.renew_ownership;
             window.scrolling.reconcile(window.tiled.blocks, &existing.scrolling, existing.tiled.blocks);
+            if (existing.focus_after_unzoom != null and self.active_window == existing and next.active_window == window and existing.visible().len == 1) {
+                const origin = window.indexOf(existing.visible()[0].id) orelse window.visible().len;
+                if (origin < window.visible().len) {
+                    window.focus_index = origin;
+                    window.focus_after_unzoom = existing.focus_after_unzoom;
+                }
+            }
         }
         // A block may have moved to a different window in this session.
         for (window.tiled.blocks) |*block| {

@@ -12,6 +12,14 @@ run_ctx: RunCtx,
 pub fn open(self: Self, window: *Window, take: bool) !void {
     try self.subscribe(window);
     try self.request(window, if (take) .take else .request);
+    if (window.zoomed) return;
+    const direction = window.focus_after_unzoom orelse return;
+    window.focus_after_unzoom = null;
+    const target = window.navigationTarget(.{ .pane_focus = direction }) orelse return;
+    try self.run_ctx.dispatch(.{ .session_id = window.session_id, .block_id = window.visible()[window.focus_index].id }, .{
+        .pane_select = .{ .id = window.visible()[target].id },
+    });
+    window.focus_index = target;
 }
 
 fn request(self: Self, window: *Window, mode: RunCtx.OpenMode) !void {

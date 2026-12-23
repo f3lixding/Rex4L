@@ -181,7 +181,7 @@ Toggling affects only the current window and does not change the startup prefere
 Press your Rex leader (default **Ctrl+B**), release it, then press:
 
 - **u** — toggle between tiled and scrolling views with an animated transition.
-- **h / j / k / l** — focus left / down / up / right. In scrolling view, left/right follow column order and up/down follow the original tiled neighbors.
+- **h / j / k / l** — focus left / down / up / right. If a pane is zoomed, navigation restores the layout first, even at an edge. In scrolling view, left/right follow column order and up/down follow the original tiled neighbors.
 - **y** — center the focused block in scrolling view.
 
 Explicit key bindings take precedence. The command palette also offers **Toggle Scrolling View**.
