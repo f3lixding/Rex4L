@@ -216,6 +216,7 @@ Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CO
 ```lua
 if rex4l then
     rex4l.theme = "Gruvbox Light"
+    rex4l.background = "#fff8dc" -- optional terminal theme override, independent of the scroll area
     rex4l.set_scroll_background("#17191f") -- space behind scrolling columns
     rex4l.set_border {
         width = 1,

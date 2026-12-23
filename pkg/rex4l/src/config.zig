@@ -4,8 +4,16 @@ const Config = @This();
 
 theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 
+background: ?[7]u8 = null,
 appearance: Appearance = .{},
 shell_mode: ?@import("rex/protocol.zig").ShellMode = null,
+
+// Borrow the override only after Config has reached its final address.
+pub fn terminalTheme(self: *const Config) @TypeOf(self.theme) {
+    var theme = self.theme;
+    if (self.background) |*color| theme.background = color;
+    return theme;
+}
 
 pub const Appearance = struct {
     font: @import("Font.zig") = .{},
@@ -78,7 +86,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 17, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 18, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -117,7 +125,15 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (lua_tolstring(L, 17, &len)) |name| {
         config.shell_mode = std.meta.stringToEnum(@import("rex/protocol.zig").ShellMode, name[0..len]) orelse return error.InvalidLuaConfig;
     }
+    if (lua_tolstring(L, 18, null)) |color| config.background = color[0..7].*;
     return config;
+}
+
+test "terminal background overrides only the theme background" {
+    const c = try evaluate("rex4l.background = '#102030'", "init.lua");
+    try std.testing.expectEqualStrings("#102030", c.terminalTheme().background);
+    try std.testing.expectEqualStrings(c.theme.foreground, c.terminalTheme().foreground);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.background = '#xyz'", "init.lua"));
 }
 
 // Lua 5.4+ C ABI. No native callbacks or Lua references outlive evaluate().

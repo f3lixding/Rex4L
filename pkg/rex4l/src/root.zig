@@ -289,7 +289,7 @@ const App = struct {
         callChecked(client, protocol.TerminalSetTheme, .{
             .session_id = session_id,
             .block_id = block_id,
-            .args = self.config.theme,
+            .args = self.config.terminalTheme(),
         }) catch |err| switch (err) {
             error.RexRejectedRequest => {}, // Older servers can still stream the pane.
             else => return err,
