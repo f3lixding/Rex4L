@@ -216,6 +216,7 @@ Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CO
 ```lua
 if rex4l then
     rex4l.theme = "Gruvbox Light"
+    rex4l.window_corner_radius = 12 -- undecorated windows only, 0–256 logical px (default 0)
     rex4l.block_opacity = 0.95 -- entire pane including text, not borders (0–1, default 1)
     rex4l.background = "#fff8dc" -- optional terminal theme override, independent of the scroll area
     rex4l.set_scroll_background("#17191f") -- space behind scrolling columns

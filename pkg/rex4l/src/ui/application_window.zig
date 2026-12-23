@@ -72,7 +72,13 @@ pub const MainWindow = extern struct {
         self.layout.append(self.content.as(gtk.Widget));
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
-        window.setChild(ctx.status_line.init(self, subscriptions.run_ctx.bindings));
+        const content = ctx.status_line.init(self, subscriptions.run_ctx.bindings);
+        if (appearance.window_corner_radius != 0 and !appearance.window_decorations) {
+            window.as(gtk.Widget).addCssClass("rex-rounded");
+            content.addCssClass("rex-window-content");
+            content.setOverflow(.hidden);
+        }
+        window.setChild(content);
         // Bubble unhandled keys so focused dialogs and drawers keep their own bindings.
         const keys = gtk.EventControllerKey.new();
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});

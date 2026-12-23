@@ -18,6 +18,7 @@ pub fn terminalTheme(self: *const Config) @TypeOf(self.theme) {
 pub const Appearance = struct {
     font: @import("Font.zig") = .{},
     session_picker_hidden: bool = false,
+    window_corner_radius: u16 = 0,
     window_decorations: bool = false,
     status_line: StatusLine = .{},
     block_opacity: f64 = 1,
@@ -87,7 +88,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 19, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 20, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -128,7 +129,13 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     }
     if (lua_tolstring(L, 18, null)) |color| config.background = color[0..7].*;
     config.appearance.block_opacity = lua_tonumberx(L, 19, null);
+    config.appearance.window_corner_radius = @intCast(lua_tointegerx(L, 20, null));
     return config;
+}
+
+test "window corner radius is in logical pixels" {
+    try std.testing.expectEqual(12, (try evaluate("rex4l.window_corner_radius=12", "init.lua")).appearance.window_corner_radius);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.window_corner_radius=-1", "init.lua"));
 }
 
 extern fn lua_tonumberx(*State, c_int, ?*c_int) f64;

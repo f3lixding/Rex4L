@@ -27,7 +27,7 @@
 - [x] Pane content does not fill the block
 - [x] Background configuration
 - [x] Block opacity configuration
-- [ ] Application window corner radius
+- [x] Application window corner radius
 - [ ] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots
 - [ ] Floating, LODs, position-adjustable canvas for windows

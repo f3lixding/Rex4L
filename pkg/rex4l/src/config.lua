@@ -139,6 +139,9 @@ local background = preferences.background
 assert(background == nil or (type(background) == 'string' and match(background, '^#%x%x%x%x%x%x$')), 'background must be #RRGGBB')
 local shell_mode = preferences.shell_mode
 assert(shell_mode == nil or shell_mode == 'vi' or shell_mode == 'emacs', "rex4l.shell_mode must be 'vi' or 'emacs'")
+local radius = preferences.window_corner_radius
+assert(radius == nil or (type(radius) == 'number' and radius % 1 == 0 and radius >= 0 and radius <= 256),
+  'window_corner_radius must be an integer from 0 to 256')
 local decorations = preferences.window_decorations
 assert(decorations == nil or type(decorations) == 'boolean', 'rex4l.window_decorations must be a boolean')
 local hidden = preferences.session_picker_hidden
@@ -150,4 +153,4 @@ local settings = table.concat(entries)
 assert(#settings <= 8192, 'font settings exceed 8192 bytes')
 return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings,
   status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations, shell_mode, background,
-  opacity(preferences.block_opacity, 'block_opacity')
+  opacity(preferences.block_opacity, 'block_opacity'), radius

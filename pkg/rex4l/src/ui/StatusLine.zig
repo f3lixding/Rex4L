@@ -49,7 +49,7 @@ pub fn init(self: *Self, win: *MainWindow, bindings: []const @import("../keymap.
     self.* = .{
         .win = win,
         .bindings = bindings,
-        .style = Style.init(gobject.ext.as(gtk.Widget, win).getDisplay(), options),
+        .style = Style.init(gobject.ext.as(gtk.Widget, win).getDisplay(), options, win.appearance.window_corner_radius),
         .bar = gtk.Box.new(.horizontal, 0),
         .session_toggle = gtk.Button.new(),
         .session = label(""),

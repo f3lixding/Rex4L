@@ -9,9 +9,9 @@ display: *gdk.Display,
 base: *gtk.CssProvider,
 overrides: ?*gtk.CssProvider = null,
 
-pub fn init(display: *gdk.Display, options: *const Options) Self {
+pub fn init(display: *gdk.Display, options: *const Options, radius: u16) Self {
     const base = gtk.CssProvider.new();
-    apply(base, options);
+    apply(base, options, radius);
     gtk.StyleContext.addProviderForDisplay(display, base.as(gtk.StyleProvider), gtk.STYLE_PROVIDER_PRIORITY_APPLICATION);
     var style = Self{ .display = display, .base = base };
     if (options.cssFile()) |path| {
@@ -31,17 +31,20 @@ pub fn deinit(self: Self) void {
     }
 }
 
-fn apply(provider: *gtk.CssProvider, options: *const Options) void {
+fn apply(provider: *gtk.CssProvider, options: *const Options, radius: u16) void {
     const rules = @embedFile("status-line.css");
-    var buffer: [rules.len + 320]u8 = undefined;
+    var buffer: [rules.len + 640]u8 = undefined;
     const css = std.fmt.bufPrintSentinel(&buffer,
         \\@define-color rex_surface {s};
         \\@define-color rex_raised {s};
         \\@define-color rex_gold {s};
         \\@define-color rex_ink {s};
         \\.rex-status-line, .rex-status-list, .rex-status-list list, .rex-prompt, .rex-session-picker {{ font-size: {d}px; }}
+        \\window.rex-rounded {{ background: transparent; }}
+        \\window.rex-rounded .rex-window-content {{ background: @rex_surface; border-radius: {d}px; }}
+        \\window.rex-rounded.maximized .rex-window-content, window.rex-rounded.fullscreen .rex-window-content {{ border-radius: 0; }}
         \\{s}
-    , .{ &options.background, &options.segment, &options.accent, ink(options.background), options.font_size, rules }, 0) catch unreachable;
+    , .{ &options.background, &options.segment, &options.accent, ink(options.background), options.font_size, radius, rules }, 0) catch unreachable;
     provider.loadFromData(css.ptr, @intCast(css.len));
 }
 
@@ -63,6 +66,6 @@ test "GTK accepts status line, drawer, prompt and session picker rules" {
         }
     };
     _ = gtk.CssProvider.signals.parsing_error.connect(parser, *bool, check.failed, &valid, .{});
-    apply(parser, &.{});
+    apply(parser, &.{}, 12);
     try std.testing.expect(valid);
 }
