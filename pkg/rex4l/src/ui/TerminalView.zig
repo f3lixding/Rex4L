@@ -13,6 +13,7 @@ const vt = switch (backend) {
     .metal, .opengl => @import("ghostty-vt"),
 };
 const Replica = @import("../model/Replica.zig");
+const CursorShader = @import("CursorShader.zig");
 const CopyViewport = @import("CopyViewport.zig");
 const RunCtx = @import("../RunCtx.zig");
 const commands = @import("../command.zig");
@@ -51,6 +52,7 @@ replica: *Replica,
 copy_viewport: ?*CopyViewport = null,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
+cursor_shader: CursorShader.Effect = .off,
 font_size: f32,
 run_ctx: RunCtx,
 session_id: []const u8,
@@ -337,6 +339,12 @@ fn finishGpu(data: ?*anyopaque) callconv(.c) c_int {
 fn publish(self: *Self, w: c_int, h: c_int, pixels: []u8) !void {
     const alloc = self.replica.emulator.alloc;
     errdefer alloc.free(pixels);
+    if (self.cursor_shader != .off and self.asWidget().hasFocus() != 0) {
+        const state = if (backend == .software) &self.pane.?.state else &self.pane.?.renderer.terminal_state;
+        if (state.cursor.visible) {
+            if (state.cursor.viewport) |pos| CursorShader.apply(self.cursor_shader, pixels, w, h, self.cell, pos.x, pos.y, backend == .opengl);
+        }
+    }
     const texture = switch (backend) {
         .software => try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied),
         .metal => try renderer.memoryTextureDisplayP3(alloc, w, h, pixels),

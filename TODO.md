@@ -31,7 +31,7 @@
 - [x] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots
 - [x] Floating, LODs, position-adjustable canvas for windows
-- [ ] cursor shaders (take ghostty's config?)
+- [x] Cursor shaders (built-in glow and ring presets)
 
 ## Session picker
 - [ ] Connection to remote sessions

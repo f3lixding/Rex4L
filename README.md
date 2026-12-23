@@ -218,6 +218,7 @@ Rex4L reads the shared Rex configuration at startup: `REX_CONFIG`, then `$XDG_CO
 ```lua
 if rex4l then
     rex4l.theme = "Gruvbox Light"
+    rex4l.cursor_shader = "glow" -- focused cursor: "off" (default), "glow" or "ring"
     rex4l.window_corner_radius = 12 -- undecorated windows only, 0–256 logical px (default 0)
     rex4l.background_image = "art.png" -- absolute or relative to init.lua, cropped to cover
     rex4l.background_image_opacity = 0.7 -- over scroll background (0–1, default 1)
@@ -235,6 +236,8 @@ end
 ```
 
 The example shows the default borders. `active_` settings apply to the focused block. All border options are optional. Widths are whole pixels from 1 to 32, and colors use `#RRGGBB`.
+
+Cursor shaders are built-in, CPU-rendered effects on the visible cursor. They do not load Ghostty custom GLSL files.
 
 Available themes are `Gruvbox Dark` (default) and `Gruvbox Light`. Restart Rex4L to apply changes. Missing or invalid configuration falls back to the default.
 

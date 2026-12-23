@@ -18,6 +18,7 @@ pub fn terminalTheme(self: *const Config) @TypeOf(self.theme) {
 pub const Appearance = struct {
     font: @import("Font.zig") = .{},
     session_picker_hidden: bool = false,
+    cursor_shader: @import("ui/CursorShader.zig").Effect = .off,
     window_corner_radius: u16 = 0,
     window_decorations: bool = false,
     status_line: StatusLine = .{},
@@ -91,7 +92,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    const result_count = 22;
+    const result_count = 23;
     if (lua_checkstack(L, result_count) == 0) return error.OutOfMemory;
     if (lua_pcallk(L, 2, result_count, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
@@ -146,7 +147,15 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
         config.appearance.image_len = image.len;
     }
     config.appearance.image_opacity = lua_tonumberx(L, 22, null);
+    if (lua_tolstring(L, 23, &len)) |name| {
+        config.appearance.cursor_shader = std.meta.stringToEnum(@TypeOf(config.appearance.cursor_shader), name[0..len]) orelse return error.InvalidLuaConfig;
+    }
     return config;
+}
+
+test "cursor shader presets" {
+    try std.testing.expectEqual(.ring, (try evaluate("rex4l.cursor_shader='ring'", "init.lua")).appearance.cursor_shader);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.cursor_shader='invalid'", "init.lua"));
 }
 
 extern fn lua_checkstack(*State, c_int) c_int;
