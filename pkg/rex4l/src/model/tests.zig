@@ -192,12 +192,18 @@ test "pending selection, tab numbers and wrap in server order" {
 fn reconcileFailure(a: std.mem.Allocator) !void {
     var state = AppState.init(a);
     defer state.deinit();
-    try reconcile(&state, &.{split});
+    const other: View.Window = .{ .window_id = "other", .label = "old" };
+    try reconcile(&state, &.{ split, other });
     const before = state.active_window.?;
+    const retained = state.sessionById("s").?.find("other").?;
     before.tiled.blocks[0].subscribed = true;
     _ = try state.selectCreated("pending");
-    reconcile(&state, &.{single}) catch |err| {
+    var renamed = other;
+    renamed.label = "new";
+    reconcile(&state, &.{ renamed, single }) catch |err| {
         try expect(state.active_window == before and before.visible().len == 2);
+        try std.testing.expectEqualStrings("old", retained.window_label);
+        try expect(retained.refs == 1);
         try expect(state.retired.items.len == 0 and state.pending != null);
         return err;
     };
@@ -250,4 +256,54 @@ test "directional focus resumes once from the zoomed pane after the split return
     try reconcile(&state, &.{split});
     try subscriptions.open(state.active_window.?, false);
     try expect(state.active_window.?.focus_index == 1 and recorder.selections == 1);
+}
+
+test "unchanged snapshots avoid allocating candidate windows and labels" {
+    var counter = std.testing.FailingAllocator.init(alloc, .{});
+    var state = AppState.init(counter.allocator());
+    defer state.deinit();
+    try reconcile(&state, &.{split});
+    const original = state.active_window.?;
+    const label = original.window_label.ptr;
+    const initial = counter.allocations;
+    try reconcile(&state, &.{split});
+    try expect(counter.allocations - initial < initial);
+    try expect(state.active_window == original and original.window_label.ptr == label);
+    try expect(original.refs == 1);
+}
+
+test "layout matching checks geometry, hidden blocks and zoom state" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reconcile(&state, &.{split});
+    const original = state.active_window.?;
+    var layer = split.layers.?[0];
+    var changed = split;
+    layer.bounds = .{ 0, 0, 0.75, 1 };
+    changed.layers = &.{layer};
+    try expect(!original.matchesLayout(changed));
+    var zoomed = split;
+    zoomed.zoomed_block_id = "p";
+    try reconcile(&state, &.{zoomed});
+    const with_hidden = state.active_window.?;
+    try expect(with_hidden.matchesLayout(zoomed));
+    var only = single;
+    only.zoomed_block_id = "p";
+    try expect(!with_hidden.matchesLayout(only));
+    try reconcile(&state, &.{only});
+    try expect(!state.active_window.?.matchesLayout(single));
+}
+
+test "reordered windows reuse by id, not by tab position" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    const one: View.Window = .{ .window_id = "one" };
+    const other: View.Window = .{ .window_id = "other" };
+    try reconcile(&state, &.{ one, other });
+    const first = state.active_window.?;
+    const second = state.sessionById("s").?.windows.items[1];
+    try reconcile(&state, &.{ other, one });
+    const windows = state.sessionById("s").?.windows.items;
+    try expect(windows[0] == second and windows[1] == first);
+    try expect(state.active_window == first);
 }

@@ -146,17 +146,32 @@ pub fn selectCreated(self: *Self, id: []const u8) !?*Window {
     return found;
 }
 
+// Snapshots normally preserve tab order. Only search when a tab moved.
+fn windowAt(session: ?*const Session, index: usize, id: []const u8) ?*Window {
+    const s = session orelse return null;
+    if (index < s.windows.items.len) {
+        const candidate = s.windows.items[index];
+        if (std.mem.eql(u8, candidate.window_id, id)) return candidate;
+    }
+    return s.find(id);
+}
+
 pub fn reconcile(self: *Self, overview: Overview) !void {
     var next = init(self.alloc);
     errdefer next.deinit();
     const a = next.arena.allocator();
+    // Reused windows still belong to the live snapshot until commit.
+    const Rename = struct { window: *Window, label: [:0]const u8 };
+    var renames: std.ArrayList(Rename) = .empty;
+    errdefer for (renames.items) |rename| self.alloc.free(rename.label);
     var server_active: ?*Window = null;
     var first: ?*Window = null;
+    try next.sessions.ensureTotalCapacity(a, overview.entries.items.len);
     for (overview.entries.items) |entry| {
         const id_copy = try a.dupe(u8, entry.session.session_id);
-        const label = try a.dupeSentinel(u8, entry.session.label, 0);
+        const session_label = try a.dupeSentinel(u8, entry.session.label, 0);
         const session = try next.sessions.addOne(a);
-        session.* = .{ .id = id_copy, .label = label };
+        session.* = .{ .id = id_copy, .label = session_label };
         const view = switch (entry.details) {
             .view => |v| v,
             .view_error => {
@@ -164,10 +179,21 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
                 continue;
             },
         };
-        for (view.windows orelse &.{}) |source| {
+        const previous = self.sessionById(session.id);
+        const windows = view.windows orelse &.{};
+        try session.windows.ensureTotalCapacity(a, windows.len);
+        for (windows) |source| {
             const id = source.window_id orelse continue;
-            try session.windows.ensureUnusedCapacity(a, 1);
-            const window = try Window.create(self.alloc, session.id, id, source);
+            const candidate = windowAt(previous, session.windows.items.len, id);
+            const window = if (candidate != null and candidate.?.matchesLayout(source)) blk: {
+                const existing = candidate.?;
+                const label = Window.labelFor(source);
+                if (!std.mem.eql(u8, existing.window_label, label)) {
+                    try renames.ensureUnusedCapacity(a, 1);
+                    renames.appendAssumeCapacity(.{ .window = existing, .label = try self.alloc.dupeSentinel(u8, label, 0) });
+                }
+                break :blk existing.ref();
+            } else try Window.create(self.alloc, session.id, id, source);
             session.windows.appendAssumeCapacity(window);
             if (first == null) first = window;
             if (server_active == null and std.mem.eql(u8, view.active_window_id orelse "", id)) server_active = window;
@@ -176,7 +202,8 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
 
     // Prepare retirements before committing. Failure leaves the live graph,
     // pending selection and previously queued retirements untouched.
-    for (self.sessions.items) |session| for (session.windows.items) |window| {
+    for (self.sessions.items) |session| for (session.windows.items, 0..) |window, i| {
+        if (windowAt(next.sessionById(session.id), i, window.window_id) == window) continue;
         for (window.tiled.blocks) |block| {
             if (!block.subscribed or next.locate(session.id, block.id) != null) continue;
             try next.retired.ensureUnusedCapacity(self.alloc, 1);
@@ -185,6 +212,11 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
     };
     try next.retired.appendSlice(self.alloc, self.retired.items);
     self.retired.clearRetainingCapacity();
+    // All fallible work is complete. Apply staged metadata changes in place.
+    for (renames.items) |rename| {
+        self.alloc.free(rename.window.window_label);
+        rename.window.window_label = rename.label;
+    }
 
     const pending = if (self.pending) |id| next.findWindow(id) else null;
     if (pending == null) {
@@ -193,17 +225,9 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
     }
     const preserved = if (self.active_window) |window| next.matching(window) else null;
     next.active_window = pending orelse preserved orelse server_active orelse first;
-    for (next.sessions.items) |session| for (session.windows.items) |*entry| {
-        const window = entry.*;
-        if (self.matching(window)) |existing| {
-            if (existing.sameLayout(window)) {
-                // Preserve identity, local focus and both layouts across metadata changes.
-                std.mem.swap([:0]const u8, &existing.window_label, &window.window_label);
-                if (next.active_window == window) next.active_window = existing;
-                entry.* = existing.ref();
-                window.unref();
-                continue;
-            }
+    for (next.sessions.items) |session| for (session.windows.items, 0..) |window, i| {
+        if (windowAt(self.sessionById(session.id), i, window.window_id)) |existing| {
+            if (existing == window) continue;
             window.renew_ownership = existing.renew_ownership;
             window.scrolling.reconcile(window.tiled.blocks, &existing.scrolling, existing.tiled.blocks);
             if (existing.focus_after_unzoom != null and self.active_window == existing and next.active_window == window and existing.visible().len == 1) {

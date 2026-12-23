@@ -8,6 +8,13 @@
 - [ ] Performance benchmarks
 - [ ] run function fds array optimization
 
+## Session refresh
+- [ ] Refresh only affected sessions when events identify them. Keep full discovery for startup, reconnects and ambiguous changes.
+- [ ] Reduce sequential `session.view` round trips during full discovery with batching or bounded concurrency.
+- [ ] Fingerprint typed session data without serializing the entire overview to pretty-printed JSON.
+- [ ] Coalesce bursts of related layout events into one refresh without losing changes that arrive during discovery.
+- [ ] Narrow `LayoutEvent.classify` so only relevant `session_*` events trigger discovery.
+
 ## Config layer
 - [ ] Mode input window / debounce in size adjustments in normal mode
 - [ ] Command and shortcut for cycling through preset window sizes in scrolling mode

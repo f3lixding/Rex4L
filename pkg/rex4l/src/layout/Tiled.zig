@@ -7,25 +7,68 @@ const Direction = @import("../command.zig").Direction;
 blocks: []Block,
 visible_count: usize,
 
+const Builder = struct {
+    const Error = error{OutOfMemory};
+    alloc: std.mem.Allocator,
+    blocks: std.ArrayList(Block) = .empty,
+
+    fn items(self: *const Builder) []const Block {
+        return self.blocks.items;
+    }
+
+    fn append(self: *Builder, id: []const u8, rect: [4]f64) Error!void {
+        try self.blocks.append(self.alloc, .{ .id = try self.alloc.dupe(u8, id), .rect = rect });
+    }
+};
+
+const Matcher = struct {
+    const Error = error{Mismatch};
+    blocks: []const Block,
+    count: usize = 0,
+
+    fn items(self: *const Matcher) []const Block {
+        return self.blocks[0..self.count];
+    }
+
+    fn append(self: *Matcher, id: []const u8, rect: [4]f64) Error!void {
+        if (self.count == self.blocks.len) return error.Mismatch;
+        const block = self.blocks[self.count];
+        if (!std.mem.eql(u8, block.id, id) or !std.meta.eql(block.rect, rect)) return error.Mismatch;
+        self.count += 1;
+    }
+};
+
 pub fn init(alloc: std.mem.Allocator, view: View.Window) !@This() {
-    var blocks: std.ArrayList(Block) = .empty;
+    var builder: Builder = .{ .alloc = alloc };
+    const visible_count = try walk(&builder, view);
+    return .{ .blocks = builder.blocks.items, .visible_count = visible_count };
+}
+
+pub fn matches(self: *const @This(), view: View.Window) bool {
+    var matcher: Matcher = .{ .blocks = self.blocks };
+    const visible_count = walk(&matcher, view) catch return false;
+    return visible_count == self.visible_count and matcher.count == self.blocks.len;
+}
+
+// Compare the same normalized stream we build, without allocating a candidate.
+fn walk(panes: anytype, view: View.Window) @TypeOf(panes.*).Error!usize {
     for (view.layers orelse &.{}) |layer| {
         if (std.mem.eql(u8, layer.state orelse "", "minimized")) continue;
-        if (layer.layout) |node| try collect(alloc, &blocks, node, layer.bounds orelse .{ 0, 0, 1, 1 }, layer.blocks orelse &.{}, view.zoomed_block_id);
+        if (layer.layout) |node| try collect(panes, node, layer.bounds orelse .{ 0, 0, 1, 1 }, layer.blocks orelse &.{}, view.zoomed_block_id);
     }
-    const visible_count = blocks.items.len;
+    const visible_count = panes.items().len;
     // Keep hidden terminals subscribed even when zoom excludes them from layout.
     for (view.layers orelse &.{}) |layer| for (layer.blocks orelse &.{}) |block| {
         const id = block.block_id orelse continue;
         if (!std.mem.eql(u8, block.creator_name, "com.superlogical.terminal")) continue;
-        for (blocks.items) |existing| {
+        for (panes.items()) |existing| {
             if (std.mem.eql(u8, existing.id, id)) break;
-        } else try blocks.append(alloc, .{ .id = try alloc.dupe(u8, id) });
+        } else try panes.append(id, .{ 0, 0, 0, 0 });
     };
-    return .{ .blocks = blocks.items, .visible_count = visible_count };
+    return visible_count;
 }
 
-fn collect(alloc: std.mem.Allocator, panes: *std.ArrayList(Block), node: View.LayoutNode, rect: [4]f64, blocks: []const View.Block, zoomed: ?[]const u8) error{OutOfMemory}!void {
+fn collect(panes: anytype, node: View.LayoutNode, rect: [4]f64, blocks: []const View.Block, zoomed: ?[]const u8) @TypeOf(panes.*).Error!void {
     if (node.split) |split| {
         const axis: usize = if (split.direction == .vertical) 1 else 0;
         const ratio = std.math.clamp(split.ratio, 0, 1);
@@ -34,15 +77,15 @@ fn collect(alloc: std.mem.Allocator, panes: *std.ArrayList(Block), node: View.La
         before[axis + 2] *= ratio;
         after[axis] += before[axis + 2];
         after[axis + 2] -= before[axis + 2];
-        try collect(alloc, panes, split.before, before, blocks, zoomed);
-        try collect(alloc, panes, split.after, after, blocks, zoomed);
+        try collect(panes, split.before, before, blocks, zoomed);
+        try collect(panes, split.after, after, blocks, zoomed);
         return;
     }
     const id = node.block_id orelse return;
     if (zoomed) |target| if (!std.mem.eql(u8, id, target)) return;
     for (blocks) |block| {
         if (std.mem.eql(u8, block.block_id orelse continue, id) and std.mem.eql(u8, block.creator_name, "com.superlogical.terminal")) {
-            try panes.append(alloc, .{ .id = try alloc.dupe(u8, id), .rect = if (zoomed != null) .{ 0, 0, 1, 1 } else rect });
+            try panes.append(id, if (zoomed != null) .{ 0, 0, 1, 1 } else rect);
             return;
         }
     }

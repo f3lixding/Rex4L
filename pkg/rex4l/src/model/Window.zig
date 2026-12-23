@@ -26,7 +26,7 @@ pub fn create(alloc: std.mem.Allocator, session_id: []const u8, window_id: []con
     const a = arena.allocator();
     const self = try a.create(Self);
     const tiled = try Tiled.init(a, view);
-    const label = try alloc.dupeSentinel(u8, if (view.label.len == 0) "Unnamed window" else view.label, 0);
+    const label = try alloc.dupeSentinel(u8, labelFor(view), 0);
     errdefer alloc.free(label);
     const session = try a.dupe(u8, session_id);
     const id = try a.dupe(u8, window_id);
@@ -71,12 +71,12 @@ pub fn indexOf(self: *const Self, id: []const u8) ?usize {
     return null;
 }
 
-pub fn sameLayout(self: *const Self, other: *const Self) bool {
-    if (self.zoomed != other.zoomed or self.tiled.visible_count != other.tiled.visible_count or self.tiled.blocks.len != other.tiled.blocks.len) return false;
-    for (self.tiled.blocks, other.tiled.blocks) |a, b| {
-        if (!std.mem.eql(u8, a.id, b.id) or !std.meta.eql(a.rect, b.rect)) return false;
-    }
-    return true;
+pub fn labelFor(view: View.Window) []const u8 {
+    return if (view.label.len == 0) "Unnamed window" else view.label;
+}
+
+pub fn matchesLayout(self: *const Self, view: View.Window) bool {
+    return self.zoomed == (view.zoomed_block_id != null) and self.tiled.matches(view);
 }
 
 pub fn navigationTarget(self: *const Self, cmd: commands.Command) ?usize {
