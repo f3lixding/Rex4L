@@ -219,7 +219,7 @@ if rex4l then
     rex4l.set_scroll_background("#17191f") -- space behind scrolling columns
     rex4l.set_border {
         width = 1,
-        color = "#d0d0d0",
+        color = "#45484f",
         active_width = 3,
         active_color = "#ffa500",
     }

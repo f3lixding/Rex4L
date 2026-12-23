@@ -34,7 +34,7 @@ pub const StatusLine = struct {
 
 pub const Border = struct {
     width: c_int = 1,
-    color: [7]u8 = "#d0d0d0".*,
+    color: [7]u8 = "#45484f".*,
     active_width: c_int = 1,
     active_color: [7]u8 = "#ffa500".*,
 

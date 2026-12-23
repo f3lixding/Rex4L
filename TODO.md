@@ -23,7 +23,7 @@
 - [ ] Possibility of command chaining
 
 ## Displays
-- [ ] Less intrusive coloring for inactive border color
+- [x] Less intrusive coloring for inactive border color
 - [ ] Pane content does not fill the block
 - [ ] Background configuration
 - [ ] Block opacity configuration
