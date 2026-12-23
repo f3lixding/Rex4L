@@ -66,6 +66,7 @@ pub const CopyAction = enum {
 
 pub const Command = union(enum) {
     send_key: @import("rex/protocol.zig").KeyEvent,
+    send_wheel: @import("rex/protocol.zig").BlockWheel.Payload,
     resize_terminal: Size,
     open_window: WindowRequest,
     check_connections,
@@ -149,6 +150,7 @@ pub const Command = union(enum) {
     pub fn destination(self: Command) enum { ui, rex } {
         return switch (self) {
             .send_key,
+            .send_wheel,
             .resize_terminal,
             .open_window,
             .check_connections,
@@ -237,7 +239,7 @@ pub const QueuedCommand = struct {
 
     pub fn init(alloc: std.mem.Allocator, context: Context, command: Command) !QueuedCommand {
         switch (command) {
-            .send_key, .resize_terminal, .pane_split => if (context.session_id == null or context.block_id == null) return error.MissingTarget,
+            .send_key, .send_wheel, .resize_terminal, .pane_split => if (context.session_id == null or context.block_id == null) return error.MissingTarget,
             .open_window => if (context.session_id == null) return error.MissingTarget,
             else => {},
         }
@@ -254,6 +256,7 @@ pub const QueuedCommand = struct {
 
         var owned = command;
         switch (owned) {
+            .send_wheel => |*wheel| wheel.mods = try a.dupe(u8, wheel.mods),
             .send_key => |*key| {
                 inline for (.{ "key", "text", "mods", "consumed_mods" }) |field| {
                     @field(key, field) = try a.dupe(u8, @field(key, field));

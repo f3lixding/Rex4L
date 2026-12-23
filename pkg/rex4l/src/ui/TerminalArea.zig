@@ -41,6 +41,7 @@ started: ?i64 = null,
 tick_count: u32 = 0,
 transitioning: bool = false,
 pointer_hidden: bool = false,
+pointer: [2]f64 = .{ 0, 0 },
 column_scroll: f64 = 0,
 progress: f64 = 1,
 
@@ -191,7 +192,8 @@ fn restorePointer(self: *Self) void {
     self.pointer_hidden = false;
 }
 
-fn onPointerMotion(_: *gtk.EventControllerMotion, _: f64, _: f64, self: *Self) callconv(.c) void {
+fn onPointerMotion(_: *gtk.EventControllerMotion, x: f64, y: f64, self: *Self) callconv(.c) void {
+    self.pointer = .{ x, y };
     self.restorePointer();
 }
 
@@ -199,9 +201,23 @@ fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) c
     self.restorePointer();
     const controller = scroll.as(gtk.EventController);
     const mods = controller.getCurrentEventState();
-    if (mods.control_mask or mods.alt_mask or mods.super_mask or mods.meta_mask) return 0;
+    if (mods.super_mask or mods.meta_mask) return 0;
+    const widget = controller.getWidget() orelse return 0;
+    const view = for (self.slots) |slot| {
+        const pane = slot.view orelse continue;
+        if (pane.asWidget() == widget) break pane;
+    } else return 0;
     const horizontal = @abs(dx) > @abs(dy);
     const smooth = scroll.getUnit() == .surface;
+    if (!mods.shift_mask and view.wantsWheel(horizontal)) {
+        // GTK scroll events need not carry a position. Translate the latest
+        // pointer location through the current strip transform, not the focus.
+        var pos: [2]f64 = .{ 0, 0 };
+        _ = self.asWidget().translateCoordinates(widget, self.pointer[0], self.pointer[1], &pos[0], &pos[1]);
+        view.sendWheel(if (horizontal) dx else dy, horizontal, smooth, pos, mods);
+        return 1;
+    }
+    if (mods.control_mask or mods.alt_mask) return 0;
     if (horizontal or mods.shift_mask) {
         if (!self.window.scrolling.enabled or self.window.zoomed or self.window.focus_index >= self.slots.len) return 0;
         const focused = self.slots[self.window.focus_index].view orelse return 0;
@@ -219,14 +235,8 @@ fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) c
         };
         return 1;
     }
-    const widget = controller.getWidget() orelse return 0;
-    for (self.slots) |slot| {
-        const view = slot.view orelse continue;
-        if (view.asWidget() != widget) continue;
-        view.scrollHistory(dy, smooth);
-        return 1;
-    }
-    return 0;
+    view.scrollHistory(dy, smooth);
+    return 1;
 }
 
 fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {

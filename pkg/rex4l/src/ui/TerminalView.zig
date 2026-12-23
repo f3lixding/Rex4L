@@ -53,6 +53,7 @@ copy_viewport: ?*CopyViewport = null,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
 scroll_remainder: f64 = 0,
+wheel_remainder: [2]f64 = .{ 0, 0 },
 cursor_shader: CursorShader.Effect = .off,
 block_background_opacity: f64 = 1,
 font_size: f32,
@@ -140,6 +141,56 @@ pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void 
     self.stale = true;
     self.viewport = next;
     self.scheduleFrame(.viewport);
+}
+
+pub fn wantsWheel(self: *const Self, horizontal: bool) bool {
+    if (self.closed or !self.selected or self.copy_viewport != null) return false;
+    const term = self.replica.emulator.terminal;
+    return term.flags.mouse_event != .none or
+        (!horizontal and term.screens.active_key == .alternate and term.modes.get(.mouse_alternate_scroll));
+}
+
+pub fn sendWheel(self: *Self, delta: f64, horizontal: bool, smooth: bool, pos: [2]f64, mods: gdk.ModifierType) void {
+    if (!std.math.isFinite(delta) or delta == 0) return;
+    const term = self.replica.emulator.terminal;
+    const axis: usize = if (horizontal) 0 else 1;
+    const scale: f64 = @floatFromInt(self.viewport[2]);
+    const remainder = &self.wheel_remainder[axis];
+    if (delta * remainder.* < 0 or !smooth) remainder.* = 0;
+    const distance = if (smooth) delta * scale / @as(f64, @floatFromInt(@max(1, self.cell[axis]))) else delta;
+    const steps = remainder.* + distance;
+    remainder.* = @rem(steps, 1);
+    // Rex emits one mouse report per call regardless of magnitude. Limit
+    // bursts from accelerated trackpads so typing can still enter the queue.
+    const count: usize = @intFromFloat(@min(16, @abs(steps)));
+    if (count == 0) return;
+    if (term.flags.mouse_event == .none) {
+        // DECSET 1007: alternate-screen apps without mouse tracking get arrows.
+        for (0..count) |_| {
+            if (self.queueKey(.{ .key = if (steps < 0) "arrow_up" else "arrow_down" }) == 0) break;
+        }
+        return;
+    }
+    const direction: i8 = if (steps < 0) -1 else 1;
+    const wheel: @import("../rex/protocol.zig").BlockWheel.Payload = .{
+        .x = wheelCell(pos[0] * scale, self.cell[0], term.cols),
+        .y = wheelCell(pos[1] * scale, self.cell[1], term.rows),
+        .delta_x = if (horizontal) direction else 0,
+        .delta_y = if (horizontal) 0 else direction,
+        .mods = if (mods.control_mask) (if (mods.alt_mask) "ctrl+alt" else "ctrl") else if (mods.alt_mask) "alt" else "",
+    };
+    for (0..count) |_| {
+        self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, .{ .send_wheel = wheel }) catch |err| {
+            std.log.debug("could not queue terminal wheel: {s}", .{@errorName(err)});
+            break;
+        };
+    }
+}
+
+fn wheelCell(pixel: f64, extent: c_int, limit: u16) u16 {
+    if (!std.math.isFinite(pixel)) return 0;
+    const cell = pixel / @as(f64, @floatFromInt(@max(1, extent)));
+    return @intFromFloat(std.math.clamp(cell, 0, @as(f64, @floatFromInt(limit -| 1))));
 }
 
 pub fn scrollHistory(self: *Self, dy: f64, smooth: bool) void {
@@ -561,6 +612,56 @@ fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, dat
         return;
     };
     view.followInput();
+}
+
+test "Pi mouse reporting takes precedence over alternate scrolling and normal history" {
+    const Sink = struct {
+        count: usize = 0,
+        last: commands.Command = undefined,
+        fn enqueue(ptr: *anyopaque, ctx: commands.Context, cmd: commands.Command) RunCtx.RunCtxError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            if (!std.mem.eql(u8, ctx.block_id.?, "hovered")) return error.MissingTarget;
+            self.count += 1;
+            self.last = cmd;
+        }
+    };
+    var sink: Sink = .{};
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    var view: Self = .{
+        .surface = undefined,
+        .trace_frames = false,
+        .replica = &replica,
+        .cell = .{ 16, 32 },
+        .viewport = .{ 96, 48, 2 },
+        .font_size = 10,
+        .run_ctx = .{ .ptr = &sink, .enqueue = Sink.enqueue },
+        .session_id = "s",
+        .block_id = "hovered",
+    };
+    try std.testing.expect(!view.wantsWheel(false));
+    replica.emulator.feed("\x1b[?1049h\x1b[?1000h\x1b[?1003h\x1b[?1004h\x1b[?1006h");
+    try std.testing.expect(view.wantsWheel(false) and view.wantsWheel(true));
+    view.sendWheel(-8, false, true, .{ 35, 17 }, .{});
+    try std.testing.expectEqual(0, sink.count);
+    view.sendWheel(-8, false, true, .{ 35, 17 }, .{});
+    try std.testing.expectEqual(1, sink.count);
+    try std.testing.expectEqual(-1, sink.last.send_wheel.delta_y);
+    try std.testing.expectEqual(4, sink.last.send_wheel.x);
+    try std.testing.expectEqual(1, sink.last.send_wheel.y);
+    view.sendWheel(1, false, false, .{ -1, 500 }, .{ .alt_mask = true });
+    try std.testing.expectEqual(1, sink.last.send_wheel.delta_y);
+    try std.testing.expectEqual(0, sink.last.send_wheel.x);
+    try std.testing.expectEqual(2, sink.last.send_wheel.y);
+    try std.testing.expectEqualStrings("alt", sink.last.send_wheel.mods);
+    replica.emulator.feed("\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?1007h");
+    try std.testing.expect(view.wantsWheel(false) and !view.wantsWheel(true));
+    view.sendWheel(1, false, false, .{ 0, 0 }, .{});
+    try std.testing.expectEqualStrings("arrow_down", sink.last.send_key.key);
+    replica.emulator.feed("\x1b[?1007l");
+    try std.testing.expect(!view.wantsWheel(false));
+    replica.emulator.feed("\x1b[?1049l");
+    try std.testing.expect(!view.wantsWheel(false));
 }
 
 test "wheel and fractional trackpad scrolling use pane history and typing follows input" {

@@ -407,7 +407,7 @@ const App = struct {
                     };
                 },
 
-                inline .resize_terminal, .send_key, .pane_split => |payload, tag| {
+                inline .resize_terminal, .send_key, .send_wheel, .pane_split => |payload, tag| {
                     const window = active orelse continue;
                     const session = queued.context.session_id.?;
                     const block = queued.context.block_id.?;
@@ -442,6 +442,8 @@ const App = struct {
                     }
                     const result = if (tag == .send_key)
                         callChecked(client, protocol.ClientKey, .{ .session_id = session, .block_id = block, .key = payload })
+                    else if (tag == .send_wheel)
+                        callChecked(client, protocol.BlockWheel, .{ .session_id = session, .block_id = block, .event = .{ .payload = payload } })
                     else
                         callChecked(client, protocol.TerminalResize, .{
                             .session_id = session,

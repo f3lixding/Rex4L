@@ -415,6 +415,25 @@ pub const ClientKeymap = struct {
     };
 };
 
+/// Rex converts one wheel event into the application's requested mouse
+/// encoding. Coordinates are zero-based terminal cells, not GTK pixels.
+pub const BlockWheel = struct {
+    pub const name = "block.event";
+    pub const Payload = struct {
+        x: u16,
+        y: u16,
+        delta_x: i8 = 0,
+        delta_y: i8 = 0,
+        mods: []const u8 = "",
+    };
+    pub const Params = struct {
+        session_id: []const u8,
+        block_id: []const u8,
+        event: struct { type: []const u8 = "wheel", payload: Payload },
+    };
+    pub const Result = struct {};
+};
+
 pub const ClientKey = struct {
     pub const name = "client.key";
     pub const Params = struct {
@@ -500,6 +519,18 @@ test "decode welcome, reply, error, and event" {
     defer event.deinit();
     try std.testing.expectEqual(@as(u64, 3), event.value.event.seq);
     try std.testing.expectEqualStrings("session_view_changed", event.value.event.payload.type);
+}
+
+test "wheel input targets a block without going through paste or key bindings" {
+    const request = try encodeRequest(std.testing.allocator, BlockWheel, "4", .{
+        .session_id = "s",
+        .block_id = "b",
+        .event = .{ .payload = .{ .x = 4, .y = 1, .delta_y = -1 } },
+    });
+    defer std.testing.allocator.free(request);
+    try std.testing.expectEqualStrings(
+        \\{"type":"request","id":"4","method":"block.event","payload":{"session_id":"s","block_id":"b","event":{"type":"wheel","payload":{"x":4,"y":1,"delta_x":0,"delta_y":-1,"mods":""}}}}
+    , request);
 }
 
 test "encode key event with no optional fields" {
