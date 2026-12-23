@@ -23,21 +23,21 @@
 - [ ] Possibility of command chaining
 
 ## Displays
-- [x] Less intrusive coloring for inactive border color
-- [x] Pane content does not fill the block
-- [x] Background configuration
-- [x] Block opacity configuration
-- [x] Application window corner radius
-- [x] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots
-- [x] Floating, LODs, position-adjustable canvas for windows
-- [x] Cursor shaders (built-in glow and ring presets)
 
 ## Session picker
 - [ ] Connection to remote sessions
 - [ ] Persist state of the remote sessions 
 
 # DONE
+- [x] Less intrusive coloring for inactive border color
+- [x] Pane content does not fill the block
+- [x] Background configuration
+- [x] Block opacity configuration
+- [x] Application window corner radius
+- [x] Customizable backgrounds (picture, opacity)
+- [x] Floating, LODs, position-adjustable canvas for windows
+- [x] Cursor shaders (built-in glow and ring presets)
 - [x] Get a list of support commands
 - [x] Copy mode
 - [x] Cosmetic changes
