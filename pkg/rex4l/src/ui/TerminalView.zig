@@ -19,8 +19,10 @@ const commands = @import("../command.zig");
 const MainWindow = @import("application_window.zig").MainWindow;
 
 const Self = @This();
-pub const padding_x = 8;
-pub const padding_y = 4;
+// The border is already excluded from the allocated viewport. Use every
+// whole cell inside it, with the same origin for PTY sizing and rendering.
+pub const padding_x = 0;
+pub const padding_y = 0;
 
 // Panes share Ghostty's device and font grids, not their frame state.
 var gpu: ?vt.Host = null;

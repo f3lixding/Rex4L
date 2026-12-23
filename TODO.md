@@ -24,7 +24,7 @@
 
 ## Displays
 - [x] Less intrusive coloring for inactive border color
-- [ ] Pane content does not fill the block
+- [x] Pane content does not fill the block
 - [ ] Background configuration
 - [ ] Block opacity configuration
 - [ ] Application window corner radius
