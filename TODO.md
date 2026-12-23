@@ -30,7 +30,7 @@
 - [x] Application window corner radius
 - [x] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots
-- [ ] Floating, LODs, position-adjustable canvas for windows
+- [x] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)
 
 ## Session picker

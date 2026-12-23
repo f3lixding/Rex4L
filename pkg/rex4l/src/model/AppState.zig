@@ -229,6 +229,7 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
         if (windowAt(self.sessionById(session.id), i, window.window_id)) |existing| {
             if (existing == window) continue;
             window.renew_ownership = existing.renew_ownership;
+            window.canvas = existing.canvas;
             window.scrolling.reconcile(window.tiled.blocks, &existing.scrolling, existing.tiled.blocks);
             if (existing.focus_after_unzoom != null and self.active_window == existing and next.active_window == window and existing.visible().len == 1) {
                 const origin = window.indexOf(existing.visible()[0].id) orelse window.visible().len;

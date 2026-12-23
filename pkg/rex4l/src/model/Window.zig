@@ -16,6 +16,12 @@ window_label: [:0]const u8,
 tiled: Tiled,
 scrolling: Scrolling,
 focus_index: usize = 0,
+canvas: struct {
+    // Normalized center; null follows the automatic overview grid.
+    center: ?[2]f64 = null,
+    zoom: f64 = 1,
+    raised: i64 = 0,
+} = .{},
 zoomed: bool,
 focus_after_unzoom: ?commands.Direction = null,
 renew_ownership: bool = false,

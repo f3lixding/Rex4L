@@ -64,8 +64,68 @@ pub const Grid = struct {
     }
 };
 
+pub const Canvas = struct {
+    grid: Grid,
+    items: []const *Window,
+    width: f64,
+    height: f64,
+    front: ?usize = null,
+
+    pub fn init(w: c_int, h: c_int, items: []const *Window) Canvas {
+        var c = Canvas{ .grid = Grid.init(w, h, items.len), .items = items, .width = num(@max(1, w)), .height = num(@max(1, h)) };
+        var latest: i64 = 0;
+        for (items, 0..) |window, i| {
+            if (window.canvas.raised > latest) {
+                latest = window.canvas.raised;
+                c.front = i;
+            }
+        }
+        return c;
+    }
+
+    // Paint the last manipulated window on top. Hit testing walks the same
+    // ordering backwards without reordering the model or its keyboard hints.
+    fn index(self: Canvas, layer: usize) usize {
+        const front = self.front orelse return layer;
+        if (layer == self.items.len - 1) return front;
+        return if (layer >= front) layer + 1 else layer;
+    }
+
+    pub fn rect(self: Canvas, i: usize) Rect {
+        const base = self.grid.rect(i);
+        const state = self.items[i].canvas;
+        const w = @min(self.width, base.w * state.zoom);
+        const h = @min(self.height, base.h * state.zoom);
+        const x = if (state.center) |p| p[0] * self.width else base.x + base.w / 2;
+        const y = if (state.center) |p| p[1] * self.height else base.y + base.h / 2;
+        return .{ .x = std.math.clamp(x - w / 2, 0, self.width - w), .y = std.math.clamp(y - h / 2, 0, self.height - h), .w = w, .h = h };
+    }
+
+    pub fn hit(self: Canvas, x: f64, y: f64) ?usize {
+        for (0..self.items.len) |n| {
+            const i = self.index(self.items.len - 1 - n);
+            const r = self.rect(i);
+            if (x >= r.x and x < r.x + r.w and y >= r.y and y < r.y + r.h) return i;
+        }
+        return null;
+    }
+};
+
+test "canvas hit follows floating layer and stays inside viewport after zoom" {
+    var a: Window = undefined;
+    var b: Window = undefined;
+    a.canvas = .{ .center = .{ 0.5, 0.5 }, .zoom = 4, .raised = 1 };
+    b.canvas = .{ .center = .{ 0.5, 0.5 } };
+    const canvas = Canvas.init(800, 500, &.{ &a, &b });
+    try std.testing.expectEqual(0, canvas.hit(400, 250).?);
+    try std.testing.expectEqual(800.0, canvas.rect(0).w);
+    a.canvas = .{};
+    b.canvas = .{};
+    try std.testing.expectEqualDeep(canvas.grid.rect(0), canvas.rect(0));
+}
+
 pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, windows: Windows, active: ?*Window, options: *const Options, prefix: []const u8) void {
-    const grid = Grid.init(width, height, windows.items.len);
+    const canvas = Canvas.init(width, height, windows.items);
     const title = pangocairo.createLayout(cr);
     defer title.as(gobject.Object).unref();
     const font = pango.FontDescription.fromString("Sans Medium");
@@ -80,8 +140,10 @@ pub fn draw(cr: *cairo.Context, width: c_int, height: c_int, windows: Windows, a
     defer mono.free();
     mono.setAbsoluteSize(11 * pango.SCALE);
     badge.setFontDescription(mono);
-    for (windows.items, 0..) |window, i| {
-        const r = grid.rect(i);
+    for (0..windows.items.len) |layer| {
+        const i = canvas.index(layer);
+        const window = windows.items[i];
+        const r = canvas.rect(i);
         cr.save();
         defer cr.restore();
         cr.translate(r.x, r.y);
@@ -192,6 +254,8 @@ fn drawPane(cr: *cairo.Context, bounds: Rect, block: Block, title: *pango.Layout
     if (term.cols == 0 or term.rows == 0) return;
     const pad = @min(5, r.w / 12, r.h / 12);
     const scale = @min((r.w - 2 * pad) / (10 * num(term.cols)), (r.h - 2 * pad) / (18 * num(term.rows)));
+    // At the smallest LOD just show pane geometry, without scanning cells.
+    if (scale < 0.045) return;
     cr.translate(pad, pad);
     cr.scale(scale, scale);
     cr.selectFontFace(if (@import("builtin").os.tag == .macos) "Menlo" else "monospace", .normal, .normal);

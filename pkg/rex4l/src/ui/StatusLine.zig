@@ -34,6 +34,7 @@ pending_g: bool = false,
 hint: Hint = .{},
 populating: bool = false,
 preview_source: c_uint = 0,
+dragging: ?struct { token: i64, x: f64, y: f64, moved: bool = false } = null,
 compact: bool = false,
 // Keep the highlighted identity across a session refresh, even after reorder.
 highlight: ?*Window = null,
@@ -121,9 +122,18 @@ pub fn init(self: *Self, win: *MainWindow, bindings: []const @import("../keymap.
     overview.setCursorFromName("pointer");
     overview.addCssClass("session-preview");
     self.overview.setDrawFunc(drawOverview, self, null);
-    const click = gtk.GestureClick.new();
-    _ = gtk.GestureClick.signals.pressed.connect(click, *Self, previewPressed, self, .{});
-    overview.addController(click.as(gtk.EventController));
+    overview.setTooltipText("Click to open · Drag to move · Right-click to zoom · Middle-click to reset");
+    const drag = gtk.GestureDrag.new();
+    _ = gtk.GestureDrag.signals.drag_begin.connect(drag, *Self, dragBegin, self, .{});
+    _ = gtk.GestureDrag.signals.drag_update.connect(drag, *Self, dragUpdate, self, .{});
+    _ = gtk.GestureDrag.signals.drag_end.connect(drag, *Self, dragEnd, self, .{});
+    overview.addController(drag.as(gtk.EventController));
+    for ([_]c_uint{ gdk.BUTTON_SECONDARY, gdk.BUTTON_MIDDLE }) |button| {
+        const click = gtk.GestureClick.new();
+        click.as(gtk.GestureSingle).setButton(button);
+        _ = gtk.GestureClick.signals.pressed.connect(click, *Self, previewPressed, self, .{});
+        overview.addController(click.as(gtk.EventController));
+    }
     self.panel.append(overview);
     panel.addCssClass("rex-status-list");
     panel.addCssClass(@tagName(position));
@@ -470,12 +480,53 @@ fn drawOverview(_: *gtk.DrawingArea, cr: *@import("cairo").Context, width: c_int
     Overview.draw(cr, width, height, windows, self.win.state.active_window, &self.win.appearance.status_line, self.hint.prefix());
 }
 
-fn previewPressed(_: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
-    const windows = self.previewWindows() orelse return;
+fn previewCanvas(self: *Self) ?Overview.Canvas {
+    const windows = self.previewWindows() orelse return null;
     const widget = self.overview.as(gtk.Widget);
-    const grid = Overview.Grid.init(widget.getWidth(), widget.getHeight(), windows.items.len);
-    const index = grid.hit(x, y) orelse return;
-    self.activatePreview(windows.items[index]);
+    return Overview.Canvas.init(widget.getWidth(), widget.getHeight(), windows.items);
+}
+
+fn previewPressed(click: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
+    const canvas = self.previewCanvas() orelse return;
+    if (click.as(gtk.GestureSingle).getButton() == gdk.BUTTON_MIDDLE) {
+        for (canvas.items) |window| window.canvas = .{};
+    } else {
+        const state = &canvas.items[canvas.hit(x, y) orelse return].canvas;
+        state.zoom = if (state.zoom >= 4) 0.5 else state.zoom * 2;
+        state.raised = glib.getMonotonicTime();
+    }
+    self.overview.as(gtk.Widget).queueDraw();
+}
+
+fn dragBegin(_: *gtk.GestureDrag, x: f64, y: f64, self: *Self) callconv(.c) void {
+    self.dragging = null;
+    const canvas = self.previewCanvas() orelse return;
+    const i = canvas.hit(x, y) orelse return;
+    const r = canvas.rect(i);
+    const token = glib.getMonotonicTime();
+    canvas.items[i].canvas.raised = token;
+    self.dragging = .{ .token = token, .x = r.x + r.w / 2, .y = r.y + r.h / 2 };
+}
+
+fn dragUpdate(_: *gtk.GestureDrag, dx: f64, dy: f64, self: *Self) callconv(.c) void {
+    const drag = self.dragging orelse return;
+    if (!drag.moved and @abs(dx) < 4 and @abs(dy) < 4) return;
+    const canvas = self.previewCanvas() orelse return;
+    const state = &canvas.items[canvas.front orelse return].canvas;
+    if (state.raised != drag.token) return;
+    self.dragging.?.moved = true;
+    state.center = .{ std.math.clamp((drag.x + dx) / canvas.width, 0, 1), std.math.clamp((drag.y + dy) / canvas.height, 0, 1) };
+    self.overview.as(gtk.Widget).queueDraw();
+}
+
+fn dragEnd(gesture: *gtk.GestureDrag, dx: f64, dy: f64, self: *Self) callconv(.c) void {
+    dragUpdate(gesture, dx, dy, self);
+    const drag = self.dragging orelse return;
+    self.dragging = null;
+    if (drag.moved) return;
+    const canvas = self.previewCanvas() orelse return;
+    const window = canvas.items[canvas.front orelse return];
+    if (window.canvas.raised == drag.token) self.activatePreview(window);
 }
 
 fn activatePreview(self: *Self, window: *Window) void {
@@ -486,6 +537,7 @@ fn activatePreview(self: *Self, window: *Window) void {
 fn close(self: *Self) void {
     if (!self.expanded()) return;
     self.drawerButton().as(gtk.Widget).removeCssClass("expanded");
+    self.dragging = null;
     self.cancelPreview();
     self.panel.as(gtk.Widget).setVisible(0);
     self.clearHighlight();

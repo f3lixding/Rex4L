@@ -112,6 +112,8 @@ The status line shows the session, its first four windows in server order, and t
 
 Press the Rex leader (default **Ctrl+B**), release it, then press **s** or click the session name to open the session drawer. Hover over a session or move with **j/k** or **↓/↑**. The preview on the right fits every window in that session, including those beyond the four shown on the bar. Previews use the terminal grids Rex4L already receives and do not resize or activate panes.
 
+Drag a window preview to float it over the grid. Right-click cycles 2×, 4×, ½× and normal size. Middle-click resets the visible previews. Click to open a window. At small sizes the preview switches from text to a colored minimap, then to pane outlines. Positions last for the lifetime of the window and do not affect the server layout.
+
 ![Session drawer with numbered and lettered window shortcuts](docs/session-preview.png)
 
 Type a thumbnail’s gold label to open that window immediately. The first nine use **1–9** in display order. The rest use short letter sequences, skipping the navigation keys `g`, `j`, `k` and `q`. As you type, nonmatching labels dim. **Backspace** removes the last letter.
