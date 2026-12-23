@@ -341,7 +341,8 @@ fn layout(self: *Self, animate: bool, center: bool) void {
     const b = self.appearance.border;
     for (self.slots) |*slot| slot.from = slot.from.interpolate(slot.goal, self.progress);
 
-    if (self.window.scrolling.enabled) {
+    // Zoom uses the full tiled rectangle without changing the saved strip.
+    if (self.window.scrolling.enabled and !self.window.zoomed) {
         self.window.scrolling.arrange(self.width, b.inset(), self.slots.len, self.window.focus_index, center);
 
         for (self.window.scrolling.columns) |col| {
@@ -592,4 +593,36 @@ pub fn navigate(self: *Self, ctx: commands.Context, cmd: commands.Command) !void
     try self.run_ctx.dispatch(ctx, .{ .pane_select = .{ .id = panes[index].id } });
     self.focus(index);
     _ = target.asWidget().grabFocus();
+}
+
+test "zoom fills the same area in scrolling and tiled views without resizing the column" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const model = try Window.create(alloc, "s", "w", .{
+        .window_id = "w",
+        .zoomed_block_id = "p",
+        .layers = &.{.{
+            .layout = .{ .rect = .{ 0, 0, 1, 1 }, .block_id = "p" },
+            .blocks = &.{.{ .block_id = "p", .creator_name = "com.superlogical.terminal" }},
+        }},
+    });
+    defer model.unref();
+    const area = try Self.new(alloc, undefined, &.{}, model);
+    const window = gtk.Window.new();
+    defer window.destroy();
+    window.setChild(area.asWidget());
+    area.width = 800;
+    area.height = 400;
+    area.layout(false, false);
+    const tiled = area.slots[0].goal;
+    model.scrolling.enabled = true;
+    model.scrolling.column(0).fraction = 0.25;
+    model.scrolling.offset = 120;
+    area.layout(false, false);
+    try std.testing.expectEqual(tiled, area.slots[0].goal);
+    try std.testing.expectEqual(120, model.scrolling.offset);
+    model.zoomed = false;
+    area.layout(false, false);
+    try std.testing.expect(area.slots[0].goal.content.width < tiled.content.width);
+    try std.testing.expectEqual(0.25, model.scrolling.column(0).fraction);
 }
