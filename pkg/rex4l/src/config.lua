@@ -135,6 +135,8 @@ local function opacity(value, name)
   assert(type(value) == 'number' and value >= 0 and value <= 1, name .. ' must be between 0 and 1')
   return value
 end
+local image = preferences.background_image
+assert(image == nil or (type(image) == 'string' and match(image, '%S') and not match(image, '%z')), 'background_image must be a path')
 local background = preferences.background
 assert(background == nil or (type(background) == 'string' and match(background, '^#%x%x%x%x%x%x$')), 'background must be #RRGGBB')
 local shell_mode = preferences.shell_mode
@@ -153,4 +155,4 @@ local settings = table.concat(entries)
 assert(#settings <= 8192, 'font settings exceed 8192 bytes')
 return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings,
   status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations, shell_mode, background,
-  opacity(preferences.block_opacity, 'block_opacity'), radius
+  opacity(preferences.block_opacity, 'block_opacity'), radius, image, opacity(preferences.background_image_opacity, 'background_image_opacity')

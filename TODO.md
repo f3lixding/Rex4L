@@ -28,7 +28,7 @@
 - [x] Background configuration
 - [x] Block opacity configuration
 - [x] Application window corner radius
-- [ ] Customizable backgrounds (picture, opacity)
+- [x] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots
 - [ ] Floating, LODs, position-adjustable canvas for windows
 - [ ] cursor shaders (take ghostty's config?)

@@ -69,7 +69,26 @@ pub const MainWindow = extern struct {
         self.splash = newSplash(appearance);
         self.content.append(self.splash);
         self.layout = gtk.Box.new(.horizontal, 0);
-        self.layout.append(self.content.as(gtk.Widget));
+        if (appearance.image_len == 0) {
+            self.layout.append(self.content.as(gtk.Widget));
+        } else {
+            // Keep a single decoded picture behind the splash and all cached areas.
+            const backdrop = gtk.Overlay.new();
+            const base = gtk.DrawingArea.new();
+            base.setDrawFunc(TerminalArea.drawBackground, @constCast(appearance), null);
+            backdrop.setChild(base.as(gtk.Widget));
+            const picture = gtk.Picture.newForFilename(appearance.image_path[0..appearance.image_len :0].ptr);
+            picture.setContentFit(.cover);
+            const image = picture.as(gtk.Widget);
+            image.setOpacity(appearance.image_opacity);
+            image.setCanTarget(0);
+            backdrop.addOverlay(image);
+            backdrop.setClipOverlay(image, 1);
+            backdrop.addOverlay(self.content.as(gtk.Widget));
+            backdrop.setMeasureOverlay(self.content.as(gtk.Widget), 1);
+            backdrop.as(gtk.Widget).setHexpand(1);
+            self.layout.append(backdrop.as(gtk.Widget));
+        }
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
         const content = ctx.status_line.init(self, subscriptions.run_ctx.bindings);

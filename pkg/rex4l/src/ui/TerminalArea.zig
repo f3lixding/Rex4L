@@ -193,12 +193,12 @@ fn contentRect(r: PixelRect, w: c_int, h: c_int, t: c_int) PixelRect {
 
 pub fn newBackground(appearance: *const Appearance) *gtk.DrawingArea {
     const base = gtk.DrawingArea.new();
-    base.setDrawFunc(drawBackground, @constCast(appearance), null);
+    if (appearance.image_len == 0) base.setDrawFunc(drawBackground, @constCast(appearance), null);
     base.as(gtk.Widget).setCanTarget(0);
     return base;
 }
 
-fn drawBackground(_: *gtk.DrawingArea, cr: *@import("cairo").Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
+pub fn drawBackground(_: *gtk.DrawingArea, cr: *@import("cairo").Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
     const appearance: *const Appearance = @ptrCast(@alignCast(data.?));
     const color = rgba(appearance.scroll_background);
     cr.setSourceRgb(color.f_red, color.f_green, color.f_blue);

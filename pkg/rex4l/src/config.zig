@@ -21,6 +21,9 @@ pub const Appearance = struct {
     window_corner_radius: u16 = 0,
     window_decorations: bool = false,
     status_line: StatusLine = .{},
+    image_path: [std.Io.Dir.max_path_bytes]u8 = undefined,
+    image_len: usize = 0,
+    image_opacity: f64 = 1,
     block_opacity: f64 = 1,
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
@@ -88,7 +91,9 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 20, 0, 0, null) != 0) {
+    const result_count = 22;
+    if (lua_checkstack(L, result_count) == 0) return error.OutOfMemory;
+    if (lua_pcallk(L, 2, result_count, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -130,7 +135,27 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (lua_tolstring(L, 18, null)) |color| config.background = color[0..7].*;
     config.appearance.block_opacity = lua_tonumberx(L, 19, null);
     config.appearance.window_corner_radius = @intCast(lua_tointegerx(L, 20, null));
+    if (lua_tolstring(L, 21, &len)) |file| {
+        const name = file[0..len];
+        const dir = if (std.fs.path.isAbsolute(name)) null else std.fs.path.dirname(path);
+        const buf = &config.appearance.image_path;
+        const image = if (dir) |d|
+            try std.fmt.bufPrintSentinel(buf, "{s}/{s}", .{ d, name }, 0)
+        else
+            try std.fmt.bufPrintSentinel(buf, "{s}", .{name}, 0);
+        config.appearance.image_len = image.len;
+    }
+    config.appearance.image_opacity = lua_tonumberx(L, 22, null);
     return config;
+}
+
+extern fn lua_checkstack(*State, c_int) c_int;
+
+test "background picture paths are relative to the Lua config" {
+    const a = (try evaluate("rex4l.background_image='art.png'; rex4l.background_image_opacity=.4", "/cfg/init.lua")).appearance;
+    try std.testing.expectEqualStrings("/cfg/art.png", a.image_path[0..a.image_len :0]);
+    try std.testing.expectEqual(0.4, a.image_opacity);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.background_image_opacity=-1", "init.lua"));
 }
 
 test "window corner radius is in logical pixels" {
