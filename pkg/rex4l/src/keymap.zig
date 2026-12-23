@@ -178,7 +178,7 @@ fn copyBinding(comptime key: []const u8, comptime cmd: commands.CopyAction) Wire
 // Submit defaults to Rex so rex.bind and rex.unbind apply before matching.
 const clientDefaults = [_]Wire.Binding{
     .{ .keys = &.{if (@import("builtin").os.tag == .macos) "super+v" else "ctrl+shift+v"}, .action = "pane.paste" },
-    .{ .keys = &.{"ctrl+t"}, .action = "client.session_picker.toggle" },
+    .{ .mode = "tmux", .keys = &.{"t"}, .action = "client.session_picker.toggle" },
     .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+o"}, .action = "session.toggle_last" },
@@ -377,10 +377,14 @@ test "session picker toggle respects defaults, removal, reassignment and leader 
         .{ .mode = "tmux", .keys = &.{ "g", "t" }, .action = "client.session_picker.toggle" },
     });
     var matcher: Matcher = .{};
-    const toggle = Chord.parse("ctrl+t").?;
-    try std.testing.expect(matcher.pressKey(defaults, toggle, 't').command == .session_picker_toggle);
-    try std.testing.expect(matcher.pressKey(&.{}, toggle, 't') == .pass);
-    try std.testing.expect(matcher.pressKey(custom, toggle, 't').command == .window_new);
+    const ctrl_t = Chord.parse("ctrl+t").?;
+    const t = Chord.parse("t").?;
+    try std.testing.expect(matcher.pressKey(defaults, ctrl_t, 't') == .pass);
+    try std.testing.expect(matcher.pressKey(defaults, t, 't') == .pass);
+    try std.testing.expect(matcher.pressKey(defaults, Chord.parse("ctrl+b").?, 'b') == .consumed);
+    try std.testing.expect(matcher.pressKey(defaults, t, 't').command == .session_picker_toggle);
+    try std.testing.expect(matcher.pressKey(defaults, t, 't') == .pass);
+    try std.testing.expect(matcher.pressKey(custom, ctrl_t, 't').command == .window_new);
     try std.testing.expect(matcher.pressKey(custom, Chord.parse("ctrl+b").?, 'b') == .consumed);
     try std.testing.expect(matcher.pressKey(custom, Chord.parse("g").?, 'g') == .consumed);
     try std.testing.expect(matcher.pressKey(custom, Chord.parse("t").?, 't').command == .session_picker_toggle);

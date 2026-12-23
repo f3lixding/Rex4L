@@ -9,7 +9,7 @@
 
 ![Rex4L switches from tiled panes to scrolling columns, previews windows and sessions, then opens the sidebar and returns to the editor](docs/rex4l.gif)
 
-To follow along, press and release **Ctrl+B**, then press **u** for scrolling view, **w** for the window overview, or **s** for the session overview. **Ctrl+T** toggles the sidebar without a leader.
+To follow along, press and release **Ctrl+B**, then press **u** for scrolling view, **w** for the window overview, **s** for the session overview, or **t** to toggle the sidebar.
 
 Paste clipboard text into the active pane with **Cmd+V** on macOS or **Ctrl+Shift+V** on Linux. **Ctrl+V** goes to the terminal application.
 
@@ -159,10 +159,10 @@ Set it to `false` to hide them again. This setting does not affect the Rex4L sta
 
 ## SessionPicker
 
-By default, **Ctrl+T** (no leader) shows or hides the session and window list. You can also choose **Toggle SessionPicker** in the command palette. To move the shortcut to **Ctrl+Shift+T**, put these lines in Rex's `init.lua` outside the `if rex4l then` guard:
+By default, **Leader + t** (normally `Ctrl+B`, then `t`) shows or hides the session and window list. You can also choose **Toggle SessionPicker** in the command palette. To move the shortcut to **Ctrl+Shift+T**, put these lines in Rex's `init.lua` outside the `if rex4l then` guard:
 
 ```lua
-rex.unbind("ctrl+t")
+rex.unbind("tmux/t")
 rex.bind("ctrl+shift+t", "client.session_picker.toggle")
 ```
 
