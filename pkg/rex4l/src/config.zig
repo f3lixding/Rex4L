@@ -20,6 +20,7 @@ pub const Appearance = struct {
     session_picker_hidden: bool = false,
     window_decorations: bool = false,
     status_line: StatusLine = .{},
+    block_opacity: f64 = 1,
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
 };
@@ -86,7 +87,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    if (lua_pcallk(L, 2, 18, 0, 0, null) != 0) {
+    if (lua_pcallk(L, 2, 19, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
         return error.InvalidLuaConfig;
     }
@@ -126,7 +127,16 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
         config.shell_mode = std.meta.stringToEnum(@import("rex/protocol.zig").ShellMode, name[0..len]) orelse return error.InvalidLuaConfig;
     }
     if (lua_tolstring(L, 18, null)) |color| config.background = color[0..7].*;
+    config.appearance.block_opacity = lua_tonumberx(L, 19, null);
     return config;
+}
+
+extern fn lua_tonumberx(*State, c_int, ?*c_int) f64;
+
+test "block opacity accepts transparent and fractional values" {
+    try std.testing.expectEqual(0.0, (try evaluate("rex4l.block_opacity=0", "init.lua")).appearance.block_opacity);
+    try std.testing.expectEqual(0.75, (try evaluate("rex4l.block_opacity=.75", "init.lua")).appearance.block_opacity);
+    try std.testing.expectError(error.InvalidLuaConfig, evaluate("rex4l.block_opacity=1.1", "init.lua"));
 }
 
 test "terminal background overrides only the theme background" {

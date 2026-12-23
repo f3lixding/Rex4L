@@ -26,7 +26,7 @@
 - [x] Less intrusive coloring for inactive border color
 - [x] Pane content does not fill the block
 - [x] Background configuration
-- [ ] Block opacity configuration
+- [x] Block opacity configuration
 - [ ] Application window corner radius
 - [ ] Customizable backgrounds (picture, opacity)
 - [ ] Static snapshots

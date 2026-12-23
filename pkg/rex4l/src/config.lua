@@ -130,6 +130,11 @@ init()
 assert(env.rex4l == preferences, 'set rex4l.theme instead of replacing rex4l')
 assert(preferences.theme == nil or type(preferences.theme) == 'string', 'rex4l.theme must be a string')
 
+local function opacity(value, name)
+  if value == nil then return 1 end
+  assert(type(value) == 'number' and value >= 0 and value <= 1, name .. ' must be between 0 and 1')
+  return value
+end
 local background = preferences.background
 assert(background == nil or (type(background) == 'string' and match(background, '^#%x%x%x%x%x%x$')), 'background must be #RRGGBB')
 local shell_mode = preferences.shell_mode
@@ -144,4 +149,5 @@ for _, entry in pairs(font) do entries[#entries + 1] = entry end
 local settings = table.concat(entries)
 assert(#settings <= 8192, 'font settings exceed 8192 bytes')
 return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings,
-  status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations, shell_mode, background
+  status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations, shell_mode, background,
+  opacity(preferences.block_opacity, 'block_opacity')

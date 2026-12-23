@@ -115,6 +115,7 @@ pub fn new(
     for (slots) |slot| {
         const child = slot.container.as(gtk.Widget);
         child.setOverflow(.hidden);
+        child.setOpacity(appearance.block_opacity);
         child.setVisible(0);
         self.fixed.put(child, 0, 0);
     }
