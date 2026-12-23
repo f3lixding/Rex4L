@@ -157,4 +157,5 @@ local settings = table.concat(entries)
 assert(#settings <= 8192, 'font settings exceed 8192 bytes')
 return preferences.theme, border.width, border.color, border.active_width, border.active_color, scroll_background, hidden, settings,
   status.position, status.thickness, status.font_size, status.accent, status.background, status.segment, status.css_file, decorations, shell_mode, background,
-  opacity(preferences.block_opacity, 'block_opacity'), radius, image, opacity(preferences.background_image_opacity, 'background_image_opacity'), shader
+  opacity(preferences.block_opacity, 'block_opacity'), radius, image, opacity(preferences.background_image_opacity, 'background_image_opacity'), shader,
+  opacity(preferences.block_background_opacity, 'block_background_opacity')

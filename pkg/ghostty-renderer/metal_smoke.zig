@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
     var host = try core.Host.init(alloc, "Menlo", "");
     defer host.deinit();
-    var pane = try core.Pane.init(&host, 2, 10.5);
+    var pane = try core.Pane.initWithOpacity(&host, 2, 10.5, 0.5);
     defer pane.deinit();
     var term = try core.Terminal.init(init.io, alloc, .{ .cols = 8, .rows = 3 });
     defer term.deinit(alloc);
@@ -20,6 +20,7 @@ pub fn main(init: std.process.Init) !void {
     const pixels = try pane.frame(&term, w, h, 0, 0, true);
     defer alloc.free(pixels);
     try std.testing.expectEqual(@as(usize, w) * h * 4, pixels.len);
+    try std.testing.expectEqual(128, pixels[pixels.len - 1]);
     // Ghostty converts the terminal's sRGB colors to the target's Display P3.
     const background = [4]u8{ 46, 75, 192, 255 };
     for (pixels[0..4], background) |got, expected| try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(expected)), @as(f32, @floatFromInt(got)), 2);

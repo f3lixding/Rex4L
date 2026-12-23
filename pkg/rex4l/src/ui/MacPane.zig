@@ -116,6 +116,7 @@ pub const Pane = struct {
     font_size: f64,
     host: *Host,
     baseline: f64,
+    background_opacity: f64,
     // GTK can retain old textures; only draw into this private backing store.
     backing: []u8 = &.{},
     layout: ?[4]u32 = null,
@@ -132,6 +133,10 @@ pub const Pane = struct {
     }
 
     pub fn init(host: *Host, scale: u16, points: f32) !Pane {
+        return initWithOpacity(host, scale, points, 1);
+    }
+
+    pub fn initWithOpacity(host: *Host, scale: u16, points: f32, background_opacity: f64) !Pane {
         const surface = cairo.Surface.imageCreate(.argb32, 1, 1);
         defer surface.destroy();
         const cr = cairo.Context.create(surface);
@@ -155,6 +160,7 @@ pub const Pane = struct {
             .alloc = host.arena.child_allocator,
             .cell = .{ @max(1, host.settings.adjust("cell-width", width)), cell_height },
             .font_size = size,
+            .background_opacity = background_opacity,
             .host = host,
             .baseline = num(layout.getBaseline()) / pango.SCALE + num(cell_height - height) / 2 - num(offset),
         };
@@ -164,6 +170,16 @@ pub const Pane = struct {
         self.alloc.free(self.backing);
         self.alloc.free(self.row_ids);
         self.state.deinit(self.alloc);
+    }
+
+    fn clearBackground(self: *const Pane, cr: *cairo.Context) void {
+        // Replace the clipped backing pixels, including alpha. Blending here
+        // would accumulate opacity and leave old glyphs behind on dirty rows.
+        const bg = self.state.colors.background;
+        cr.setOperator(.source);
+        cr.setSourceRgba(num(bg.r) / 255, num(bg.g) / 255, num(bg.b) / 255, self.background_opacity);
+        cr.paint();
+        cr.setOperator(.over);
     }
 
     pub fn frame(self: *Pane, terminal: *vt.Terminal, width: u32, height: u32, pad_x: u32, pad_y: u32, focused: bool) ![]u8 {
@@ -190,10 +206,7 @@ pub const Pane = struct {
         var fonts: [4]?*pango.FontDescription = @splat(null);
         defer for (fonts) |desc| if (desc) |d| d.free();
         const colors = self.state.colors;
-        if (full) {
-            rgb(cr, colors.background);
-            cr.paint();
-        }
+        if (full) self.clearBackground(cr);
         const cw = num(self.cell[0]);
         const ch = num(self.cell[1]);
         const settings = &self.host.settings;
@@ -218,10 +231,7 @@ pub const Pane = struct {
             defer cr.restore();
             cr.rectangle(0, top, num(width), ch);
             cr.clip();
-            if (!full) {
-                rgb(cr, colors.background);
-                cr.paint();
-            }
+            if (!full) self.clearBackground(cr);
             // Draw backgrounds before text so double-width glyphs can span two cells.
             for ([_]bool{ false, true }) |draw_text| {
                 for (0..row.len) |x| {
@@ -232,20 +242,21 @@ pub const Pane = struct {
                     const shape = if (self.state.cursor.viewport) |v| (if (v.x == x and v.y == y) cursor_style else null) else null;
                     const cc = colors.cursor orelse colors.foreground;
                     var fg = style.fg(.{ .default = colors.foreground, .palette = &colors.palette });
-                    var bg = style.bg(&cell.raw, &colors.palette) orelse colors.background;
+                    const explicit = style.bg(&cell.raw, &colors.palette);
+                    var bg = explicit orelse colors.background;
                     if (style.flags.inverse) std.mem.swap(vt.color.RGB, &fg, &bg);
-                    if (data.selection) |range| {
-                        if (x >= range[0] and x <= range[1]) {
-                            bg = if (self.selection_colors) |c| c[0] else colors.foreground;
-                            fg = if (self.selection_colors) |c| c[1] else colors.background;
-                        }
+                    const selected = if (data.selection) |range| x >= range[0] and x <= range[1] else false;
+                    if (selected) {
+                        bg = if (self.selection_colors) |c| c[0] else colors.foreground;
+                        fg = if (self.selection_colors) |c| c[1] else colors.background;
                     }
                     if (shape == .block) {
                         bg = cc;
                         fg = colors.background;
                     }
                     if (!draw_text) {
-                        if (std.meta.eql(bg, colors.background)) continue;
+                        // An explicit cell can have the same RGB as the default.
+                        if (explicit == null and !style.flags.inverse and !selected and shape != .block) continue;
                         rgb(cr, bg);
                         rect(cr, left, top, cw, ch);
                         continue;
@@ -355,6 +366,35 @@ test "native pane renders VT foreground and background into opaque BGRA" {
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 255, 255 }, pixels[0..4]);
 }
 
+test "only the implicit background is translucent, including after erasing a row" {
+    const alloc = std.testing.allocator;
+    var host = try Host.init(alloc, "Menlo", "");
+    defer host.deinit();
+    for ([_]f64{ 0, 0.5, 1 }, [_]u8{ 0, 128, 255 }) |opacity, alpha| {
+        var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 8, .rows = 3 });
+        defer emulator.deinit();
+        emulator.feed("\x1b]11;#202020\x07\x1b[48;2;32;32;32m \x1b[0;7m \x1b[0mX\x1b[2 q");
+        var pane = try Pane.initWithOpacity(&host, 1, 14, opacity);
+        defer pane.deinit();
+        const pixels = try pane.frame(emulator.terminal, 256, 128, 0, 0, true);
+        defer alloc.free(pixels);
+        const cw: usize = @intCast(pane.cell[0]);
+        for ([_]usize{ 0, 1, 3 }) |x| try std.testing.expectEqual(255, pixels[x * cw * 4 + 3]);
+        try std.testing.expectEqual(alpha, pixels[5 * cw * 4 + 3]);
+        try std.testing.expectEqual(alpha, pixels[pixels.len - 1]);
+        var ink: u8 = 0;
+        for (0..@intCast(pane.cell[1])) |y| {
+            for (2 * cw..3 * cw) |x| ink = @max(ink, pixels[(y * 256 + x) * 4 + 3]);
+        }
+        try std.testing.expectEqual(255, ink);
+        emulator.feed("\x1b[?25l\r\x1b[2K");
+        const cleared = try pane.frame(emulator.terminal, 256, 128, 0, 0, true);
+        defer alloc.free(cleared);
+        try std.testing.expectEqual(1, pane.rows_painted);
+        for (0..256 * 128) |i| try std.testing.expectEqual(alpha, cleared[4 * i + 3]);
+    }
+}
+
 test "copy viewport preserves styled pixels and block cursor, independent of live output" {
     const alloc = std.testing.allocator;
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 16, .rows = 3 });
@@ -362,7 +402,7 @@ test "copy viewport preserves styled pixels and block cursor, independent of liv
     emulator.feed("history\r\n\x1b[1;3;38;2;0;221;128;44mstyled 界\x1b[0m\r\nsecond\r\nlast");
     var host = try Host.init(alloc, "Menlo", "adjust-cell-width=-15%");
     defer host.deinit();
-    var pane = try Pane.init(&host, 2, 10.5);
+    var pane = try Pane.initWithOpacity(&host, 2, 10.5, 0.5);
     defer pane.deinit();
     const before = try pane.frame(emulator.terminal, 400, 160, 8, 4, true);
     defer alloc.free(before);
@@ -391,7 +431,7 @@ test "copy viewport preserves styled pixels and block cursor, independent of liv
     pane.setCopyMode(null, null);
     const after = try pane.frame(emulator.terminal, 400, 160, 8, 4, true);
     defer alloc.free(after);
-    var reference = try Pane.init(&host, 2, 10.5);
+    var reference = try Pane.initWithOpacity(&host, 2, 10.5, 0.5);
     defer reference.deinit();
     const live = try reference.frame(emulator.terminal, 400, 160, 8, 4, true);
     defer alloc.free(live);

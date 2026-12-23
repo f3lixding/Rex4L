@@ -65,6 +65,9 @@ pub const Pane = struct {
     renderer: r.Renderer,
     mutex: std.Io.Mutex = .init,
     pub fn init(host: *Host, scale: u16, points: f32) !Pane {
+        return initWithOpacity(host, scale, points, 1);
+    }
+    pub fn initWithOpacity(host: *Host, scale: u16, points: f32, background_opacity: f64) !Pane {
         const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
         defer if (metal) pool.deinit();
         var fc = try font.SharedGridSet.DerivedConfig.init(host.alloc, &host.config);
@@ -73,6 +76,8 @@ pub const Pane = struct {
         errdefer host.grids.deref(key);
         var config = try r.Renderer.DerivedConfig.init(host.alloc, &host.config);
         errdefer config.deinit();
+        config.background_opacity = background_opacity;
+        config.background_opacity_cells = false;
         const renderer = try r.Renderer.init(host.alloc, .{ .config = config, .device = host.device, .font_grid = grid, .size = .{ .screen = .{ .width = 1, .height = 1 }, .cell = .{ .width = grid.metrics.cell_width, .height = grid.metrics.cell_height }, .padding = .{} } });
         return .{ .host = host, .key = key, .renderer = renderer };
     }

@@ -54,6 +54,7 @@ pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
 scroll_remainder: f64 = 0,
 cursor_shader: CursorShader.Effect = .off,
+block_background_opacity: f64 = 1,
 font_size: f32,
 run_ctx: RunCtx,
 session_id: []const u8,
@@ -261,7 +262,7 @@ pub fn cellSize(self: *Self, scale: c_int) ![2]c_int {
     if (self.pane_scale != scale) {
         const gtk_context = releaseGtkContext();
         defer if (gtk_context) |ctx| ctx.makeCurrent();
-        const next = try vt.Pane.init(&gpu.?, @intCast(scale), self.font_size);
+        const next = try vt.Pane.initWithOpacity(&gpu.?, @intCast(scale), self.font_size, self.block_background_opacity);
         self.discardDrawing();
         if (self.pane) |*old| old.deinit();
         self.pane = next;

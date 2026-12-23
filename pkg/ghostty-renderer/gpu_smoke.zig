@@ -7,7 +7,7 @@ pub fn main(init: std.process.Init) !void {
     const alloc = init.gpa;
     var host = try core.Host.init(alloc, "", "adjust-cell-width=1\x00font-feature=ss01");
     defer host.deinit();
-    var pane = try core.Pane.init(&host, 1, 11);
+    var pane = try core.Pane.initWithOpacity(&host, 1, 11, 0.5);
     defer pane.deinit();
     var term = try core.Terminal.init(init.io, alloc, .{ .cols = 8, .rows = 3 });
     defer term.deinit(alloc);
@@ -21,6 +21,7 @@ pub fn main(init: std.process.Init) !void {
     const h = cell.height * 3;
     const pixels = try pane.frame(&term, w, h, 0, 0, true);
     defer alloc.free(pixels);
+    try std.testing.expectEqual(128, pixels[3]);
     const upper_left = ((h - 1) * w) * 4;
     try std.testing.expectEqualSlices(u8, &.{ 208, 64, 32, 255 }, pixels[upper_left..][0..4]);
     for ([_][2]usize{ .{ 0, 1 }, .{ 1, 2 }, .{ 2, 4 } }) |span| {

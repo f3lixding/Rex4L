@@ -224,8 +224,8 @@ if rex4l then
     rex4l.window_corner_radius = 12 -- undecorated windows only, 0–256 logical px (default 0)
     rex4l.background_image = "art.png" -- absolute or relative to init.lua, cropped to cover
     rex4l.background_image_opacity = 0.7 -- over scroll background (0–1, default 1)
-    -- Lower block_opacity below 1 to see the picture through panes.
-    rex4l.block_opacity = 0.95 -- entire pane including text, not borders (0–1, default 1)
+    rex4l.block_background_opacity = 0.5 -- only the terminal's default background
+    rex4l.block_opacity = 1.0 -- entire pane including text, not borders
     rex4l.background = "#fff8dc" -- optional terminal theme override, independent of the scroll area
     rex4l.set_scroll_background("#17191f") -- space behind scrolling columns
     rex4l.set_border {
@@ -236,6 +236,8 @@ if rex4l then
     }
 end
 ```
+
+All opacity settings range from 0 (transparent) to 1 (opaque, the default). To reveal the wallpaper without fading text, lower `block_background_opacity` and leave `block_opacity` at 1. Explicit terminal background colors, inverse cells, selections and the cursor keep their normal opacity. `block_opacity` applies on top of the rendered pane, so lowering both settings compounds the transparency.
 
 The example shows the default borders. `active_` settings apply to the focused block. All border options are optional. Widths are whole pixels from 1 to 32, and colors use `#RRGGBB`.
 

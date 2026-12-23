@@ -26,6 +26,7 @@ pub const Appearance = struct {
     image_len: usize = 0,
     image_opacity: f64 = 1,
     block_opacity: f64 = 1,
+    block_background_opacity: f64 = 1,
     border: Border = .{},
     scroll_background: [7]u8 = "#17191f".*,
 };
@@ -92,7 +93,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (luaL_loadbufferx(L, bootstrap, bootstrap.len, "@rex4l/config.lua", "t") != 0) return error.InvalidBootstrap;
     _ = lua_pushlstring(L, source.ptr, source.len);
     _ = lua_pushlstring(L, path.ptr, path.len);
-    const result_count = 23;
+    const result_count = 24;
     if (lua_checkstack(L, result_count) == 0) return error.OutOfMemory;
     if (lua_pcallk(L, 2, result_count, 0, 0, null) != 0) {
         if (!@import("builtin").is_test) if (lua_tolstring(L, -1, null)) |msg| std.log.warn("Lua: {s}", .{msg});
@@ -150,7 +151,21 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (lua_tolstring(L, 23, &len)) |name| {
         config.appearance.cursor_shader = std.meta.stringToEnum(@TypeOf(config.appearance.cursor_shader), name[0..len]) orelse return error.InvalidLuaConfig;
     }
+    config.appearance.block_background_opacity = lua_tonumberx(L, 24, null);
     return config;
+}
+
+test "block background opacity is independent of whole-pane and image opacity" {
+    try std.testing.expectEqual(1.0, (try evaluate("", "init.lua")).appearance.block_background_opacity);
+    const a = (try evaluate("rex4l.block_background_opacity=.5; rex4l.block_opacity=.9; rex4l.background_image_opacity=.2", "init.lua")).appearance;
+    try std.testing.expectEqual(0.5, a.block_background_opacity);
+    try std.testing.expectEqual(0.9, a.block_opacity);
+    try std.testing.expectEqual(0.2, a.image_opacity);
+    try std.testing.expectEqual(0.0, (try evaluate("rex4l.block_background_opacity=0", "init.lua")).appearance.block_background_opacity);
+    for ([_][]const u8{ "-0.1", "1.1", "false", "'0.5'" }) |value| {
+        var buf: [64]u8 = undefined;
+        try std.testing.expectError(error.InvalidLuaConfig, evaluate(try std.fmt.bufPrint(&buf, "rex4l.block_background_opacity={s}", .{value}), "init.lua"));
+    }
 }
 
 test "cursor shader presets" {

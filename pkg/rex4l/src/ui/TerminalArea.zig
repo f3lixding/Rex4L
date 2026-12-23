@@ -163,6 +163,7 @@ pub fn detachViews(self: *Self) void {
 pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     self.slots[index].view = view;
     view.cursor_shader = self.appearance.cursor_shader;
+    view.block_background_opacity = self.appearance.block_background_opacity;
     const widget = view.asWidget();
     widget.setVexpand(1);
     _ = gobject.Object.signals.notify.connect(widget, *Self, onFocus, self, .{ .detail = "has-focus" });
