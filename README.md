@@ -217,9 +217,9 @@ In scrolling view, **Shift+wheel** moves between columns even when an app captur
 
 Press your Rex leader (default **Ctrl+B**), release it, then press:
 
-- **u** — toggle between tiled and scrolling views with an animated transition.
+- **Ctrl+U** — toggle between tiled and scrolling views with an animated transition.
 - **h / j / k / l** — focus left / down / up / right. If a pane is zoomed, navigation restores the layout first, even at an edge. In scrolling view, left/right follow column order and up/down follow the original tiled neighbors.
-- **y** — center the focused block in scrolling view.
+- **Ctrl+Y** — center the focused block in scrolling view.
 
 Explicit key bindings take precedence. The command palette also offers **Toggle Scrolling View**.
 

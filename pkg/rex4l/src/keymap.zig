@@ -64,14 +64,20 @@ pub const Matcher = struct {
             self.* = .{ .mode = "tmux", .once = true };
             return .consumed;
         }
-        if (!leader or chord.ctrl) return .pass;
+        if (!leader) return .pass;
+        if (chord.ctrl) {
+            if (chord.shift or chord.key != .character) return .pass;
+            return .{ .command = switch (chord.key.character) {
+                'u' => .{ .layout_cycle = .next },
+                'y' => .layout_center,
+                else => return .pass,
+            } };
+        }
         if (codepoint == ':') return .{ .command = .palette_open };
         if (chord.shift) return .pass;
         return .{ .command = switch (codepoint) {
             's' => .session_pick,
             'w' => .window_pick,
-            'u' => .{ .layout_cycle = .next },
-            'y' => .layout_center,
             'h' => .{ .pane_focus = .left },
             'j' => .{ .pane_focus = .down },
             'k' => .{ .pane_focus = .up },
@@ -485,13 +491,18 @@ test "leader defaults are one-shot and respect explicit overrides" {
     const leader = Chord.parse("ctrl+b").?;
     const expected = [_]commands.Command{ .session_pick, .window_pick, .{ .layout_cycle = .next }, .layout_center, .{ .pane_focus = .left }, .{ .pane_focus = .down }, .{ .pane_focus = .up }, .{ .pane_focus = .right } };
     for ("swuyhjkl", expected) |key, cmd| {
-        const chord = Chord.parse(&.{key}).?;
+        var chord = Chord.parse(&.{key}).?;
+        if (key == 'u' or key == 'y') {
+            try std.testing.expect(matcher.pressKey(&.{}, leader, 'b') == .consumed);
+            try std.testing.expect(matcher.pressKey(&.{}, chord, key) == .pass);
+            chord.ctrl = true;
+        }
         try std.testing.expect(matcher.pressKey(&.{}, chord, key) == .pass);
         try std.testing.expect(matcher.pressKey(&.{}, leader, 'b') == .consumed);
         try std.testing.expect(std.meta.eql(cmd, matcher.pressKey(&.{}, chord, key).command));
         try std.testing.expectEqualStrings("", matcher.mode);
     }
-    const u = Chord.parse("u").?;
+    const u = Chord.parse("ctrl+u").?;
     const override = Binding{ .mode = "tmux", .keys = &.{u}, .command = .session_new, .once = false };
     matcher = .{ .mode = "tmux", .once = true };
     try std.testing.expect(matcher.pressKey(&.{override}, u, 'u').command == .session_new);
