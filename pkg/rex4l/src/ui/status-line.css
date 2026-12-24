@@ -1,3 +1,12 @@
+.rex-pane-hint {
+    background: #ffdf70;
+    color: #201a0a;
+    border: 1px solid #392f12;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font: bold 20px monospace;
+}
+
 /* Scope the shared theme so terminal content and other dialogs are unaffected. */
 .rex-status-line, .rex-status-list, .rex-status-list list,
 .rex-prompt, .rex-session-picker, .rex-copy-mode {

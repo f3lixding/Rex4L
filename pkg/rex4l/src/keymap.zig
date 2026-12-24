@@ -76,6 +76,7 @@ pub const Matcher = struct {
         if (codepoint == ':') return .{ .command = .palette_open };
         if (chord.shift) return .pass;
         return .{ .command = switch (codepoint) {
+            'q' => .pane_pick,
             's' => .session_pick,
             'w' => .window_pick,
             'h' => .{ .pane_focus = .left },
@@ -303,6 +304,7 @@ fn action(b: Wire.Binding) ?commands.Command {
     if (eql(u8, a, "client.session_picker.toggle")) return .session_picker_toggle;
     if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;
     if (eql(u8, a, "session.rename")) return .prompt_session_rename;
+    if (eql(u8, a, "pane.pick")) return .pane_pick;
     if (eql(u8, a, "layout.center")) return .layout_center;
     if (eql(u8, a, "layout.toggle")) return .{ .layout_cycle = .next };
     if (eql(u8, a, "pane.focus_previous")) return .{ .pane_select = .previous };
@@ -489,8 +491,8 @@ test "remapping leader cancellation to Ctrl+X leaves Ctrl+C available for a user
 test "leader defaults are one-shot and respect explicit overrides" {
     var matcher: Matcher = .{};
     const leader = Chord.parse("ctrl+b").?;
-    const expected = [_]commands.Command{ .session_pick, .window_pick, .{ .layout_cycle = .next }, .layout_center, .{ .pane_focus = .left }, .{ .pane_focus = .down }, .{ .pane_focus = .up }, .{ .pane_focus = .right } };
-    for ("swuyhjkl", expected) |key, cmd| {
+    const expected = [_]commands.Command{ .pane_pick, .session_pick, .window_pick, .{ .layout_cycle = .next }, .layout_center, .{ .pane_focus = .left }, .{ .pane_focus = .down }, .{ .pane_focus = .up }, .{ .pane_focus = .right } };
+    for ("qswuyhjkl", expected) |key, cmd| {
         var chord = Chord.parse(&.{key}).?;
         if (key == 'u' or key == 'y') {
             try std.testing.expect(matcher.pressKey(&.{}, leader, 'b') == .consumed);

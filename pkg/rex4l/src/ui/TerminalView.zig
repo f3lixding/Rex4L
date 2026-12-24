@@ -637,6 +637,7 @@ pub fn handlePaneCommand(self: *Self, win: *MainWindow, cmd: commands.Command) !
 
     switch (cmd) {
         .layout_cycle => (win.terminal_area orelse return error.NotReady).toggleScrolling(),
+        .pane_pick => (win.terminal_area orelse return error.NotReady).pickPane(),
         .layout_center => (win.terminal_area orelse return error.NotReady).centerFocused(),
         .pane_resize, .layout_equalize => {
             const area = win.terminal_area orelse return error.NotReady;

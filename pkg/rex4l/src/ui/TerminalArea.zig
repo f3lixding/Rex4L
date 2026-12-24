@@ -9,6 +9,7 @@ const commands = @import("../command.zig");
 const TerminalView = @import("TerminalView.zig");
 const Self = @This();
 const Scrolling = @import("../layout/Scrolling.zig");
+const PaneHints = @import("PaneHints.zig");
 const Animation = @import("Animation.zig");
 const Window = @import("../model/Window.zig");
 
@@ -43,6 +44,7 @@ transitioning: bool = false,
 pointer_hidden: bool = false,
 column_scroll: f64 = 0,
 progress: f64 = 1,
+hints: ?PaneHints = null,
 
 const Frame = struct {
     content: PixelRect,
@@ -65,6 +67,7 @@ const Frame = struct {
 
 const Slot = struct {
     container: *gtk.Overlay,
+    hint: ?*gtk.Label = null,
     position: ?PixelRect = null,
     preview: ?PixelRect = null,
     from: Frame = std.mem.zeroes(Frame),
@@ -136,6 +139,11 @@ pub fn new(
     _ = gtk.EventControllerMotion.signals.enter.connect(motion, *Self, onPointerMotion, self, .{});
     widget.addController(motion.as(gtk.EventController));
 
+    const keys = gtk.EventControllerKey.new();
+    keys.as(gtk.EventController).setPropagationPhase(.capture);
+    _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, hintKey, self, .{});
+    widget.addController(keys.as(gtk.EventController));
+
     // Tie the area's lifetime to the widget and track viewport changes.
     widget.as(gobject.Object).setDataFull("rex4l-terminal-area", self, destroy);
     _ = gtk.DrawingArea.signals.resize.connect(base, *Self, onResize, self, .{});
@@ -178,6 +186,77 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     self.slots[index].container.setChild(widget);
     self.place(index);
     if (index == self.window.focus_index) _ = widget.grabFocus();
+}
+
+pub fn pickPane(self: *Self) void {
+    if (self.slots.len == 0) return;
+    self.hints = PaneHints.init(self.slots.len);
+    self.updateHints();
+}
+
+fn finishPick(self: *Self, index: ?usize) void {
+    self.hints = null;
+    for (self.slots) |slot| if (slot.hint) |label| label.as(gtk.Widget).setVisible(0);
+    const i = index orelse return;
+    const origin = self.slots[self.window.focus_index].view orelse return;
+    self.selectPane(.{ .session_id = origin.session_id, .block_id = origin.block_id }, i) catch |err| {
+        std.log.warn("pick pane: {s}", .{@errorName(err)});
+    };
+}
+
+fn hintKey(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
+    const hints = if (self.hints) |*h| h else return 0;
+    if (key == gdk.KEY_Shift_L or key == gdk.KEY_Shift_R) return 1;
+    if (key == gdk.KEY_BackSpace and hints.typed > 0) {
+        hints.typed -= 1;
+    } else if (!mods.control_mask and !mods.alt_mask and !mods.super_mask and !mods.meta_mask and key < 128 and std.ascii.isAlphabetic(@intCast(key))) {
+        hints.prefix[hints.typed] = std.ascii.toUpper(@intCast(key));
+        hints.typed += 1;
+    } else {
+        self.finishPick(null);
+        return 1;
+    }
+    self.updateHints();
+    return 1;
+}
+
+fn updateHints(self: *Self) void {
+    const hints = self.hints.?;
+    var matched = false;
+    for (self.slots, 0..) |*slot, i| {
+        var buf: PaneHints.Buffer = undefined;
+        const text = hints.remaining(i, &buf) orelse {
+            if (slot.hint) |label| label.as(gtk.Widget).setVisible(0);
+            continue;
+        };
+        if (text.len == 0) return self.finishPick(i);
+        matched = true;
+        // Siblings above the pane containers stay readable under transforms.
+        if (slot.hint == null) {
+            const widget = gtk.Label.new(null);
+            widget.as(gtk.Widget).setCanTarget(0);
+            widget.as(gtk.Widget).addCssClass("rex-pane-hint");
+            self.fixed.put(widget.as(gtk.Widget), 0, 0);
+            slot.hint = widget;
+        }
+        slot.hint.?.setText(text.ptr);
+        slot.hint.?.as(gtk.Widget).setVisible(1);
+    }
+    if (!matched) return self.finishPick(null);
+    self.positionHints();
+}
+
+fn positionHints(self: *Self) void {
+    for (self.slots) |slot| {
+        const label = (slot.hint orelse continue).as(gtk.Widget);
+        if (label.getVisible() == 0) continue;
+        const r = slot.from.interpolate(slot.goal, self.progress).content;
+        var w: c_int = undefined;
+        var h: c_int = undefined;
+        label.measure(.horizontal, -1, null, &w, null, null);
+        label.measure(.vertical, -1, null, &h, null, null);
+        self.fixed.move(label, @floatFromInt(r.x + @divTrunc(r.width - w, 2)), @floatFromInt(r.y + @divTrunc(r.height - h, 2)));
+    }
 }
 
 pub fn hidePointer(self: *Self) void {
@@ -229,6 +308,7 @@ fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) c
         const pane = slot.view orelse continue;
         if (pane.asWidget() == widget) break pane;
     } else return 0;
+    if (self.hints != null) return 1;
     const horizontal = @abs(dx) > @abs(dy);
     const smooth = scroll.getUnit() == .surface;
     if (!mods.shift_mask and view.wantsWheel(horizontal)) {
@@ -269,6 +349,7 @@ fn onPanePressed(click: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self
     for (self.slots, 0..) |slot, index| {
         const view = slot.view orelse continue;
         if (view.asWidget() != widget) continue;
+        if (self.hints != null) return self.finishPick(index);
         const button = click.as(gtk.GestureSingle).getCurrentButton();
         if (button == gdk.BUTTON_PRIMARY and widget.grabFocus() != 0) self.focus(index);
         view.pressMouse(button, .{ x, y }, click.as(gtk.EventController).getCurrentEventState());
@@ -514,6 +595,7 @@ fn tick(_: *gtk.Widget, clock: *gdk.FrameClock, data: ?*anyopaque) callconv(.c) 
 }
 
 fn present(self: *Self) void {
+    if (self.hints != null) self.positionHints();
     for (0..self.slots.len) |i| self.place(i);
     // A transformed pane can leave newly exposed pixels out of GTK's damage
     // region. Rebuild the full Cairo background on layout frames, including
@@ -590,6 +672,30 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     self.window.unref();
     self.alloc.free(self.slots);
     self.alloc.destroy(self);
+}
+
+test "pane hints consume letters, filter, backtrack and cancel" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const fixed = gtk.Fixed.new();
+    _ = fixed.as(gobject.Object).refSink();
+    defer fixed.as(gobject.Object).unref();
+    const keys = gtk.EventControllerKey.new();
+    defer keys.as(gobject.Object).unref();
+    var slots: [27]Slot = @splat(.{ .container = undefined });
+    var area: Self = undefined;
+    area.fixed = fixed;
+    area.slots = &slots;
+    area.progress = 1;
+    area.pickPane();
+    const first = slots[0].hint.?.as(gtk.Widget);
+    try std.testing.expectEqual(1, hintKey(keys, 's', 0, .{}, &area));
+    try std.testing.expect(first.getVisible() == 0);
+    try std.testing.expectEqualStrings("A", std.mem.span(slots[26].hint.?.getText()));
+    try std.testing.expectEqual(1, hintKey(keys, gdk.KEY_BackSpace, 0, .{}, &area));
+    try std.testing.expect(first.getVisible() != 0);
+    try std.testing.expectEqual(1, hintKey(keys, gdk.KEY_Escape, 0, .{}, &area));
+    try std.testing.expect(first.getVisible() == 0);
+    try std.testing.expectEqual(0, hintKey(keys, 'a', 0, .{}, &area));
 }
 
 test "outer borders stay inside and odd and even dividers occupy one band" {
@@ -719,8 +825,12 @@ pub fn navigate(self: *Self, ctx: commands.Context, cmd: commands.Command) !void
         origin.other_block_id = panes[index].id;
         return self.run_ctx.dispatch(origin, cmd);
     }
+    try self.selectPane(ctx, index);
+}
+
+fn selectPane(self: *Self, ctx: commands.Context, index: usize) !void {
     const target = self.slots[index].view orelse return;
-    try self.run_ctx.dispatch(ctx, .{ .pane_select = .{ .id = panes[index].id } });
+    try self.run_ctx.dispatch(ctx, .{ .pane_select = .{ .id = target.block_id } });
     self.focus(index);
     _ = target.asWidget().grabFocus();
 }
