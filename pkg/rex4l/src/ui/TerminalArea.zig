@@ -191,11 +191,26 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
 pub fn pickPane(self: *Self) void {
     if (self.slots.len == 0) return;
     self.hints = PaneHints.init(self.slots.len);
+    if (self.overview()) {
+        self.layout(true, false);
+        self.transitioning = self.tick_id != 0;
+    }
     self.updateHints();
 }
 
+fn overview(self: *const Self) bool {
+    return self.hints != null and self.window.scrolling.enabled and !self.window.zoomed;
+}
+
 fn finishPick(self: *Self, index: ?usize) void {
+    const restore = self.overview();
     self.hints = null;
+    // Retarget from the current animation frame even on cancellation, a
+    // failed dispatch, or picking the already-focused pane.
+    if (restore) {
+        self.layout(true, false);
+        self.transitioning = self.tick_id != 0;
+    }
     for (self.slots) |slot| if (slot.hint) |label| label.as(gtk.Widget).setVisible(0);
     const i = index orelse return;
     const origin = self.slots[self.window.focus_index].view orelse return;
@@ -522,6 +537,37 @@ fn stripRect(self: *Self, col: Scrolling.Column, t: c_int) PixelRect {
     return .{ .x = col.x - self.window.scrolling.offset + pad + t, .y = t, .width = @max(0, col.width - band - t), .height = @max(0, self.height - 2 * t) };
 }
 
+// Fit the strip's content at a uniform scale and keep borders at screen
+// resolution. Work in visual column order without changing the saved scroll.
+fn layoutOverview(self: *Self) void {
+    const b = self.appearance.border;
+    const band = b.inset();
+    const n: c_int = @intCast(self.slots.len);
+    const gap = @min(16, @divTrunc(self.width, 5 * (n + 1)));
+    var total: c_int = 0;
+    for (self.slots) |slot| total += slot.goal.content.width;
+    const available = @max(0, self.width - gap * (n + 1) - 2 * band * n);
+    const scale = @min(0.85, @as(f64, @floatFromInt(available)) / @as(f64, @floatFromInt(@max(1, total))));
+    const height = scaled(@max(0, self.height - 2 * band), scale);
+    const span = scaled(total, scale) + 2 * band * n + gap * (n - 1);
+    var x = @divTrunc(self.width - span, 2) + band;
+    var consumed: c_int = 0;
+    for (self.window.scrolling.columns) |col| {
+        if (col.index >= self.slots.len) continue;
+        const frame = &self.slots[col.index].goal;
+        const left = scaled(consumed, scale);
+        consumed += frame.content.width;
+        const width = scaled(consumed, scale) - left;
+        const rect = PixelRect{ .x = x + left, .y = @divTrunc(self.height - height, 2), .width = width, .height = height };
+        frame.* = .{ .content = rect, .normal = rect, .active = rect };
+        x += 2 * band + gap;
+    }
+}
+
+fn scaled(value: c_int, scale: f64) c_int {
+    return @intFromFloat(@round(@as(f64, @floatFromInt(value)) * scale));
+}
+
 fn layout(self: *Self, animate: bool, center: bool) void {
     const b = self.appearance.border;
     for (self.slots) |*slot| slot.from = slot.from.interpolate(slot.goal, self.progress);
@@ -538,6 +584,7 @@ fn layout(self: *Self, animate: bool, center: bool) void {
                 .active = self.stripRect(col, b.active_width),
             };
         }
+        if (self.overview()) self.layoutOverview();
     } else {
         for (self.slots, self.window.visible()) |*slot, block| {
             const rect = pixels(block.rect, self.width, self.height);
@@ -622,7 +669,10 @@ fn place(self: *Self, index: usize) void {
     const widget = slot.container.as(gtk.Widget);
     // Keep the last allocation through the transition, including reversals.
     // Transform its cached render node instead of measuring each pane per tick.
-    if (self.progress < 1 and visible and slot.position != null and slot.position.?.width > 0 and slot.position.?.height > 0) {
+    // The settled overview is still a preview: keep full-size allocations
+    // and live textures, including panes normally outside the warm margin.
+    const previewing = self.progress < 1 or self.overview();
+    if (previewing and visible and slot.position != null and slot.position.?.width > 0 and slot.position.?.height > 0) {
         const allocated = slot.position.?;
         if (!std.meta.eql(slot.preview orelse allocated, r)) {
             const translation = gsk.Transform.translate(null, &.{ .f_x = @floatFromInt(r.x), .f_y = @floatFromInt(r.y) });
@@ -647,7 +697,7 @@ fn place(self: *Self, index: usize) void {
     const goal = slot.goal.content;
     view.setRendering((r.x < self.width + margin and r.x + width > -margin) or (goal.x < self.width and goal.x + goal.width > 0));
     // Only move/scale the last texture. Never reflow the PTY per tick.
-    if (self.progress < 1) return;
+    if (previewing) return;
     view.setViewport(width, height, self.scale);
     if (!visible) return;
     const cell = view.cellSize(self.scale) catch return;
@@ -683,6 +733,9 @@ test "pane hints consume letters, filter, backtrack and cancel" {
     defer keys.as(gobject.Object).unref();
     var slots: [27]Slot = @splat(.{ .container = undefined });
     var area: Self = undefined;
+    var model: Window = undefined;
+    model.scrolling.enabled = false;
+    area.window = &model;
     area.fixed = fixed;
     area.slots = &slots;
     area.progress = 1;
@@ -833,6 +886,62 @@ fn selectPane(self: *Self, ctx: commands.Context, index: usize) !void {
     try self.run_ctx.dispatch(ctx, .{ .pane_select = .{ .id = target.block_id } });
     self.focus(index);
     _ = target.asWidget().grabFocus();
+}
+
+test "scrolling hints fit reordered columns and retain the offscreen pane's full viewport" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    const rect = [4]f64{ 0, 0, 1, 1 };
+    const model = try Window.create(alloc, "s", "w", .{
+        .window_id = "w",
+        .layers = &.{.{
+            .layout = .{ .rect = rect, .split = &.{
+                .direction = .horizontal,
+                .ratio = 0.5,
+                .before = .{ .rect = rect, .block_id = "a" },
+                .after = .{ .rect = rect, .block_id = "b" },
+            } },
+            .blocks = &.{
+                .{ .block_id = "a", .creator_name = "com.superlogical.terminal" },
+                .{ .block_id = "b", .creator_name = "com.superlogical.terminal" },
+            },
+        }},
+    });
+    defer model.unref();
+    const area = try Self.new(alloc, undefined, &.{}, model);
+    const window = gtk.Window.new();
+    defer window.destroy();
+    window.setChild(area.asWidget());
+    model.scrolling.enabled = true;
+    std.mem.swap(Scrolling.Column, &model.scrolling.columns[0], &model.scrolling.columns[1]);
+    model.scrolling.column(1).fraction = 2;
+    area.setSize(1000, 600);
+    const offset = model.scrolling.offset;
+    const slot = &area.slots[1];
+    const original = slot.goal.content;
+    slot.position = original;
+    var view: TerminalView = undefined;
+    view.viewport = .{ original.width, original.height, 1 };
+    view.rendering = false;
+    view.selected = false;
+    view.trace_frames = false;
+    slot.view = &view;
+    area.pickPane();
+    try std.testing.expect(area.transitioning and area.progress == 0);
+    area.layout(false, false);
+    const left = slot.goal.content;
+    const right = area.slots[0].goal.content;
+    try std.testing.expect(left.x > 0 and left.x + left.width < right.x);
+    try std.testing.expect(right.x + right.width < area.width and left.height < original.height);
+    try std.testing.expect(view.rendering);
+    try std.testing.expectEqual(left, slot.preview.?);
+    try std.testing.expectEqual(original, slot.position.?);
+    try std.testing.expectEqual(original.width, view.viewport[0]);
+    area.finishPick(null);
+    try std.testing.expect(area.transitioning);
+    try std.testing.expectEqual(original, slot.goal.content);
+    try std.testing.expectEqual(offset, model.scrolling.offset);
+    slot.view = null;
 }
 
 test "zoom fills the same area in scrolling and tiled views without resizing the column" {
