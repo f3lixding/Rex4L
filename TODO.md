@@ -24,6 +24,7 @@
 - [ ] Possibility of command chaining
 
 ## Displays
+- [ ] Undesired visual change during visual mode
 - [ ] Static snapshots
 
 ## Session picker
