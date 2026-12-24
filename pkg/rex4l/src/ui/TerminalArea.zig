@@ -193,13 +193,21 @@ fn restorePointer(self: *Self) void {
     self.pointer_hidden = false;
 }
 
-fn onPointerMotion(_: *gtk.EventControllerMotion, x: f64, y: f64, self: *Self) callconv(.c) void {
+fn onPointerMotion(motion: *gtk.EventControllerMotion, x: f64, y: f64, self: *Self) callconv(.c) void {
+    self.updatePointer(x, y, motion.as(gtk.EventController).getCurrentEventTime());
+}
+
+fn updatePointer(self: *Self, x: f64, y: f64, time: u32) void {
+    const moved = x != self.pointer[0] or y != self.pointer[1];
+    // GTK synthesizes motion with GDK_CURRENT_TIME after layout changes.
+    // Keep the new local coordinates for wheel targeting without unhiding.
     self.pointer = .{ x, y };
-    self.restorePointer();
+    if (moved and time != gdk.CURRENT_TIME) self.restorePointer();
 }
 
 fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) callconv(.c) c_int {
-    self.restorePointer();
+    // Trackpad momentum can continue after typing starts. Scrolling alone
+    // does not indicate that the pointer moved.
     const controller = scroll.as(gtk.EventController);
     const mods = controller.getCurrentEventState();
     if (mods.super_mask or mods.meta_mask) return 0;
@@ -585,11 +593,12 @@ test "outer borders stay inside and odd and even dividers occupy one band" {
     }
 }
 
-test "typing hides the area pointer until motion restores the inherited cursor" {
+test "typing keeps the pointer hidden across layout motion, duplicate motion and scrolling" {
     if (gtk.initCheck() == 0) return error.SkipZigTest;
     var area: Self = undefined;
     area.widget = gtk.Overlay.new();
     area.pointer_hidden = false;
+    area.pointer = .{ 10, 20 };
     const widget = area.asWidget();
     _ = widget.as(gobject.Object).refSink();
     defer widget.as(gobject.Object).unref();
@@ -598,7 +607,18 @@ test "typing hides the area pointer until motion restores the inherited cursor" 
     area.hidePointer();
     area.hidePointer();
     try std.testing.expectEqualStrings("none", std.mem.span(widget.getCursor().?.getName().?));
-    onPointerMotion(motion, 10, 20, &area);
+    // No current GDK event: same timestamp as a synthetic layout motion.
+    onPointerMotion(motion, 10, 25, &area);
+    try std.testing.expectEqual([2]f64{ 10, 25 }, area.pointer);
+    try std.testing.expect(area.pointer_hidden);
+    area.updatePointer(10, 25, 100);
+    try std.testing.expect(area.pointer_hidden);
+    const scroll = gtk.EventControllerScroll.new(.{ .vertical = true });
+    defer scroll.as(gobject.Object).unref();
+    _ = onScroll(scroll, 0, 0.1, &area);
+    try std.testing.expect(area.pointer_hidden);
+    area.updatePointer(10.5, 25, 101);
+    try std.testing.expect(!area.pointer_hidden);
     try std.testing.expect(widget.getCursor() == null);
 }
 
