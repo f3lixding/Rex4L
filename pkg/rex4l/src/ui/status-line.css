@@ -131,10 +131,10 @@
     border-radius: 4px;
     font-size: 12px;
 }
-.rex-copy-mode entry {
+.rex-copy-mode .copy-search {
     background: @rex_raised;
     color: @rex_ink;
-    caret-color: @rex_gold;
+    padding: 2px 4px;
     font-family: monospace;
     border: 1px solid @rex_gold;
 }

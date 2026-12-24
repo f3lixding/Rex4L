@@ -4,16 +4,17 @@ const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
 const gobject = @import("gobject");
-const View = @import("TerminalView.zig");
+const chordFromKey = @import("Shortcuts.zig").chordFromKey;
 const Viewport = @import("CopyViewport.zig");
 const keymap = @import("../keymap.zig");
 const Emulator = @import("../terminal/Emulator.zig");
 const Self = @This();
 
 viewport: Viewport,
-view: ?*View = null,
+arena: std.heap.ArenaAllocator,
 hud: *gtk.Widget,
-prompt: *gtk.Entry,
+prompt: *gtk.Label,
+input: std.ArrayList(u8) = .empty,
 title: *gtk.Label,
 searching: ?struct {
     backward: bool,
@@ -29,50 +30,44 @@ bindings: []const keymap.Binding,
 matcher: keymap.Matcher = .{ .mode = "copy" },
 alloc: std.mem.Allocator,
 
-pub fn init(a: std.mem.Allocator, panel: *gtk.Box, emulator: *const Emulator, bindings: []const keymap.Binding, accent: [7]u8) !Self {
-    // The palette can open this modal even when client.keymap failed. Do
-    // not capture the keyboard if the server supplied no way to leave.
+pub fn init(panel: *gtk.Overlay, emulator: *const Emulator, bindings: []const keymap.Binding, accent: [7]u8) !Self {
+    // The palette can enter copy mode even when client.keymap failed.
     for (bindings) |binding| {
         if (binding.command != .copy_mode_action) continue;
         const action = binding.command.copy_mode_action;
         if (action == .exit or action == .copy) break;
     } else return error.MissingCopyModeExitBinding;
-    const viewport = try Viewport.init(a, emulator, accent);
+    var arena = std.heap.ArenaAllocator.init(emulator.alloc);
+    errdefer arena.deinit();
+    const viewport = try Viewport.init(arena.allocator(), emulator, accent);
     const box = gtk.Box.new(.vertical, 0);
     const hud = box.as(gtk.Widget);
     hud.addCssClass("rex-copy-mode");
-    hud.setFocusable(1);
+    // The pane may be unparented before TerminalView is finalized.
+    _ = hud.as(gobject.Object).refSink();
+    hud.setCanTarget(0);
+    hud.setFocusable(0);
     hud.setHalign(.end);
     const title = gtk.Label.new("Copy mode");
     title.as(gtk.Widget).addCssClass("dialog-title");
     box.append(title.as(gtk.Widget));
-    const prompt = gtk.Entry.new();
+    const prompt = gtk.Label.new(null);
+    prompt.setEllipsize(.start);
+    prompt.setMaxWidthChars(40);
+    prompt.as(gtk.Widget).addCssClass("copy-search");
     prompt.as(gtk.Widget).setVisible(0);
     box.append(prompt.as(gtk.Widget));
-    panel.append(hud);
-    panel.as(gtk.Widget).setValign(.fill);
-    hud.setVexpand(1);
-    var self = Self{ .viewport = viewport, .hud = hud, .prompt = prompt, .title = title, .bindings = bindings, .alloc = emulator.alloc };
+    panel.addOverlay(hud);
+    var self = Self{ .arena = arena, .viewport = viewport, .hud = hud, .prompt = prompt, .title = title, .bindings = bindings, .alloc = emulator.alloc };
     self.position();
     return self;
 }
 
-pub fn attach(self: *Self, view: *View) void {
-    // A session refresh can unparent the surface while the overlay is open.
-    _ = view.asWidget().as(gobject.Object).ref();
-    self.view = view;
-    view.setCopyViewport(&self.viewport);
-}
-
-pub fn detach(self: *Self) void {
-    const view = self.view orelse return;
-    self.view = null;
-    view.setCopyViewport(null);
-    view.asWidget().as(gobject.Object).unref();
-}
-
 pub fn deinit(self: *Self) void {
-    self.detach();
+    if (self.hud.getParent()) |parent| gobject.ext.cast(gtk.Overlay, parent).?.removeOverlay(self.hud);
+    self.hud.as(gobject.Object).unref();
+    self.arena.deinit();
+    self.input.deinit(self.alloc);
     self.viewport.deinit();
     self.alloc.free(self.query);
 }
@@ -86,7 +81,6 @@ fn refresh(self: *Self, match_end: ?usize) !void {
     try self.viewport.update(match_end);
     self.position();
     self.updateTitle();
-    if (self.view) |view| view.setCopyViewport(&self.viewport);
 }
 
 fn updateTitle(self: *Self) void {
@@ -121,10 +115,17 @@ fn search(self: *Self, backward: bool, count: usize) !void {
     if (end == null) self.title.setText("No match");
 }
 
-pub const Result = enum { pass, handled, copy_exit, copy_keep, exit };
+fn updatePrompt(self: *Self) !void {
+    const prefix: u8 = if (self.searching.?.backward) '?' else '/';
+    const text = try std.fmt.allocPrintSentinel(self.alloc, "{c} {s}▏", .{ prefix, self.input.items }, 0);
+    defer self.alloc.free(text);
+    self.prompt.setText(text.ptr);
+}
+
+pub const Result = enum { handled, copy_exit, copy_keep, exit };
 
 pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
-    var chord = View.chordFromKey(key, mods) orelse return if (self.searching != null) .pass else .handled;
+    var chord = chordFromKey(key, mods) orelse return .handled;
     if (chord.key == .character and chord.shift) {
         const cp = chord.key.character;
         if (cp >= 'A' and cp <= 'Z') chord.key.character += 'a' - 'A' else chord.shift = false;
@@ -137,14 +138,22 @@ pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
                 var probe = self.matcher;
                 const result = probe.press(self.bindings, chord);
                 if (result == .command and result.command.copy_mode_action == .exit) return .exit;
+                if (key == gdk.KEY_u) self.input.clearRetainingCapacity();
+            } else if (key == gdk.KEY_BackSpace) {
+                // Remove one complete UTF-8 codepoint.
+                while (self.input.pop()) |byte| if (byte & 0xc0 != 0x80) break;
+            } else if (!chord.super and chord.key == .character) {
+                var bytes: [4]u8 = undefined;
+                const n = try std.unicode.utf8Encode(@intCast(gdk.keyvalToUnicode(key)), &bytes);
+                try self.input.appendSlice(self.alloc, bytes[0..n]);
             }
-            return .pass;
+            try self.updatePrompt();
+            return .handled;
         }
         self.searching = null;
         self.prompt.as(gtk.Widget).setVisible(0);
-        _ = self.hud.grabFocus();
         self.updateTitle();
-        const input = std.mem.span(self.prompt.as(gtk.Editable).getText());
+        const input = self.input.items;
         if (pending.preview) {
             if (submit and input.len == 0) {
                 self.backward = pending.backward;
@@ -221,10 +230,9 @@ pub fn press(self: *Self, key: c_uint, mods: gdk.ModifierType) !Result {
             const preview = counted and self.query.len != 0;
             self.searching = .{ .backward = backward, .count = count, .origin = p.*, .top = self.viewport.top, .preview = preview };
             if (preview) try self.search(backward, count) else self.updateTitle();
-            self.prompt.setPlaceholderText(if (self.searching.?.backward) "? Search backward" else "/ Search forward");
-            self.prompt.as(gtk.Editable).setText("");
+            self.input.clearRetainingCapacity();
+            try self.updatePrompt();
             self.prompt.as(gtk.Widget).setVisible(1);
-            _ = self.prompt.as(gtk.Widget).grabFocus();
             return .handled;
         },
         .search_word_forward, .search_word_backward => {
@@ -252,15 +260,15 @@ test "counts survive a search prompt and reset after one command or cancellation
     defer arena.deinit();
     const window = gtk.Window.new();
     defer window.destroy();
-    const box = gtk.Box.new(.vertical, 0);
+    const box = gtk.Overlay.new();
     window.setChild(box.as(gtk.Widget));
     const bindings = try keymap.resolve(arena.allocator(), keymap.request.defaults[0].bindings);
-    var mode = try init(arena.allocator(), box, &emulator, bindings, "#ffb86c".*);
+    var mode = try init(box, &emulator, bindings, "#ffb86c".*);
     defer mode.deinit();
     const p = &mode.viewport.grid.pos;
     const expect = std.testing.expect;
     for ("2/") |k| _ = try mode.press(k, .{});
-    mode.prompt.as(gtk.Editable).setText("hit");
+    for ("hit") |k| _ = try mode.press(k, .{});
     _ = try mode.press(gdk.KEY_Return, .{});
     try expect(p.y == 0 and p.x == 4);
     try expect(mode.viewport.frozen.terminal.screens.active.selection != null);
@@ -300,11 +308,11 @@ test "copy mode GTK keys preserve selection, search direction and scrollback" {
     defer arena.deinit();
     const window = gtk.Window.new();
     defer window.destroy();
-    const box = gtk.Box.new(.vertical, 0);
+    const box = gtk.Overlay.new();
     window.setChild(box.as(gtk.Widget));
-    try std.testing.expectError(error.MissingCopyModeExitBinding, init(arena.allocator(), box, &emulator, &.{}, "#ffb86c".*));
+    try std.testing.expectError(error.MissingCopyModeExitBinding, init(box, &emulator, &.{}, "#ffb86c".*));
     const bindings = try keymap.resolve(arena.allocator(), keymap.request.defaults[0].bindings);
-    var mode = try init(arena.allocator(), box, &emulator, bindings, "#ffb86c".*);
+    var mode = try init(box, &emulator, bindings, "#ffb86c".*);
     defer mode.deinit();
     box.as(gtk.Widget).allocate(640, 480, -1, null);
     try std.testing.expect(mode.hud.getWidth() < 320 and mode.hud.getHeight() < 80);
@@ -320,7 +328,14 @@ test "copy mode GTK keys preserve selection, search direction and scrollback" {
     _ = try mode.press(gdk.KEY_V, shift);
     try expect(grid.selection.?.mode == .line);
     _ = try mode.press(gdk.KEY_question, shift);
-    mode.prompt.as(gtk.Editable).setText("one");
+    try expect(mode.hud.getCanTarget() == 0 and mode.hud.getFocusable() == 0);
+    _ = try mode.press(gdk.KEY_A, shift);
+    _ = try mode.press(gdk.KEY_eacute, .{});
+    try std.testing.expectEqualStrings("Aé", mode.input.items);
+    _ = try mode.press(gdk.KEY_BackSpace, .{});
+    try std.testing.expectEqualStrings("A", mode.input.items);
+    _ = try mode.press(gdk.KEY_u, ctrl);
+    for ("one") |k| _ = try mode.press(k, .{});
     _ = try mode.press(gdk.KEY_Return, .{});
     try expect(grid.pos.y == 3);
     _ = try mode.press(gdk.KEY_n, .{});

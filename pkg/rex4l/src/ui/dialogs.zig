@@ -1,12 +1,11 @@
 //! In-window prompts. The overlay owns its state; GTK continues to receive
-//! session updates, so resolve actions by ID. Copy mode owns a surface ref.
+//! session updates, so resolve actions by ID.
 const std = @import("std");
 const gtk = @import("gtk");
 const gdk = @import("gdk");
 const gobject = @import("gobject");
 const commands = @import("../command.zig");
 const palette = @import("palette.zig");
-const CopyMode = @import("CopyMode.zig");
 const View = @import("TerminalView.zig");
 const Window = @import("application_window.zig").MainWindow;
 
@@ -37,15 +36,6 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     const panel = gtk.Box.new(.vertical, 10);
     const frame = panel.as(gtk.Widget);
     backdrop.addOverlay(frame);
-    if (cmd == .copy_mode_enter) {
-        const view = origin.?;
-        _ = gtk.Overlay.signals.get_child_position.connect(backdrop, *Dialog, Dialog.positionCopy, self, .{});
-        self.copy_mode = try CopyMode.init(a, panel, &view.replica.emulator, view.run_ctx.bindings, win.appearance.status_line.accent);
-        self.copy_mode.?.attach(view);
-        win.showOverlay(widget);
-        _ = self.copy_mode.?.hud.grabFocus();
-        return;
-    }
     widget.addCssClass("dialog-backdrop");
     widget.addCssClass("rex-prompt-backdrop");
     frame.addCssClass("background");
@@ -122,7 +112,6 @@ const Dialog = struct {
     block: ?[]const u8 = null,
     arena: std.heap.ArenaAllocator,
     entry: ?*gtk.Entry = null,
-    copy_mode: ?CopyMode = null,
     results: ?*gtk.ListBox = null,
     result_scroll: ?*gtk.ScrolledWindow = null,
     matches: [palette.items.len]usize = undefined,
@@ -202,35 +191,7 @@ const Dialog = struct {
         win.handleCommand(view, cmd) catch |err| win.showError(err);
     }
 
-    fn positionCopy(overlay: *gtk.Overlay, _: *gtk.Widget, rect: *gdk.Rectangle, self: *Dialog) callconv(.c) c_int {
-        const area = self.win.displayed orelse return 0;
-        for (area.slots) |slot| {
-            const view = slot.view orelse continue;
-            if (!std.mem.eql(u8, view.block_id, self.block.?) or !std.mem.eql(u8, view.session_id, self.session)) continue;
-            const pane = view.asWidget();
-            var x: f64 = 0;
-            var y: f64 = 0;
-            if (pane.translateCoordinates(overlay.as(gtk.Widget), 0, 0, &x, &y) == 0) return 0;
-            rect.* = .{ .f_x = @intFromFloat(x), .f_y = @intFromFloat(y), .f_width = pane.getWidth(), .f_height = pane.getHeight() };
-            return 1;
-        }
-        return 0;
-    }
-
     fn keyPressed(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Dialog) callconv(.c) c_int {
-        if (self.copy_mode) |*mode| {
-            const result = mode.press(key, mods) catch |err| {
-                self.win.showError(err);
-                return 1;
-            };
-            switch (result) {
-                .pass => return 0,
-                .handled => {},
-                .copy_keep => mode.copy() catch |err| self.win.showError(err),
-                .copy_exit, .exit => self.close(result == .copy_exit),
-            }
-            return 1;
-        }
         switch (self.menu_keys.press(self.win.context.subscriptions.run_ctx.bindings, key, mods)) {
             .exit => {
                 self.close(false);
@@ -263,11 +224,6 @@ const Dialog = struct {
     fn close(self: *Dialog, apply: bool) void {
         if (apply and self.results != null) return self.runSelected();
         defer self.win.dismissOverlay(self.widget);
-        if (self.copy_mode) |*mode| {
-            if (apply) mode.copy() catch |err| self.win.showError(err);
-            // Restore live rendering now, even if GTK retains the overlay.
-            return mode.detach();
-        }
         if (!apply) return;
         if (self.entry) |entry| {
             const label = std.mem.span(entry.as(gtk.Editable).getText());
@@ -284,7 +240,6 @@ const Dialog = struct {
     fn destroy(data: ?*anyopaque) callconv(.c) void {
         const self: *Dialog = @ptrCast(@alignCast(data.?));
         const alloc = self.arena.child_allocator;
-        if (self.copy_mode) |*mode| mode.deinit();
         self.arena.deinit();
         alloc.destroy(self);
     }

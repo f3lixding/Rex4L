@@ -15,7 +15,7 @@ const vt = switch (backend) {
 const Replica = @import("../model/Replica.zig");
 const Mouse = @import("../rex/protocol.zig").BlockMouse.Payload;
 const CursorShader = @import("CursorShader.zig");
-const CopyViewport = @import("CopyViewport.zig");
+const CopyMode = @import("CopyMode.zig");
 const RunCtx = @import("../RunCtx.zig");
 const commands = @import("../command.zig");
 const MainWindow = @import("application_window.zig").MainWindow;
@@ -50,7 +50,7 @@ rendering: bool = true,
 shortcuts: @import("Shortcuts.zig") = .{},
 closed: bool = false,
 replica: *Replica,
-copy_viewport: ?*CopyViewport = null,
+copy_mode: ?CopyMode = null,
 pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
 scroll_remainder: f64 = 0,
@@ -103,21 +103,40 @@ pub fn asWidget(self: *Self) *gtk.Widget {
     return self.surface.asWidget();
 }
 
-/// The copy controller retains this surface until it detaches the viewport.
-pub fn setCopyViewport(self: *Self, viewport: ?*CopyViewport) void {
-    if (viewport != self.copy_viewport) {
-        self.stale = true;
-        const term = if (viewport) |v| v.frozen.terminal else self.replica.emulator.terminal;
-        // Switching between replicas must invalidate cached cells, even if
-        // the live terminal has not received any output while frozen.
-        term.screens.active.dirty.selection = true;
-    }
-    self.copy_viewport = viewport;
+fn enterCopyMode(self: *Self, accent: [7]u8) !void {
+    if (self.copy_mode != null) return;
+    const parent = self.asWidget().getParent() orelse return error.NotReady;
+    const panel = gobject.ext.cast(gtk.Overlay, parent) orelse return error.NotReady;
+    self.copy_mode = try CopyMode.init(panel, &self.replica.emulator, self.run_ctx.bindings, accent);
+    self.copy_mode.?.viewport.frozen.terminal.screens.active.dirty.selection = true;
+    self.stale = true;
     self.scheduleFrame(.viewport);
 }
 
+fn leaveCopyMode(self: *Self) void {
+    if (self.copy_mode) |*mode| mode.deinit() else return;
+    self.copy_mode = null;
+    // Invalidate cached cells even if no output arrived while frozen.
+    self.replica.emulator.terminal.screens.active.dirty.selection = true;
+    self.stale = true;
+    self.scheduleFrame(.viewport);
+}
+
+fn copyKey(self: *Self, key: c_uint, mods: gdk.ModifierType) !void {
+    const mode = &self.copy_mode.?;
+    switch (try mode.press(key, mods)) {
+        .handled => self.scheduleFrame(.viewport),
+        .copy_keep => try mode.copy(),
+        .copy_exit => {
+            try mode.copy();
+            self.leaveCopyMode();
+        },
+        .exit => self.leaveCopyMode(),
+    }
+}
+
 pub fn didFeed(self: *Self, bytes: []const u8) void {
-    if (self.copy_viewport != null) return;
+    if (self.copy_mode != null) return;
     if (self.trace_frames) std.debug.print("frame-trace pane={s} feed_us={d} bytes={d}\n", .{ self.block_id, glib.getMonotonicTime(), bytes.len });
     if (self.trace_frames) {
         const storage = &self.replica.emulator.terminal.screens.active.kitty_images;
@@ -146,7 +165,7 @@ pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void 
 }
 
 fn acceptsPointer(self: *const Self) bool {
-    return !self.closed and self.selected and self.copy_viewport == null;
+    return !self.closed and self.selected and self.copy_mode == null;
 }
 
 pub fn pressMouse(self: *Self, button: c_uint, pos: [2]f64, mods: gdk.ModifierType) void {
@@ -263,7 +282,8 @@ pub fn scrollHistory(self: *Self, dy: f64, smooth: bool) void {
     const lines: isize = @intFromFloat(total);
     self.scroll_remainder = total - @trunc(total);
     if (lines == 0) return;
-    if (self.copy_viewport) |copy| {
+    if (self.copy_mode) |*mode| {
+        const copy = &mode.viewport;
         copy.scroll(lines < 0, @abs(lines), false);
         copy.update(null) catch |err| std.log.warn("scroll selection: {s}", .{@errorName(err)});
     } else {
@@ -275,7 +295,7 @@ pub fn scrollHistory(self: *Self, dy: f64, smooth: bool) void {
 fn followInput(self: *Self) void {
     self.scroll_remainder = 0;
     const term = self.replica.emulator.terminal;
-    if (self.copy_viewport != null or term.screens.active.viewportIsBottom()) return;
+    if (self.copy_mode != null or term.screens.active.viewportIsBottom()) return;
     term.scrollViewport(.bottom);
     self.scheduleFrame(.viewport);
 }
@@ -314,7 +334,7 @@ fn scheduleFrame(self: *Self, reason: enum { output, resize, viewport, focus }) 
     if (!self.selected or !self.rendering or self.viewport[0] <= 0 or self.viewport[1] <= 0) return;
     // A single DEC 2026 redraw may span many Rex stream messages. Keep the
     // previous texture until the live terminal releases its render hold.
-    if (self.copy_viewport == null and self.replica.emulator.terminal.modes.get(.synchronized_output)) {
+    if (self.copy_mode == null and self.replica.emulator.terminal.modes.get(.synchronized_output)) {
         if (self.sync_timeout == 0) {
             self.cancelFrame();
             self.sync_timeout = glib.timeoutAdd(1000, expireSync, self);
@@ -390,10 +410,10 @@ fn presentFrame(self: *Self) !void {
     _ = try self.cellSize(scale);
     const gtk_context = releaseGtkContext();
     defer if (gtk_context) |ctx| ctx.makeCurrent();
-    const copy = self.copy_viewport;
+    const copy = if (self.copy_mode) |*mode| &mode.viewport else null;
     const term = if (copy) |v| v.frozen.terminal else self.replica.emulator.terminal;
     self.pane.?.setCopyMode(if (copy) |v| v.cursor() else null, if (copy) |v| v.selection_colors else null);
-    const focused = copy != null or self.asWidget().hasFocus() != 0;
+    const focused = self.asWidget().hasFocus() != 0;
     if (backend != .software) {
         const pane = &self.pane.?;
         try pane.prepareFrame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
@@ -510,6 +530,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
 
     if (self.pane) |*p| p.deinit();
 
+    if (self.copy_mode) |*mode| mode.deinit();
     self.replica.unref();
     alloc.free(self.session_id);
     alloc.free(self.block_id);
@@ -550,6 +571,15 @@ fn onKeyPressed(
     self: *Self,
 ) callconv(.c) c_int {
     if (!self.selected or self.closed) return 0;
+    // Consume even unbound keys before shortcuts or PTY input.
+    if (self.copy_mode != null) {
+        self.copyKey(keyval, modifiers) catch |err| {
+            const root = self.asWidget().getRoot() orelse return 1;
+            const win = gobject.ext.cast(MainWindow, root) orelse return 1;
+            win.showError(err);
+        };
+        return 1;
+    }
 
     const base = @import("Shortcuts.zig").baseKey(controller, keyval, keycode);
     switch (self.shortcuts.pressTranslated(self.run_ctx.bindings, base, keyval, modifiers)) {
@@ -623,8 +653,8 @@ pub fn handlePaneCommand(self: *Self, win: *MainWindow, cmd: commands.Command) !
         .prompt_window_rename,
         .prompt_session_rename,
         .prompt_pane_rename,
-        .copy_mode_enter,
         => try @import("dialogs.zig").open(win, self, cmd),
+        .copy_mode_enter => try self.enterCopyMode(win.appearance.status_line.accent),
 
         .clipboard_paste => {
             // Keep the originating view alive until GTK finishes reading the clipboard.
@@ -665,12 +695,56 @@ fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, dat
     const clipboard = gobject.ext.cast(gdk.Clipboard, source orelse return) orelse return;
     const text = clipboard.readTextFinish(result, null) orelse return;
     defer glib.free(text);
-    if (!view.selected or view.closed or view.asWidget().getRoot() == null) return;
+    if (!view.selected or view.closed or view.copy_mode != null or view.asWidget().getRoot() == null) return;
     view.run_ctx.dispatch(.{ .session_id = view.session_id, .block_id = view.block_id }, .{ .input_send_text = std.mem.span(text) }) catch |err| {
         std.log.warn("paste: {s}", .{@errorName(err)});
         return;
     };
     view.followInput();
+}
+
+test "copy mode and search keep pane focus and consume keys without disabling the layout" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const keymap = @import("../keymap.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var replica: Replica = .{ .emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, std.testing.allocator, .{ .cols = 12, .rows = 3 }) };
+    defer replica.emulator.deinit();
+    const window = gtk.Window.new();
+    defer window.destroy();
+    const panel = gtk.Overlay.new();
+    window.setChild(panel.as(gtk.Widget));
+    var view: Self = .{
+        .surface = renderer.RenderSurface.new(),
+        .trace_frames = false,
+        .replica = &replica,
+        .font_size = 10,
+        .run_ctx = .{ .ptr = &replica, .enqueue = struct {
+            fn unexpected(_: *anyopaque, _: commands.Context, _: commands.Command) RunCtx.RunCtxError!void {
+                unreachable;
+            }
+        }.unexpected, .bindings = try keymap.resolve(arena.allocator(), keymap.request.defaults[0].bindings) },
+        .session_id = "s",
+        .block_id = "b",
+    };
+    const pane = view.asWidget();
+    pane.setFocusable(1);
+    panel.setChild(pane);
+    const keys = gtk.EventControllerKey.new();
+    pane.addController(keys.as(gtk.EventController));
+    _ = pane.grabFocus();
+    try view.enterCopyMode("#ffb86c".*);
+    defer view.leaveCopyMode();
+    for ([_]c_uint{ gdk.KEY_F12, '/', 'j', 'k' }) |key| {
+        try std.testing.expect(onKeyPressed(keys, key, 0, .{}, &view) == 1);
+        try std.testing.expect(window.getFocus() == pane and pane.isSensitive() != 0);
+    }
+    try std.testing.expectEqualStrings("jk", view.copy_mode.?.input.items);
+    _ = onKeyPressed(keys, gdk.KEY_Escape, 0, .{}, &view);
+    try std.testing.expect(view.copy_mode.?.searching == null);
+    _ = onKeyPressed(keys, gdk.KEY_c, 0, .{ .control_mask = true }, &view);
+    try std.testing.expect(view.copy_mode == null and pane.getNextSibling() == null);
+    try std.testing.expect(window.getFocus() == pane);
 }
 
 test "mouse reporting routes clicks and wheel input to the targeted pane" {

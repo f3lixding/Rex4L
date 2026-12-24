@@ -114,7 +114,7 @@ rex.unbind("copy/q")
 
 Run `rex config reload` and restart Rex4L to fetch the updated keymap. Rex4L only uses bindings returned by the server. Keep at least one `copy.exit` or `copy.copy` binding so you can leave copy mode.
 
-The shared `css_file` can target the small `.rex-copy-mode` indicator, its `.dialog-title` and the search `entry`. The renderer highlights selected cells with the configured status line accent.
+The pane keeps keyboard focus throughout copy mode, including search. Use Backspace to delete a character or Ctrl+U to clear the search. The shared `css_file` can target the passive `.rex-copy-mode` indicator, its `.dialog-title` and the `.copy-search` label. The renderer highlights selected cells with the configured status line accent.
 
 ## Status line
 

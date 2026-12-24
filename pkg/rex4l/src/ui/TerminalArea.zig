@@ -64,7 +64,7 @@ const Frame = struct {
 };
 
 const Slot = struct {
-    container: *gtk.Box,
+    container: *gtk.Overlay,
     position: ?PixelRect = null,
     preview: ?PixelRect = null,
     from: Frame = std.mem.zeroes(Frame),
@@ -83,7 +83,7 @@ pub fn new(
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const slots = try alloc.alloc(Slot, window.visible().len);
-    for (slots) |*slot| slot.* = .{ .container = gtk.Box.new(.vertical, 0) };
+    for (slots) |*slot| slot.* = .{ .container = gtk.Overlay.new() };
 
     // Initialize the area and its overlay widgets.
     const border_layer = gobject.ext.newInstance(BorderLayer, .{});
@@ -156,7 +156,7 @@ pub fn detachViews(self: *Self) void {
         slot.view = null;
         view.setSelected(false);
         view.surface.clearTexture();
-        slot.container.remove(view.asWidget());
+        slot.container.setChild(null);
     }
 }
 
@@ -175,7 +175,7 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     const scroll = gtk.EventControllerScroll.new(.{ .vertical = true, .horizontal = true });
     _ = gtk.EventControllerScroll.signals.scroll.connect(scroll, *Self, onScroll, self, .{});
     widget.addController(scroll.as(gtk.EventController));
-    self.slots[index].container.append(widget);
+    self.slots[index].container.setChild(widget);
     self.place(index);
     if (index == self.window.focus_index) _ = widget.grabFocus();
 }
@@ -658,7 +658,7 @@ test "scrolling backdrop stays opaque as a pane shrinks and grows" {
     defer texture.as(gobject.Object).unref();
     pane.setTexture(texture, .top_left);
     pane.asWidget().setVexpand(1);
-    area.slots[0].container.append(pane.asWidget());
+    area.slots[0].container.setChild(pane.asWidget());
     for ([_]f64{ 0.5, 0.25, 0.625 }) |fraction| {
         model.scrolling.column(0).fraction = fraction;
         area.layout(false, false);
