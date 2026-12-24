@@ -6,6 +6,7 @@ const gobject = @import("gobject");
 const TerminalView = @import("TerminalView.zig");
 const Appearance = @import("../config.zig").Appearance;
 const TerminalArea = @import("TerminalArea.zig");
+const Backdrop = @import("Backdrop.zig");
 const SessionPicker = @import("SessionPicker.zig");
 const StatusLine = @import("StatusLine.zig");
 const gdk = @import("gdk");
@@ -23,6 +24,7 @@ pub const MainWindow = extern struct {
     status: *gtk.Label,
     splash: *gtk.Widget,
     content: *gtk.Box,
+    backdrop: *gtk.Widget,
     layout: *gtk.Box,
     overlay: *gtk.Overlay,
     terminal_area: ?*TerminalArea,
@@ -66,31 +68,16 @@ pub const MainWindow = extern struct {
         self.content = gtk.Box.new(.vertical, 0);
         self.content.as(gtk.Widget).setHexpand(1);
         self.content.append(self.status.as(gtk.Widget));
-        self.splash = newSplash(appearance);
+        self.splash = newSplash();
         self.content.append(self.splash);
         self.layout = gtk.Box.new(.horizontal, 0);
-        if (appearance.image_len == 0) {
-            self.layout.append(self.content.as(gtk.Widget));
-        } else {
-            // Keep a single decoded picture behind the splash and all cached areas.
-            const backdrop = gtk.Overlay.new();
-            const base = gtk.DrawingArea.new();
-            base.setDrawFunc(TerminalArea.drawBackground, @constCast(appearance), null);
-            backdrop.setChild(base.as(gtk.Widget));
-            const picture = gtk.Picture.newForFilename(appearance.image_path[0..appearance.image_len :0].ptr);
-            picture.setContentFit(.cover);
-            const image = picture.as(gtk.Widget);
-            image.setOpacity(appearance.image_opacity);
-            image.setCanTarget(0);
-            backdrop.addOverlay(image);
-            backdrop.setClipOverlay(image, 1);
-            backdrop.addOverlay(self.content.as(gtk.Widget));
-            backdrop.setMeasureOverlay(self.content.as(gtk.Widget), 1);
-            backdrop.as(gtk.Widget).setHexpand(1);
-            self.layout.append(backdrop.as(gtk.Widget));
-        }
+
+        const backdrop = Backdrop.new(appearance);
+        self.backdrop = backdrop.base;
+        self.layout.append(backdrop.addContent(self.content.as(gtk.Widget)));
         self.overlay = gtk.Overlay.new();
         self.overlay.setChild(self.layout.as(gtk.Widget));
+
         const content = ctx.status_line.init(self, subscriptions.run_ctx.bindings);
         if (appearance.window_corner_radius != 0 and !appearance.window_decorations) {
             window.as(gtk.Widget).addCssClass("rex-rounded");
@@ -98,14 +85,16 @@ pub const MainWindow = extern struct {
             content.setOverflow(.hidden);
         }
         window.setChild(content);
+
         // Bubble unhandled keys so focused dialogs and drawers keep their own bindings.
         const keys = gtk.EventControllerKey.new();
         _ = gtk.EventControllerKey.signals.key_pressed.connect(keys, *Self, onKeyPressed, self, .{});
         window.as(gtk.Widget).addController(keys.as(gtk.EventController));
+
         return self;
     }
 
-    fn newSplash(appearance: *const Appearance) *gtk.Widget {
+    fn newSplash() *gtk.Widget {
         // Keep the shared SVG definitions and logo, skipping the icon-only backdrop.
         const svg = comptime blk: {
             @setEvalBranchQuota(20_000);
@@ -124,7 +113,6 @@ pub const MainWindow = extern struct {
         image.as(gtk.Widget).setOpacity(0.25);
 
         const splash = gtk.Overlay.new();
-        splash.setChild(TerminalArea.newBackground(appearance).as(gtk.Widget));
         splash.addOverlay(image.as(gtk.Widget));
         const widget = splash.as(gtk.Widget);
         widget.setVexpand(1);
@@ -167,7 +155,7 @@ pub const MainWindow = extern struct {
         if (self.cachedArea(window)) |area| return area;
         const ctx = self.context;
         try ctx.areas.ensureUnusedCapacity(ctx.alloc, 1);
-        const area = try TerminalArea.new(ctx.alloc, ctx.subscriptions.run_ctx, self.appearance, window);
+        const area = try TerminalArea.new(ctx.alloc, ctx.subscriptions.run_ctx, self.appearance, window, self.backdrop);
         _ = area.asWidget().as(gobject.Object).refSink();
         ctx.areas.appendAssumeCapacity(area);
         return area;
@@ -525,7 +513,9 @@ test "empty server accepts New Session from the palette and restores the splash 
     try win.showSessions();
     try std.testing.expect(win.displayed == null and window.getFocus() == win.splash);
     try std.testing.expect(win.context.session_picker == null);
-    try std.testing.expect(win.layout.as(gtk.Widget).getFirstChild() == win.content.as(gtk.Widget));
+    const backdrop = win.layout.as(gtk.Widget).getFirstChild().?;
+    try std.testing.expect(win.content.as(gtk.Widget).getParent() == backdrop);
+    try std.testing.expect(win.backdrop.getParent() == backdrop);
     win.toggleSessionPicker();
     try state.sessions.append(arena, .{ .id = "other", .label = "default" });
     try win.showSessions();

@@ -9,6 +9,7 @@ const commands = @import("../command.zig");
 const TerminalView = @import("TerminalView.zig");
 const Self = @This();
 const Scrolling = @import("../layout/Scrolling.zig");
+const Backdrop = @import("Backdrop.zig");
 const PaneHints = @import("PaneHints.zig");
 const Animation = @import("Animation.zig");
 const Window = @import("../model/Window.zig");
@@ -29,6 +30,7 @@ fn edge(value: f64, size: c_int) c_int {
 alloc: std.mem.Allocator,
 widget: *gtk.Overlay,
 borders: *gtk.Widget,
+backdrop: ?*gtk.Widget,
 fixed: *gtk.Fixed,
 run_ctx: RunCtx,
 appearance: *const Appearance,
@@ -81,6 +83,7 @@ pub fn new(
     run_ctx: RunCtx,
     appearance: *const Appearance,
     window: *Window,
+    backdrop: ?*gtk.Widget,
 ) !*Self {
     // Allocate the area and a container for each visible pane.
     const self = try alloc.create(Self);
@@ -95,6 +98,7 @@ pub fn new(
         .alloc = alloc,
         .widget = gtk.Overlay.new(),
         .borders = gobject.ext.as(gtk.Widget, border_layer),
+        .backdrop = backdrop,
         .fixed = gtk.Fixed.new(),
         .run_ctx = run_ctx,
         .appearance = appearance,
@@ -102,13 +106,11 @@ pub fn new(
         .window = window.ref(),
     };
 
-    // Paint the background across the entire viewport.
-    const base = newBackground(appearance);
-    self.widget.setChild(base.as(gtk.Widget));
-
-    // Draw borders above the background without intercepting pointer events.
+    // Cached areas can outlive their window's widget tree. Only retain the
+    // paint layer, never the overlay that owns the terminal area itself.
+    if (backdrop) |base| _ = base.as(gobject.Object).ref();
     self.borders.setCanTarget(0);
-    self.widget.addOverlay(self.borders);
+    self.widget.setChild(self.borders);
 
     // Clip the pane strip to the viewport without letting it size the window.
     const fixed_widget = self.fixed.as(gtk.Widget);
@@ -146,7 +148,7 @@ pub fn new(
 
     // Tie the area's lifetime to the widget and track viewport changes.
     widget.as(gobject.Object).setDataFull("rex4l-terminal-area", self, destroy);
-    _ = gtk.DrawingArea.signals.resize.connect(base, *Self, onResize, self, .{});
+    _ = gtk.DrawingArea.signals.resize.connect(gobject.ext.as(gtk.DrawingArea, border_layer), *Self, onResize, self, .{});
     _ = gobject.Object.signals.notify.connect(widget, *Self, onScale, self, .{ .detail = "scale-factor" });
 
     return self;
@@ -413,20 +415,6 @@ fn contentRect(r: PixelRect, w: c_int, h: c_int, t: c_int) PixelRect {
     return .{ .x = x, .y = y, .width = @max(0, bandStart(r.x + r.width, w, t) - x), .height = @max(0, bandStart(r.y + r.height, h, t) - y) };
 }
 
-pub fn newBackground(appearance: *const Appearance) *gtk.DrawingArea {
-    const base = gtk.DrawingArea.new();
-    if (appearance.image_len == 0) base.setDrawFunc(drawBackground, @constCast(appearance), null);
-    base.as(gtk.Widget).setCanTarget(0);
-    return base;
-}
-
-pub fn drawBackground(_: *gtk.DrawingArea, cr: *@import("cairo").Context, _: c_int, _: c_int, data: ?*anyopaque) callconv(.c) void {
-    const appearance: *const Appearance = @ptrCast(@alignCast(data.?));
-    const color = rgba(appearance.scroll_background);
-    cr.setSourceRgb(color.f_red, color.f_green, color.f_blue);
-    cr.paint();
-}
-
 // Emit solid GSK nodes for the borders that animate on every frame.
 const BorderLayer = extern struct {
     pub const Parent = gtk.DrawingArea;
@@ -451,15 +439,6 @@ const BorderLayer = extern struct {
     }
 };
 
-fn rgba(color: [7]u8) gdk.RGBA {
-    var rgb: [3]f32 = undefined;
-    for (&rgb, 0..) |*channel, i| {
-        const byte = std.fmt.parseInt(u8, color[1 + 2 * i ..][0..2], 16) catch unreachable;
-        channel.* = @as(f32, @floatFromInt(byte)) / 255;
-    }
-    return .{ .f_red = rgb[0], .f_green = rgb[1], .f_blue = rgb[2], .f_alpha = 1 };
-}
-
 fn fill(snap: *gtk.Snapshot, color: gdk.RGBA, x: c_int, y: c_int, w: c_int, h: c_int) void {
     snap.appendColor(&color, &.{
         .f_origin = .{ .f_x = @floatFromInt(x), .f_y = @floatFromInt(y) },
@@ -472,7 +451,7 @@ fn drawBorders(self: *Self, snap: *gtk.Snapshot) void {
     // Paint focus last so the shared divider takes the active color.
     for ([_]bool{ false, true }) |active| {
         const t = if (active) b.active_width else b.width;
-        const color = rgba(if (active) b.active_color else b.color);
+        const color = Backdrop.rgba(if (active) b.active_color else b.color);
         for (self.slots, 0..) |slot, i| {
             const focused = if (self.hints) |hints| hints.hover == i else if (slot.view) |v| v.asWidget().hasFocus() != 0 else false;
             if (focused != active) continue;
@@ -672,7 +651,7 @@ fn present(self: *Self) void {
     // region. Rebuild the full Cairo background on layout frames, including
     // the final frame that replaces the transform with a real allocation.
     // Normal terminal output and the polling refresh bypass present().
-    self.widget.getChild().?.queueDraw();
+    if (self.backdrop) |base| base.queueDraw();
     self.borders.queueDraw();
 }
 
@@ -743,6 +722,7 @@ fn count(pixels_count: c_int, cell: c_int) u16 {
 
 fn destroy(data: ?*anyopaque) callconv(.c) void {
     const self: *Self = @ptrCast(@alignCast(data orelse return));
+    if (self.backdrop) |base| base.as(gobject.Object).unref();
     self.window.unref();
     self.alloc.free(self.slots);
     self.alloc.destroy(self);
@@ -814,9 +794,8 @@ test "typing keeps the pointer hidden across layout motion and scrolling" {
     try std.testing.expect(widget.getCursor() == null);
 }
 
-test "scrolling backdrop stays opaque as a pane shrinks and grows" {
+test "solid and wallpaper backdrops cover the viewport through resizing and overview" {
     if (gtk.initCheck() == 0) return error.SkipZigTest;
-    const renderer = @import("ghostty-renderer");
     const alloc = std.testing.allocator;
     const model = try Window.create(alloc, "s", "w", .{
         .window_id = "w",
@@ -826,17 +805,28 @@ test "scrolling backdrop stays opaque as a pane shrinks and grows" {
         }},
     });
     defer model.unref();
+    for ([_]bool{ false, true }) |wallpaper| try checkBackdrop(model, wallpaper);
+}
+
+fn checkBackdrop(model: *Window, wallpaper: bool) !void {
+    const renderer = @import("ghostty-renderer");
+    const alloc = std.testing.allocator;
     const appearance = Appearance{ .scroll_background = "#123456".* };
-    const area = try Self.new(alloc, undefined, &appearance, model);
+    const bg = try renderer.memoryTexture(alloc, 1, 1, try alloc.dupe(u8, &.{ 0, 255, 0, 255 }));
+    defer bg.as(gobject.Object).unref();
+    const backdrop = Backdrop.init(&appearance, if (wallpaper) gtk.Picture.newForPaintable(bg.as(gdk.Paintable)) else null);
+    const expected: u32 = if (wallpaper) 0xff00ff00 else 0xff123456;
+    const area = try Self.new(alloc, undefined, &appearance, model, backdrop.base);
     const window = gtk.Window.new();
     defer window.destroy();
-    window.setChild(area.asWidget());
+    const root = backdrop.addContent(area.asWidget());
+    window.setChild(root);
     const width = 320;
     const height = 120;
     window.setDefaultSize(width, height);
     window.present();
-    area.asWidget().allocate(width, height, -1, null);
-    area.toggleScrolling();
+    root.allocate(width, height, -1, null);
+    model.scrolling.enabled = true;
     area.layout(false, true);
     const pane = renderer.RenderSurface.new();
     const texture = try renderer.memoryTexture(alloc, 1, 1, try alloc.dupe(u8, &.{ 255, 255, 255, 255 }));
@@ -853,26 +843,50 @@ test "scrolling backdrop stays opaque as a pane shrinks and grows" {
         box.setVisible(1);
         box.setSizeRequest(r.width, r.height);
         area.fixed.move(box, @floatFromInt(r.x), @floatFromInt(r.y));
-        area.asWidget().allocate(width, height, -1, null);
-        const snap = gtk.Snapshot.new();
-        window.as(gtk.Widget).snapshotChild(area.asWidget(), snap);
-        const node = snap.freeToNode() orelse return error.MissingBackdrop;
-        defer node.unref();
-        var buffer: [width * height]u32 = @splat(0);
-        const output = window.as(gtk.Native).getRenderer().?.renderTexture(node, &.{
-            .f_origin = .{ .f_x = 0, .f_y = 0 },
-            .f_size = .{ .f_width = width, .f_height = height },
-        });
-        defer output.as(gobject.Object).unref();
-        output.download(@ptrCast(&buffer), width * 4);
+        area.slots[0].position = r;
+        const buffer = try snapshotPixels(window, root, width, height);
         const row = buffer[width * (height / 2) ..][0..width];
         const col = model.scrolling.column(0);
         const left: usize = @intCast(col.x - model.scrolling.offset);
         const right = left + @as(usize, @intCast(col.width));
         try std.testing.expectEqual(@as(u32, 0xffffffff), row[(left + right) / 2]);
-        for (row[0..left]) |pixel| try std.testing.expectEqual(@as(u32, 0xff123456), pixel);
-        for (row[right..]) |pixel| try std.testing.expectEqual(@as(u32, 0xff123456), pixel);
+        for (row[0..left]) |pixel| try std.testing.expectEqual(expected, pixel);
+        for (row[right..]) |pixel| try std.testing.expectEqual(expected, pixel);
     }
+
+    // Exercise the actual pane transform, not just the goal rectangles.
+    var view: TerminalView = undefined;
+    view.surface = pane;
+    view.rendering = true;
+    area.slots[0].view = &view;
+    defer area.slots[0].view = null;
+    area.pickPane();
+    for ([_]f64{ 0.5, 1.0 }) |progress| {
+        area.progress = progress;
+        area.present();
+        const buffer = try snapshotPixels(window, root, width, height);
+        try std.testing.expectEqual(height, backdrop.base.getHeight());
+        const preview = area.slots[0].preview.?;
+        const bottom: usize = @intCast(preview.y + preview.height + appearance.border.inset());
+        try std.testing.expect(bottom < height);
+        for (buffer[bottom * width ..]) |pixel| try std.testing.expectEqual(expected, pixel);
+    }
+}
+
+fn snapshotPixels(window: *gtk.Window, root: *gtk.Widget, comptime width: c_int, comptime height: c_int) ![width * height]u32 {
+    root.allocate(width, height, -1, null);
+    const snap = gtk.Snapshot.new();
+    window.as(gtk.Widget).snapshotChild(root, snap);
+    const node = snap.freeToNode() orelse return error.MissingBackdrop;
+    defer node.unref();
+    var buffer: [width * height]u32 = @splat(0);
+    const output = window.as(gtk.Native).getRenderer().?.renderTexture(node, &.{
+        .f_origin = .{ .f_x = 0, .f_y = 0 },
+        .f_size = .{ .f_width = width, .f_height = height },
+    });
+    defer output.as(gobject.Object).unref();
+    output.download(@ptrCast(&buffer), width * 4);
+    return buffer;
 }
 
 test "fractional splits remain adjacent at different sizes" {
@@ -934,7 +948,7 @@ test "scrolling hints fit reordered columns and retain the offscreen pane's full
         }},
     });
     defer model.unref();
-    const area = try Self.new(alloc, undefined, &.{}, model);
+    const area = try Self.new(alloc, undefined, &.{}, model, null);
     const window = gtk.Window.new();
     defer window.destroy();
     window.setChild(area.asWidget());
@@ -999,7 +1013,7 @@ test "zoom fills the same area in scrolling and tiled views without resizing the
         }},
     });
     defer model.unref();
-    const area = try Self.new(alloc, undefined, &.{}, model);
+    const area = try Self.new(alloc, undefined, &.{}, model, null);
     const window = gtk.Window.new();
     defer window.destroy();
     window.setChild(area.asWidget());
