@@ -7,6 +7,12 @@
     font: bold 20px monospace;
 }
 
+.rex-pane-hint.hovered {
+    background: #1649a1;
+    color: #ffffff;
+    border-color: #ffffff;
+}
+
 /* Scope the shared theme so terminal content and other dialogs are unaffected. */
 .rex-status-line, .rex-status-list, .rex-status-list list,
 .rex-prompt, .rex-session-picker, .rex-copy-mode {

@@ -220,7 +220,7 @@ Press your Rex leader (default **Ctrl+B**), release it, then press:
 - **Ctrl+U** — toggle between tiled and scrolling views with an animated transition.
 - **h / j / k / l** — focus left / down / up / right. If a pane is zoomed, navigation restores the layout first, even at an edge. In scrolling view, left/right follow column order and up/down follow the original tiled neighbors.
 - **Ctrl+Y** — center the focused block in scrolling view.
-- **q** — show letter hints on panes (`pane.pick`). Type a code to focus its pane. Backspace undoes a letter; Escape cancels. In scrolling view, the strip zooms out to show all panes as spaced, live previews without resizing their terminals.
+- **q** — show letter hints on panes (`pane.pick`). Type a code to focus its pane, or move the highlight with **h / j / k / l** and press **Enter** to focus. These four letters never appear in codes. Backspace undoes a letter; Escape cancels without changing focus. In scrolling view, the strip zooms out to show all panes as spaced, live previews without resizing their terminals.
 
 Explicit key bindings take precedence. The command palette also offers **Toggle Scrolling View**.
 

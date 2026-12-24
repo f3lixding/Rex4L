@@ -86,9 +86,12 @@ pub fn matchesLayout(self: *const Self, view: View.Window) bool {
 }
 
 pub fn navigationTarget(self: *const Self, cmd: commands.Command) ?usize {
+    return self.navigationTargetFrom(self.focus_index, cmd);
+}
+
+pub fn navigationTargetFrom(self: *const Self, current: usize, cmd: commands.Command) ?usize {
     const panes = self.visible();
     if (panes.len < 2) return null;
-    const current = self.focus_index;
     // Full-height columns retain the original vertical split neighbors.
     const vertical = cmd == .pane_focus and (cmd.pane_focus == .up or cmd.pane_focus == .down);
     if (self.scrolling.enabled and !vertical) {

@@ -191,6 +191,7 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
 pub fn pickPane(self: *Self) void {
     if (self.slots.len == 0) return;
     self.hints = PaneHints.init(self.slots.len);
+    self.hints.?.hover = self.window.focus_index;
     if (self.overview()) {
         self.layout(true, false);
         self.transitioning = self.tick_id != 0;
@@ -205,6 +206,7 @@ fn overview(self: *const Self) bool {
 fn finishPick(self: *Self, index: ?usize) void {
     const restore = self.overview();
     self.hints = null;
+    self.borders.queueDraw();
     // Retarget from the current animation frame even on cancellation, a
     // failed dispatch, or picking the already-focused pane.
     if (restore) {
@@ -222,11 +224,30 @@ fn finishPick(self: *Self, index: ?usize) void {
 fn hintKey(_: *gtk.EventControllerKey, key: c_uint, _: c_uint, mods: gdk.ModifierType, self: *Self) callconv(.c) c_int {
     const hints = if (self.hints) |*h| h else return 0;
     if (key == gdk.KEY_Shift_L or key == gdk.KEY_Shift_R) return 1;
+    const plain = !mods.control_mask and !mods.alt_mask and !mods.super_mask and !mods.meta_mask;
+    if (plain and (key == gdk.KEY_Return or key == gdk.KEY_KP_Enter)) {
+        self.finishPick(hints.hover);
+        return 1;
+    }
     if (key == gdk.KEY_BackSpace and hints.typed > 0) {
         hints.typed -= 1;
-    } else if (!mods.control_mask and !mods.alt_mask and !mods.super_mask and !mods.meta_mask and key < 128 and std.ascii.isAlphabetic(@intCast(key))) {
-        hints.prefix[hints.typed] = std.ascii.toUpper(@intCast(key));
-        hints.typed += 1;
+    } else if (plain and key < 128 and std.ascii.isAlphabetic(@intCast(key))) {
+        const letter = std.ascii.toUpper(@intCast(key));
+        const direction: ?commands.Direction = switch (letter) {
+            'H' => .left,
+            'J' => .down,
+            'K' => .up,
+            'L' => .right,
+            else => null,
+        };
+        if (direction) |dir| {
+            // Leave prefix filtering so every neighbor has a visible hint.
+            hints.typed = 0;
+            hints.hover = self.window.navigationTargetFrom(hints.hover, .{ .pane_focus = dir }) orelse hints.hover;
+        } else {
+            hints.prefix[hints.typed] = letter;
+            hints.typed += 1;
+        }
     } else {
         self.finishPick(null);
         return 1;
@@ -254,10 +275,13 @@ fn updateHints(self: *Self) void {
             self.fixed.put(widget.as(gtk.Widget), 0, 0);
             slot.hint = widget;
         }
+        const label = slot.hint.?.as(gtk.Widget);
+        if (i == hints.hover) label.addCssClass("hovered") else label.removeCssClass("hovered");
         slot.hint.?.setText(text.ptr);
         slot.hint.?.as(gtk.Widget).setVisible(1);
     }
     if (!matched) return self.finishPick(null);
+    self.borders.queueDraw();
     self.positionHints();
 }
 
@@ -449,8 +473,8 @@ fn drawBorders(self: *Self, snap: *gtk.Snapshot) void {
     for ([_]bool{ false, true }) |active| {
         const t = if (active) b.active_width else b.width;
         const color = rgba(if (active) b.active_color else b.color);
-        for (self.slots) |slot| {
-            const focused = if (slot.view) |v| v.asWidget().hasFocus() != 0 else false;
+        for (self.slots, 0..) |slot, i| {
+            const focused = if (self.hints) |hints| hints.hover == i else if (slot.view) |v| v.asWidget().hasFocus() != 0 else false;
             if (focused != active) continue;
             const frame = slot.from.interpolate(slot.goal, self.progress);
             const r = if (active) frame.active else frame.normal;
@@ -735,6 +759,8 @@ test "pane hints consume letters, filter, backtrack and cancel" {
     var area: Self = undefined;
     var model: Window = undefined;
     model.scrolling.enabled = false;
+    model.focus_index = 0;
+    area.borders = fixed.as(gtk.Widget);
     area.window = &model;
     area.fixed = fixed;
     area.slots = &slots;
@@ -743,7 +769,7 @@ test "pane hints consume letters, filter, backtrack and cancel" {
     const first = slots[0].hint.?.as(gtk.Widget);
     try std.testing.expectEqual(1, hintKey(keys, 's', 0, .{}, &area));
     try std.testing.expect(first.getVisible() == 0);
-    try std.testing.expectEqualStrings("A", std.mem.span(slots[26].hint.?.getText()));
+    try std.testing.expectEqualStrings("A", std.mem.span(slots[22].hint.?.getText()));
     try std.testing.expectEqual(1, hintKey(keys, gdk.KEY_BackSpace, 0, .{}, &area));
     try std.testing.expect(first.getVisible() != 0);
     try std.testing.expectEqual(1, hintKey(keys, gdk.KEY_Escape, 0, .{}, &area));
@@ -896,10 +922,10 @@ test "scrolling hints fit reordered columns and retain the offscreen pane's full
         .window_id = "w",
         .layers = &.{.{
             .layout = .{ .rect = rect, .split = &.{
-                .direction = .horizontal,
+                .direction = .vertical,
                 .ratio = 0.5,
-                .before = .{ .rect = rect, .block_id = "a" },
-                .after = .{ .rect = rect, .block_id = "b" },
+                .before = .{ .rect = .{ 0, 0, 1, 0.5 }, .block_id = "a" },
+                .after = .{ .rect = .{ 0, 0.5, 1, 0.5 }, .block_id = "b" },
             } },
             .blocks = &.{
                 .{ .block_id = "a", .creator_name = "com.superlogical.terminal" },
@@ -912,6 +938,16 @@ test "scrolling hints fit reordered columns and retain the offscreen pane's full
     const window = gtk.Window.new();
     defer window.destroy();
     window.setChild(area.asWidget());
+    const keys = gtk.EventControllerKey.new();
+    defer keys.as(gobject.Object).unref();
+    area.pickPane();
+    try std.testing.expectEqual(1, hintKey(keys, 'j', 0, .{}, area));
+    try std.testing.expectEqual(1, area.hints.?.hover);
+    try std.testing.expect(area.slots[1].hint.?.as(gtk.Widget).hasCssClass("hovered") != 0);
+    try std.testing.expectEqual(0, model.focus_index);
+    try std.testing.expectEqual(1, hintKey(keys, 'k', 0, .{}, area));
+    try std.testing.expectEqual(0, area.hints.?.hover);
+    area.finishPick(null);
     model.scrolling.enabled = true;
     std.mem.swap(Scrolling.Column, &model.scrolling.columns[0], &model.scrolling.columns[1]);
     model.scrolling.column(1).fraction = 2;
@@ -937,7 +973,14 @@ test "scrolling hints fit reordered columns and retain the offscreen pane's full
     try std.testing.expectEqual(left, slot.preview.?);
     try std.testing.expectEqual(original, slot.position.?);
     try std.testing.expectEqual(original.width, view.viewport[0]);
-    area.finishPick(null);
+    for ("hhllh", [_]usize{ 1, 1, 0, 0, 1 }) |key, expected| {
+        try std.testing.expectEqual(1, hintKey(keys, key, 0, .{}, area));
+        try std.testing.expectEqual(expected, area.hints.?.hover);
+        try std.testing.expectEqual(0, model.focus_index);
+        try std.testing.expectEqual(left, slot.goal.content);
+    }
+    try std.testing.expectEqual(1, hintKey(keys, gdk.KEY_Escape, 0, .{}, area));
+    try std.testing.expectEqual(0, model.focus_index);
     try std.testing.expect(area.transitioning);
     try std.testing.expectEqual(original, slot.goal.content);
     try std.testing.expectEqual(offset, model.scrolling.offset);
