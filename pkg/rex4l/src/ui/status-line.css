@@ -1,16 +1,16 @@
 .rex-pane-hint {
-    background: #ffdf70;
-    color: #201a0a;
-    border: 1px solid #392f12;
-    border-radius: 5px;
+    background: @rex_raised;
+    color: @rex_ink;
+    border: 1px solid alpha(@rex_ink, 0.4);
+    border-radius: 0;
     padding: 3px 8px;
-    font: bold 20px monospace;
+    font: 600 18px monospace;
 }
 
 .rex-pane-hint.hovered {
-    background: #1649a1;
-    color: #ffffff;
-    border-color: #ffffff;
+    background: @rex_gold;
+    color: @rex_surface;
+    border-color: @rex_gold;
 }
 
 /* Scope the shared theme so terminal content and other dialogs are unaffected. */
