@@ -169,8 +169,9 @@ pub fn install(self: *Self, index: usize, view: *TerminalView) void {
     widget.setVexpand(1);
     _ = gobject.Object.signals.notify.connect(widget, *Self, onFocus, self, .{ .detail = "has-focus" });
     const click = gtk.GestureClick.new();
-    click.as(gtk.GestureSingle).setButton(gdk.BUTTON_PRIMARY);
+    click.as(gtk.GestureSingle).setButton(0); // Listen to all mouse buttons.
     _ = gtk.GestureClick.signals.pressed.connect(click, *Self, onPanePressed, self, .{});
+    _ = gtk.GestureClick.signals.released.connect(click, *TerminalView, onPaneReleased, view, .{});
     widget.addController(click.as(gtk.EventController));
     const scroll = gtk.EventControllerScroll.new(.{ .vertical = true, .horizontal = true });
     _ = gtk.EventControllerScroll.signals.scroll.connect(scroll, *Self, onScroll, self, .{});
@@ -239,14 +240,20 @@ fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) c
     return 1;
 }
 
-fn onPanePressed(click: *gtk.GestureClick, _: c_int, _: f64, _: f64, self: *Self) callconv(.c) void {
+fn onPaneReleased(click: *gtk.GestureClick, _: c_int, x: f64, y: f64, view: *TerminalView) callconv(.c) void {
+    view.releaseMouse(.{ x, y }, click.as(gtk.EventController).getCurrentEventState());
+}
+
+fn onPanePressed(click: *gtk.GestureClick, _: c_int, x: f64, y: f64, self: *Self) callconv(.c) void {
     self.restorePointer();
     const widget = click.as(gtk.EventController).getWidget() orelse return;
 
     for (self.slots, 0..) |slot, index| {
         const view = slot.view orelse continue;
         if (view.asWidget() != widget) continue;
-        if (widget.grabFocus() != 0) self.focus(index);
+        const button = click.as(gtk.GestureSingle).getCurrentButton();
+        if (button == gdk.BUTTON_PRIMARY and widget.grabFocus() != 0) self.focus(index);
+        view.pressMouse(button, .{ x, y }, click.as(gtk.EventController).getCurrentEventState());
         return;
     }
 }

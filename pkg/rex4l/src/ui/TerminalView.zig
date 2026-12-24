@@ -13,6 +13,7 @@ const vt = switch (backend) {
     .metal, .opengl => @import("ghostty-vt"),
 };
 const Replica = @import("../model/Replica.zig");
+const Mouse = @import("../rex/protocol.zig").BlockMouse.Payload;
 const CursorShader = @import("CursorShader.zig");
 const CopyViewport = @import("CopyViewport.zig");
 const RunCtx = @import("../RunCtx.zig");
@@ -54,6 +55,7 @@ pane: ?vt.Pane = null,
 pane_scale: c_int = 0,
 scroll_remainder: f64 = 0,
 wheel_remainder: [2]f64 = .{ 0, 0 },
+pressed_button: ?Mouse.Button = null,
 cursor_shader: CursorShader.Effect = .off,
 block_background_opacity: f64 = 1,
 font_size: f32,
@@ -143,8 +145,55 @@ pub fn setViewport(self: *Self, width: c_int, height: c_int, scale: c_int) void 
     self.scheduleFrame(.viewport);
 }
 
+fn acceptsPointer(self: *const Self) bool {
+    return !self.closed and self.selected and self.copy_viewport == null;
+}
+
+pub fn pressMouse(self: *Self, button: c_uint, pos: [2]f64, mods: gdk.ModifierType) void {
+    self.pressed_button = null;
+    if (!self.acceptsPointer() or self.replica.emulator.terminal.flags.mouse_event == .none) return;
+    const name: Mouse.Button = switch (button) {
+        gdk.BUTTON_PRIMARY => .left,
+        gdk.BUTTON_MIDDLE => .middle,
+        gdk.BUTTON_SECONDARY => .right,
+        else => return,
+    };
+    if (self.sendMouse(name, true, pos, mods)) self.pressed_button = name;
+}
+
+pub fn releaseMouse(self: *Self, pos: [2]f64, mods: gdk.ModifierType) void {
+    // Pair only presses delivered to this pane, even if focus moved.
+    const button = self.pressed_button orelse return;
+    self.pressed_button = null;
+    if (!self.acceptsPointer()) return;
+    switch (self.replica.emulator.terminal.flags.mouse_event) {
+        .none, .x10 => return, // X10 reports presses only.
+        else => _ = self.sendMouse(button, false, pos, mods),
+    }
+}
+
+fn sendMouse(self: *Self, button: Mouse.Button, pressed: bool, pos: [2]f64, mods: gdk.ModifierType) bool {
+    const x, const y = self.pointerCell(pos);
+    self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, .{ .send_mouse = .{
+        .x = x,
+        .y = y,
+        .button = button,
+        .action = if (pressed) .press else .release,
+        .mods = pointerMods(mods),
+    } }) catch |err| {
+        std.log.debug("could not queue terminal click: {s}", .{@errorName(err)});
+        return false;
+    };
+    return true;
+}
+
+fn pointerMods(mods: gdk.ModifierType) []const u8 {
+    const flags = @as(u3, @intFromBool(mods.shift_mask)) | (@as(u3, @intFromBool(mods.control_mask)) << 1) | (@as(u3, @intFromBool(mods.alt_mask)) << 2);
+    return ([_][]const u8{ "", "shift", "ctrl", "shift+ctrl", "alt", "shift+alt", "ctrl+alt", "shift+ctrl+alt" })[flags];
+}
+
 pub fn wantsWheel(self: *const Self, horizontal: bool) bool {
-    if (self.closed or !self.selected or self.copy_viewport != null) return false;
+    if (!self.acceptsPointer()) return false;
     const term = self.replica.emulator.terminal;
     return term.flags.mouse_event != .none or
         (!horizontal and term.screens.active_key == .alternate and term.modes.get(.mouse_alternate_scroll));
@@ -172,12 +221,13 @@ pub fn sendWheel(self: *Self, delta: f64, horizontal: bool, smooth: bool, pos: [
         return;
     }
     const direction: i8 = if (steps < 0) -1 else 1;
+    const x, const y = self.pointerCell(pos);
     const wheel: @import("../rex/protocol.zig").BlockWheel.Payload = .{
-        .x = wheelCell(pos[0] * scale, self.cell[0], term.cols),
-        .y = wheelCell(pos[1] * scale, self.cell[1], term.rows),
+        .x = x,
+        .y = y,
         .delta_x = if (horizontal) direction else 0,
         .delta_y = if (horizontal) 0 else direction,
-        .mods = if (mods.control_mask) (if (mods.alt_mask) "ctrl+alt" else "ctrl") else if (mods.alt_mask) "alt" else "",
+        .mods = pointerMods(mods),
     };
     for (0..count) |_| {
         self.run_ctx.dispatch(.{ .session_id = self.session_id, .block_id = self.block_id }, .{ .send_wheel = wheel }) catch |err| {
@@ -187,7 +237,16 @@ pub fn sendWheel(self: *Self, delta: f64, horizontal: bool, smooth: bool, pos: [
     }
 }
 
-fn wheelCell(pixel: f64, extent: c_int, limit: u16) u16 {
+fn pointerCell(self: *const Self, pos: [2]f64) [2]u16 {
+    const term = self.replica.emulator.terminal;
+    const scale: f64 = @floatFromInt(self.viewport[2]);
+    return .{
+        cellIndex(pos[0] * scale, self.cell[0], term.cols),
+        cellIndex(pos[1] * scale, self.cell[1], term.rows),
+    };
+}
+
+fn cellIndex(pixel: f64, extent: c_int, limit: u16) u16 {
     if (!std.math.isFinite(pixel)) return 0;
     const cell = pixel / @as(f64, @floatFromInt(@max(1, extent)));
     return @intFromFloat(std.math.clamp(cell, 0, @as(f64, @floatFromInt(limit -| 1))));
@@ -614,7 +673,7 @@ fn pasteReady(source: ?*gobject.Object, result: *@import("gio").AsyncResult, dat
     view.followInput();
 }
 
-test "Pi mouse reporting takes precedence over alternate scrolling and normal history" {
+test "mouse reporting routes clicks and wheel input to the targeted pane" {
     const Sink = struct {
         count: usize = 0,
         last: commands.Command = undefined,
@@ -662,6 +721,29 @@ test "Pi mouse reporting takes precedence over alternate scrolling and normal hi
     try std.testing.expect(!view.wantsWheel(false));
     replica.emulator.feed("\x1b[?1049l");
     try std.testing.expect(!view.wantsWheel(false));
+
+    sink.count = 0;
+    view.pressMouse(gdk.BUTTON_PRIMARY, .{ 35, 17 }, .{});
+    replica.emulator.feed("\x1b[?1000h\x1b[?1006h");
+    view.releaseMouse(.{ 35, 17 }, .{});
+    try std.testing.expectEqual(0, sink.count); // No orphan release after a mode switch.
+    view.pressMouse(gdk.BUTTON_PRIMARY, .{ 35, 17 }, .{ .control_mask = true });
+    try std.testing.expectEqual(1, sink.count);
+    try std.testing.expectEqual(.press, sink.last.send_mouse.action);
+    try std.testing.expectEqual(.left, sink.last.send_mouse.button);
+    try std.testing.expectEqualStrings("ctrl", sink.last.send_mouse.mods);
+    try std.testing.expectEqual(4, sink.last.send_mouse.x);
+    try std.testing.expectEqual(1, sink.last.send_mouse.y);
+    view.releaseMouse(.{ 45, 17 }, .{});
+    try std.testing.expectEqual(2, sink.count);
+    try std.testing.expectEqual(.release, sink.last.send_mouse.action);
+    try std.testing.expectEqual(5, sink.last.send_mouse.x);
+    replica.emulator.feed("\x1b[?1000l\x1b[?9h");
+    view.pressMouse(gdk.BUTTON_SECONDARY, .{ 0, 0 }, .{});
+    view.releaseMouse(.{ 0, 0 }, .{});
+    try std.testing.expectEqual(3, sink.count);
+    try std.testing.expectEqual(.right, sink.last.send_mouse.button);
+    try std.testing.expectEqual(.press, sink.last.send_mouse.action);
 }
 
 test "wheel and fractional trackpad scrolling use pane history and typing follows input" {

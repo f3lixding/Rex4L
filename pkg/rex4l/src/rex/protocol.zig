@@ -415,24 +415,37 @@ pub const ClientKeymap = struct {
     };
 };
 
-/// Rex converts one wheel event into the application's requested mouse
+/// Rex converts pointer events into the application's requested mouse
 /// encoding. Coordinates are zero-based terminal cells, not GTK pixels.
-pub const BlockWheel = struct {
-    pub const name = "block.event";
-    pub const Payload = struct {
-        x: u16,
-        y: u16,
-        delta_x: i8 = 0,
-        delta_y: i8 = 0,
-        mods: []const u8 = "",
+fn BlockInput(comptime kind: []const u8, comptime Data: type) type {
+    return struct {
+        pub const name = "block.event";
+        pub const Payload = Data;
+        pub const Params = struct {
+            session_id: []const u8,
+            block_id: []const u8,
+            event: struct { type: []const u8 = kind, payload: Payload },
+        };
+        pub const Result = struct {};
     };
-    pub const Params = struct {
-        session_id: []const u8,
-        block_id: []const u8,
-        event: struct { type: []const u8 = "wheel", payload: Payload },
-    };
-    pub const Result = struct {};
-};
+}
+
+pub const BlockWheel = BlockInput("wheel", struct {
+    x: u16,
+    y: u16,
+    delta_x: i8 = 0,
+    delta_y: i8 = 0,
+    mods: []const u8 = "",
+});
+
+pub const BlockMouse = BlockInput("mouse", struct {
+    pub const Button = enum { left, middle, right };
+    x: u16,
+    y: u16,
+    action: enum { press, release },
+    button: Button,
+    mods: []const u8 = "",
+});
 
 pub const ClientKey = struct {
     pub const name = "client.key";
@@ -519,6 +532,18 @@ test "decode welcome, reply, error, and event" {
     defer event.deinit();
     try std.testing.expectEqual(@as(u64, 3), event.value.event.seq);
     try std.testing.expectEqualStrings("session_view_changed", event.value.event.payload.type);
+}
+
+test "mouse release uses the Rex block.event button names" {
+    const request = try encodeRequest(std.testing.allocator, BlockMouse, "5", .{
+        .session_id = "s",
+        .block_id = "b",
+        .event = .{ .payload = .{ .x = 4, .y = 1, .action = .release, .button = .left } },
+    });
+    defer std.testing.allocator.free(request);
+    try std.testing.expectEqualStrings(
+        \\{"type":"request","id":"5","method":"block.event","payload":{"session_id":"s","block_id":"b","event":{"type":"mouse","payload":{"x":4,"y":1,"action":"release","button":"left","mods":""}}}}
+    , request);
 }
 
 test "wheel input targets a block without going through paste or key bindings" {

@@ -211,7 +211,7 @@ Toggling affects only the current window and does not change the startup prefere
 
 ## Scrolling view
 
-Scroll over a pane to send wheel events to an app that requests mouse reporting, such as Pi in fullscreen mode. Alternate-screen apps with alternate scrolling enabled but no mouse tracking receive Up/Down keys. Otherwise, vertical scrolling browses the pane's local history without changing focus. Typing or pasting returns to the live prompt.
+Apps that request mouse reporting, such as tuicr and fullscreen Pi, receive left, middle and right clicks and wheel events at the pointer's terminal cell. Left-clicking also focuses the pane. In shells without mouse reporting, clicks stay local. Alternate-screen apps with alternate scrolling enabled but no mouse tracking receive Up/Down keys. Otherwise, vertical scrolling browses the pane's local history without changing focus. Typing or pasting returns to the live prompt.
 
 In scrolling view, **Shift+wheel** moves between columns even when an app captures the mouse. Horizontal swipes also move between columns when the app doesn't request mouse reporting.
 
