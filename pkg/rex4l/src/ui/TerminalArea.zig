@@ -41,7 +41,6 @@ started: ?i64 = null,
 tick_count: u32 = 0,
 transitioning: bool = false,
 pointer_hidden: bool = false,
-pointer: [2]f64 = .{ 0, 0 },
 column_scroll: f64 = 0,
 progress: f64 = 1,
 
@@ -193,16 +192,30 @@ fn restorePointer(self: *Self) void {
     self.pointer_hidden = false;
 }
 
-fn onPointerMotion(motion: *gtk.EventControllerMotion, x: f64, y: f64, self: *Self) callconv(.c) void {
-    self.updatePointer(x, y, motion.as(gtk.EventController).getCurrentEventTime());
+fn onPointerMotion(motion: *gtk.EventControllerMotion, _: f64, _: f64, self: *Self) callconv(.c) void {
+    if (!self.pointer_hidden) return;
+    // GTK refreshes pointer focus after relayout with a motion event stamped
+    // GDK_CURRENT_TIME (0). That event doesn't mean the mouse moved.
+    if (motion.as(gtk.EventController).getCurrentEventTime() == gdk.CURRENT_TIME) return;
+    self.restorePointer();
 }
 
-fn updatePointer(self: *Self, x: f64, y: f64, time: u32) void {
-    const moved = x != self.pointer[0] or y != self.pointer[1];
-    // GTK synthesizes motion with GDK_CURRENT_TIME after layout changes.
-    // Keep the new local coordinates for wheel targeting without unhiding.
-    self.pointer = .{ x, y };
-    if (moved and time != gdk.CURRENT_TIME) self.restorePointer();
+fn wheelPosition(controller: *gtk.EventController, widget: *gtk.Widget) ?[2]f64 {
+    const native = widget.getNative() orelse return null;
+    const surface = native.getSurface() orelse return null;
+    const device = controller.getCurrentEventDevice() orelse return null;
+    var x: f64 = undefined;
+    var y: f64 = undefined;
+    if (surface.getDevicePosition(device, &x, &y, null) == 0) return null;
+
+    // Surface coordinates include the native window's decorations. Convert
+    // to pane-local logical pixels before TerminalView applies the grid scale.
+    var ox: f64 = undefined;
+    var oy: f64 = undefined;
+    native.getSurfaceTransform(&ox, &oy);
+    var pos: [2]f64 = undefined;
+    if (native.as(gtk.Widget).translateCoordinates(widget, x - ox, y - oy, &pos[0], &pos[1]) == 0) return null;
+    return pos;
 }
 
 fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) callconv(.c) c_int {
@@ -219,10 +232,7 @@ fn onScroll(scroll: *gtk.EventControllerScroll, dx: f64, dy: f64, self: *Self) c
     const horizontal = @abs(dx) > @abs(dy);
     const smooth = scroll.getUnit() == .surface;
     if (!mods.shift_mask and view.wantsWheel(horizontal)) {
-        // GTK scroll events need not carry a position. Translate the latest
-        // pointer location through the current strip transform, not the focus.
-        var pos: [2]f64 = .{ 0, 0 };
-        _ = self.asWidget().translateCoordinates(widget, self.pointer[0], self.pointer[1], &pos[0], &pos[1]);
+        const pos = wheelPosition(controller, widget) orelse return 0;
         view.sendWheel(if (horizontal) dx else dy, horizontal, smooth, pos, mods);
         return 1;
     }
@@ -593,12 +603,11 @@ test "outer borders stay inside and odd and even dividers occupy one band" {
     }
 }
 
-test "typing keeps the pointer hidden across layout motion, duplicate motion and scrolling" {
+test "typing keeps the pointer hidden across layout motion and scrolling" {
     if (gtk.initCheck() == 0) return error.SkipZigTest;
     var area: Self = undefined;
     area.widget = gtk.Overlay.new();
     area.pointer_hidden = false;
-    area.pointer = .{ 10, 20 };
     const widget = area.asWidget();
     _ = widget.as(gobject.Object).refSink();
     defer widget.as(gobject.Object).unref();
@@ -609,15 +618,13 @@ test "typing keeps the pointer hidden across layout motion, duplicate motion and
     try std.testing.expectEqualStrings("none", std.mem.span(widget.getCursor().?.getName().?));
     // No current GDK event: same timestamp as a synthetic layout motion.
     onPointerMotion(motion, 10, 25, &area);
-    try std.testing.expectEqual([2]f64{ 10, 25 }, area.pointer);
-    try std.testing.expect(area.pointer_hidden);
-    area.updatePointer(10, 25, 100);
     try std.testing.expect(area.pointer_hidden);
     const scroll = gtk.EventControllerScroll.new(.{ .vertical = true });
     defer scroll.as(gobject.Object).unref();
+    try std.testing.expect(wheelPosition(scroll.as(gtk.EventController), widget) == null);
     _ = onScroll(scroll, 0, 0.1, &area);
     try std.testing.expect(area.pointer_hidden);
-    area.updatePointer(10.5, 25, 101);
+    area.restorePointer();
     try std.testing.expect(!area.pointer_hidden);
     try std.testing.expect(widget.getCursor() == null);
 }
