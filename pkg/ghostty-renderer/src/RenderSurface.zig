@@ -156,20 +156,22 @@ pub fn memoryTextureDisplayP3(alloc: std.mem.Allocator, width: c_int, height: c_
     return textureFromPixels(alloc, width, height, pixels, .b8g8r8a8_premultiplied, true, null);
 }
 
+pub fn displayP3() !*gdk.ColorState {
+    const params = gdk.CicpParams.new();
+    defer params.unref();
+    params.setColorPrimaries(12); // SMPTE EG 432-1 (Display P3)
+    params.setTransferFunction(13); // sRGB transfer
+    params.setMatrixCoefficients(0); // RGB
+    params.setRange(.full);
+    return params.buildColorState(null) orelse return error.UnsupportedDisplayP3;
+}
+
 fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat, comptime display_p3: bool, bands: ?*Bands) !*gdk.Texture {
     if (format != .r8g8b8a8_premultiplied and format != .b8g8r8a8_premultiplied) return error.InvalidFrameFormat;
     if (width <= 0 or height <= 0) return error.InvalidFrameSize;
     const stride = try std.math.mul(usize, @intCast(width), 4);
     if (pixels.len != try std.math.mul(usize, stride, @intCast(height))) return error.InvalidFrameSize;
-    const color = if (display_p3) blk: {
-        const params = gdk.CicpParams.new();
-        defer params.unref();
-        params.setColorPrimaries(12); // SMPTE EG 432-1 (Display P3)
-        params.setTransferFunction(13); // sRGB transfer
-        params.setMatrixCoefficients(0); // RGB
-        params.setRange(.full);
-        break :blk params.buildColorState(null) orelse return error.UnsupportedDisplayP3;
-    } else {};
+    const color = if (display_p3) try displayP3() else {};
     defer if (display_p3) color.unref();
     const holder = try alloc.create(MemoryHolder);
     holder.* = .{ .alloc = alloc, .pixels = pixels };

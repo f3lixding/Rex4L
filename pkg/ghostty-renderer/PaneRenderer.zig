@@ -127,20 +127,28 @@ pub const Pane = struct {
         try self.renderer.updateFrame(&state, true);
     }
 
-    pub fn drawPrepared(self: *Pane) ![]u8 {
-        const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
-        defer if (metal) pool.deinit();
-        if (!metal) try self.renderer.api.enterContext();
-        defer if (!metal) self.renderer.api.threadExit();
-        if (!metal) self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
+    /// Borrowed until the next draw or pane destruction.
+    pub fn drawMetal(self: *Pane) !r.Metal.Target {
+        const pool = @import("objc").AutoreleasePool.init();
+        defer pool.deinit();
         try self.renderer.drawFrame(true);
-        if (metal) {
-            const target = self.renderer.api.completed orelse return error.NoCompletedFrame;
-            defer self.renderer.api.completed = null;
-            const viewport = self.renderer.api.viewport;
-            if (target.width != viewport.width or target.height != viewport.height) return error.UnexpectedFrameSize;
-            return r.Metal.copyPixels(self.host.alloc, target);
-        }
+        const target = self.renderer.api.completed orelse return error.NoCompletedFrame;
+        defer self.renderer.api.completed = null;
+        const viewport = self.renderer.api.viewport;
+        if (target.width != viewport.width or target.height != viewport.height) return error.UnexpectedFrameSize;
+        return target;
+    }
+
+    pub fn readMetal(self: *Pane, target: r.Metal.Target) ![]u8 {
+        return r.Metal.copyPixels(self.host.alloc, target);
+    }
+
+    pub fn drawPrepared(self: *Pane) ![]u8 {
+        if (metal) return self.readMetal(try self.drawMetal());
+        try self.renderer.api.enterContext();
+        defer self.renderer.api.threadExit();
+        self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
+        try self.renderer.drawFrame(true);
         const output = self.renderer.takeFrame() orelse return error.NoCompletedFrame;
         return switch (output) {
             .memory => |m| m.pixels,

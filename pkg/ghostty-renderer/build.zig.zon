@@ -13,5 +13,5 @@
             .hash = "ghostty-1.4.1-dev-5UdBCxbdqAWvTbEDu8LHIX61u3JHpYit3s8zjCphO4mh",
         },
     },
-    .paths = .{ "build.zig", "build.zig.zon", "core_build.zig", "PaneRenderer.zig", "root.zig", "gpu_smoke.zig", "src", "upstream", "LICENSE" },
+    .paths = .{ "build.zig", "build.zig.zon", "core_build.zig", "PaneRenderer.zig", "root.zig", "gpu_smoke.zig", "metal_smoke.zig", "src", "upstream", "LICENSE" },
 }

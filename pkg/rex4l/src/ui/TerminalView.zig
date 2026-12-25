@@ -28,6 +28,7 @@ pub const padding_y = 0;
 
 // Panes share Ghostty's device and font grids, not their frame state.
 var gpu: ?vt.Host = null;
+var metal_bridge: ?renderer.MetalBridge = null;
 var views: usize = 0;
 
 surface: *renderer.RenderSurface,
@@ -74,6 +75,14 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../F
     if (gpu == null) {
         const families = if (glib.getenv("REX4L_FONT_FAMILY")) |value| std.mem.span(value) else "";
         gpu = try vt.Host.init(alloc, families, font.data[0..font.len]);
+        if (backend == .metal and glib.getenv("REX4L_METAL_READBACK") == null) {
+            if (gdk.Display.getDefault()) |display| {
+                metal_bridge = renderer.MetalBridge.init(display) catch |err| blk: {
+                    std.log.warn("Metal bridge unavailable: {t}; using readback", .{err});
+                    break :blk null;
+                };
+            }
+        }
     }
     self.* = .{
         .surface = renderer.RenderSurface.new(),
@@ -418,7 +427,9 @@ fn presentFrame(self: *Self) !void {
         const pane = &self.pane.?;
         try pane.prepareFrame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
         self.stale = false;
-        self.drawing = try self.replica.emulator.io.concurrent(drawGpu, .{ pane, self, w, h, self.trace_frames });
+        // CPU cursor effects still require writable pixels.
+        const bridge = if (self.cursor_shader == .off) metal_bridge else null;
+        self.drawing = try self.replica.emulator.io.concurrent(drawGpu, .{ pane, self, w, h, self.trace_frames, bridge });
         return;
     }
     const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
@@ -429,21 +440,44 @@ const Drawn = struct {
     source: c_uint,
     width: c_int,
     height: c_int,
-    pixels: anyerror![]u8,
+    frame: anyerror!Frame,
     start: i64,
     end: i64,
 };
 
+const Frame = union(enum) {
+    pixels: []u8,
+    image: *renderer.MetalBridge.Image,
+
+    fn discard(self: Frame, alloc: std.mem.Allocator) void {
+        switch (self) {
+            .pixels => |pixels| alloc.free(pixels),
+            .image => |image| if (backend == .metal) renderer.MetalBridge.discard(image) else unreachable,
+        }
+    }
+};
+
 // Worker: only touch the prepared pane, never GTK objects or the live VT.
-fn drawGpu(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool) Drawn {
+fn drawFrame(pane: *vt.Pane, bridge: ?renderer.MetalBridge) !Frame {
+    if (backend == .metal) {
+        if (bridge) |b| {
+            const target = try pane.drawMetal();
+            if (b.copy(target.surface, @intCast(target.width), @intCast(target.height))) |image| return .{ .image = image };
+            return .{ .pixels = try pane.readMetal(target) };
+        }
+    }
+    return .{ .pixels = try pane.drawPrepared() };
+}
+
+fn drawGpu(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool, bridge: ?renderer.MetalBridge) Drawn {
     const start = if (trace) glib.getMonotonicTime() else 0;
-    const pixels = pane.drawPrepared();
+    const frame = drawFrame(pane, bridge);
     const end = if (trace) glib.getMonotonicTime() else 0;
     return .{
         .source = glib.idleAddFull(glib.PRIORITY_HIGH_IDLE, finishGpu, context, null),
         .width = width,
         .height = height,
-        .pixels = pixels,
+        .frame = frame,
         .start = start,
         .end = end,
     };
@@ -456,7 +490,7 @@ fn discardDrawing(self: *Self) void {
         const result = job.await(self.replica.emulator.io);
         self.drawing = null;
         _ = glib.Source.remove(result.source);
-        if (result.pixels) |pixels| self.replica.emulator.alloc.free(pixels) else |_| {}
+        if (result.frame) |frame| frame.discard(self.replica.emulator.alloc) else |_| {}
         self.redraw = false;
     }
 }
@@ -478,22 +512,34 @@ fn finishGpu(data: ?*anyopaque) callconv(.c) c_int {
             std.debug.print("frame-trace pane={s} wake={s} due_us={?d}\n", .{ self.block_id, if (wake) |w| @tagName(w.kind) else "none", if (wake) |w| now + @as(i64, @intCast(w.delay_ms)) * 1000 else null });
         }
     }
-    const pixels = result.pixels catch |err| {
+    const frame = result.frame catch |err| {
         if (!self.render_failed) std.log.err("{t} draw failed: {t}", .{ backend, err });
         self.render_failed = true;
         return 0;
     };
     if (self.stale) {
-        self.replica.emulator.alloc.free(pixels);
+        frame.discard(self.replica.emulator.alloc);
         return 0;
     }
-    self.publish(result.width, result.height, pixels) catch |err| {
+    self.publishFrame(result.width, result.height, frame) catch |err| {
         if (!self.render_failed) std.log.err("{t} presentation failed: {t}", .{ backend, err });
         self.render_failed = true;
         return 0;
     };
     self.render_failed = false;
     return 0;
+}
+
+fn publishFrame(self: *Self, w: c_int, h: c_int, frame: Frame) !void {
+    switch (frame) {
+        .pixels => |pixels| return self.publish(w, h, pixels),
+        .image => |image| if (backend == .metal) {
+            const texture = metal_bridge.?.texture(image, w, h);
+            defer texture.as(gobject.Object).unref();
+            self.surface.setTexture(texture, .top_left);
+            self.didPublish(w, h);
+        } else unreachable,
+    }
 }
 
 fn publish(self: *Self, w: c_int, h: c_int, pixels: []u8) !void {
@@ -515,6 +561,10 @@ fn publish(self: *Self, w: c_int, h: c_int, pixels: []u8) !void {
         defer texture.as(gobject.Object).unref();
         self.surface.setTexture(texture, if (backend == .opengl) .bottom_left else .top_left);
     }
+    self.didPublish(w, h);
+}
+
+fn didPublish(self: *Self, w: c_int, h: c_int) void {
     if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
     if (!self.has_frame) {
         self.has_frame = true;
@@ -541,6 +591,10 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
     views -= 1;
 
     if (views == 0) {
+        if (backend == .metal) {
+            if (metal_bridge) |bridge| bridge.deinit();
+            metal_bridge = null;
+        }
         if (gpu) |*instance| instance.deinit();
         gpu = null;
     }
@@ -873,7 +927,7 @@ test "a busy pane coalesces redraws and retires its pending completion before te
                 .source = glib.idleAdd(unexpectedCompletion, null),
                 .width = 1,
                 .height = 1,
-                .pixels = std.testing.allocator.alloc(u8, 4),
+                .frame = .{ .pixels = std.testing.allocator.alloc(u8, 4) catch unreachable },
                 .start = 0,
                 .end = 0,
             };

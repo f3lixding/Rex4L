@@ -29,8 +29,8 @@ pub const custom_shader_target: shadertoy.Target = .msl;
 // The fragCoord for Metal shaders is +Y = down.
 pub const custom_shader_y_is_down = true;
 
-/// Pane.drawPrepared waits for completion and copies the pixels before
-/// returning. GTK retains the copy, so no previous Metal frame is in flight.
+/// The worker finishes the GL blit or CPU readback before returning.
+/// GTK retains the copy, so no previous Metal frame is in flight.
 pub const swap_chain_count = 1;
 
 // Rex supplies the size and consumes finished pixels without an NSView.

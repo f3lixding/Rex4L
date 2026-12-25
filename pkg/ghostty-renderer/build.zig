@@ -38,10 +38,25 @@ pub fn build(b: *std.Build) void {
         },
     });
 
+    if (metal) {
+        presentation.addCSourceFile(.{ .file = b.path("src/metal_blit.c") });
+        presentation.linkFramework("OpenGL", .{});
+    }
     const tests = b.addTest(.{ .root_module = presentation });
     if (metal) tests.bundle_ubsan_rt = true;
     b.step("test", "Run renderer tests").dependOn(&b.addRunArtifact(tests).step);
-    if (metal_core) |module| cores.addMetalSmoke(b, target, optimize, module);
+    if (metal_core) |module| {
+        const smoke = cores.addMetalSmoke(b, target, optimize, module);
+        const options = b.addOptions();
+        options.addOption(bool, "presentation", metal);
+        smoke.addOptions("smoke_options", options);
+        if (metal) {
+            smoke.addImport("presentation", presentation);
+            smoke.addImport("gtk", bindings.module("gtk4"));
+            smoke.addImport("gdk", bindings.module("gdk4"));
+            smoke.addImport("gobject", bindings.module("gobject2"));
+        }
+    }
     if (macos) return;
 
     const smoke = b.addExecutable(.{

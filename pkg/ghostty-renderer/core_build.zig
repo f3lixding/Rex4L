@@ -37,7 +37,7 @@ pub fn metalCore(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.
     return module;
 }
 
-pub fn addMetalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, module: *std.Build.Module) void {
+pub fn addMetalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, module: *std.Build.Module) *std.Build.Module {
     const smoke = b.addExecutable(.{
         .name = "ghostty-metal-smoke",
         .root_module = b.createModule(.{
@@ -49,6 +49,7 @@ pub fn addMetalSmoke(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
     });
     smoke.bundle_ubsan_rt = true;
     b.step("test-ghostty-metal", "Verify offscreen Ghostty rendering on Metal").dependOn(&b.addRunArtifact(smoke).step);
+    return smoke.root_module;
 }
 
 /// Upstream only publishes the VT module. Reuse the dependency setup of its

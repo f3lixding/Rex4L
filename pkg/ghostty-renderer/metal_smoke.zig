@@ -61,5 +61,39 @@ pub fn main(init: std.process.Init) !void {
     defer alloc.free(resized);
     try std.testing.expectEqual(@as(usize, w + cell.width) * h * 4, resized.len);
     try std.testing.expectEqualSlices(u8, repeated, pixels);
+    if (@import("smoke_options").presentation) try checkBridge(init, &pane, &term, w, h);
     std.debug.print("Ghostty Metal offscreen frame checks passed\n", .{});
+}
+
+fn checkBridge(init: std.process.Init, pane: *core.Pane, term: *core.Terminal, w: u32, h: u32) !void {
+    const Bridge = @import("presentation").MetalBridge;
+    const gdk = @import("gdk");
+    if (@import("gtk").initCheck() == 0) return error.NoDisplay;
+    const bridge = try Bridge.init(gdk.Display.getDefault().?);
+    defer bridge.deinit();
+    try pane.prepareFrame(term, w, h, 0, 0, true);
+    const target = try pane.drawMetal();
+    const expected = try pane.readMetal(target);
+    defer init.gpa.free(expected);
+    var copy = try init.io.concurrent(Bridge.copy, .{ bridge, target.surface, @as(c_int, @intCast(w)), @as(c_int, @intCast(h)) });
+    const image = copy.await(init.io) orelse return error.MetalBlitFailed;
+    const texture = bridge.texture(image, @intCast(w), @intCast(h));
+    defer texture.as(@import("gobject").Object).unref();
+    // Reuse the source before reading the GDK texture: GTK must own a snapshot.
+    var stream: core.TerminalStream = .init(.{ .allocator = init.gpa, .handler = .init(term) });
+    defer stream.deinit();
+    stream.nextSlice("\x1b[48;2;0;0;255m\x1b[2J");
+    try pane.prepareFrame(term, w, h, 0, 0, false);
+    const replacement = try pane.readMetal(try pane.drawMetal());
+    defer init.gpa.free(replacement);
+    try std.testing.expect(!std.mem.eql(u8, expected, replacement));
+    const downloader = gdk.TextureDownloader.new(texture);
+    defer downloader.free();
+    downloader.setFormat(.b8g8r8a8_premultiplied);
+    downloader.setColorState(texture.getColorState());
+    const actual = try init.gpa.alloc(u8, expected.len);
+    defer init.gpa.free(actual);
+    downloader.downloadInto(actual.ptr, w * 4);
+    try std.testing.expectEqualSlices(u8, expected, actual);
+    std.debug.print("Metal -> GTK GL frame matches BGRA readback\n", .{});
 }
