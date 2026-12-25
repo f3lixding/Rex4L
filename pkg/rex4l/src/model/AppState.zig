@@ -257,6 +257,8 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
         }
         if (previous) |old| {
             if (old.selected) |w| session.selected = session.find(w.window_id) orelse session.selected;
+            if (old.recent) |w| session.recent = session.find(w.window_id);
+            if (session.recent == session.selected) session.recent = null;
         }
         if (session.selected == null and session.windows.items.len != 0) session.selected = session.windows.items[0];
     }
@@ -332,6 +334,7 @@ pub fn setActiveWindow(self: *Self, window: *Window) void {
     self.active_window = window;
     for (self.sessions.items) |*session| {
         if (std.mem.eql(u8, session.id, window.session_id)) {
+            if (session.selected != window) session.recent = session.selected;
             session.selected = window;
             break;
         }

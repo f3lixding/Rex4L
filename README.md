@@ -133,6 +133,8 @@ You can also click a thumbnail, or click a session name or press **Enter** to sw
 
 Press **Leader + 1–9** to select windows **01–09**, or **Leader + 0** for window **10**. This also applies to `tmux/<digit>` bindings that pass the same digit as the `client.tab.goto` index.
 
+**Leader + b** toggles between the two most recently visited windows in this session. To remap it in `init.lua`, use `rex.unbind("tmux/b")` and `rex.bind("tmux/v", "client.tab.toggle_last")`.
+
 For just the current session's window list, press **Leader+w** or click the windows or grid icon. Explicit Rex bindings take precedence.
 
 Press **Leader**, then **Ctrl+O**, to toggle between the current session and the last session you visited. This returns to the window you left in that session. The command palette action is **Toggle Last Session**, and the Rex binding action is `session.toggle_last`.

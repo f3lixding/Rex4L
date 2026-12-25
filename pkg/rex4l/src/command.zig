@@ -4,7 +4,7 @@ const std = @import("std");
 pub const Direction = enum { left, right, up, down };
 pub const Step = enum { next, previous };
 pub const Target = union(enum) { next, previous, last, id: []const u8 };
-pub const WindowTarget = union(enum) { next, previous, last, id: []const u8, index: usize };
+pub const WindowTarget = union(enum) { next, previous, last, recent, id: []const u8, index: usize };
 
 /// Capture the origin before crossing threads. Global actions need no origin.
 pub const Context = struct {

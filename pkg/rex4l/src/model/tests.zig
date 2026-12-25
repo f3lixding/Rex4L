@@ -253,6 +253,18 @@ test "unchanged windows retain identity and local layout; replacement can coexis
     try std.testing.expectEqualStrings("sibling", state.retired.items[0].block());
 }
 
+test "recent window follows identity across reorder and toggles back" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reconcile(&state, &.{ .{ .window_id = "a" }, .{ .window_id = "b" } });
+    state.setActiveWindow(state.sessionById("s").?.find("b").?);
+    try reconcile(&state, &.{ .{ .window_id = "b" }, .{ .window_id = "a" } });
+    const session = state.sessionById("s").?;
+    state.setActiveWindow(session.target(state.active_window.?, .recent).?);
+    try expect(state.active_window == session.find("a"));
+    try expect(session.recent == session.find("b"));
+}
+
 test "pending selection, tab numbers and wrap in server order" {
     var state = AppState.init(alloc);
     defer state.deinit();

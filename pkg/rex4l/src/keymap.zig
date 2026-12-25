@@ -189,6 +189,7 @@ const clientDefaults = [_]Wire.Binding{
     .{ .mode = "tmux", .keys = &.{"t"}, .action = "client.session_picker.toggle" },
     .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
+    .{ .mode = "tmux", .keys = &.{"b"}, .action = "client.tab.toggle_last" },
     .{ .mode = "tmux", .keys = &.{"ctrl+o"}, .action = "session.toggle_last" },
     .{ .mode = "menu", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
     .{ .mode = "menu", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
@@ -318,6 +319,7 @@ fn action(b: Wire.Binding) ?commands.Command {
     if (eql(u8, a, "session.new")) return .session_new;
     if (eql(u8, a, "session.next")) return .{ .session_select = .next };
     if (eql(u8, a, "session.previous")) return .{ .session_select = .previous };
+    if (eql(u8, a, "client.tab.toggle_last")) return .{ .window_select = .recent };
     if (eql(u8, a, "session.toggle_last")) return .session_toggle_last;
     if (eql(u8, a, "pane.focus") or eql(u8, a, "pane.move")) {
         const dir = arg(b, "direction");

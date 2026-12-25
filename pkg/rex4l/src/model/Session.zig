@@ -8,6 +8,7 @@ windows: std.ArrayList(*Window) = .empty,
 load_failed: bool = false,
 // Borrowed from windows; rebuilt on every reconciliation.
 selected: ?*Window = null,
+recent: ?*Window = null,
 
 pub fn find(self: *const @This(), id: []const u8) ?*Window {
     for (self.windows.items) |window| if (std.mem.eql(u8, window.window_id, id)) return window;
@@ -23,5 +24,6 @@ pub fn target(self: *const @This(), current: *Window, choice: WindowTarget) ?*Wi
         .index => |i| if (i < windows.len) windows[i] else null,
         .id => |id| self.find(id),
         .last => windows[windows.len - 1],
+        .recent => self.recent,
     };
 }

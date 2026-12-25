@@ -28,6 +28,7 @@ pub const items = [_]Item{
     .{ .title = "List Windows…", .keywords = "switch tab status line", .command = .window_pick },
     .{ .title = "New Window", .keywords = "tab create new-window", .command = .window_new },
     .{ .title = "Rename Window…", .keywords = "tab", .command = .prompt_window_rename },
+    .{ .title = "Toggle Last Window", .keywords = "tab recent", .command = .{ .window_select = .recent } },
     .{ .title = "Next Window", .keywords = "tab", .command = .{ .window_select = .next } },
     .{ .title = "Previous Window", .keywords = "tab", .command = .{ .window_select = .previous } },
     .{ .title = "Split Pane Right", .keywords = "horizontal", .command = .{ .pane_split = .{ .direction = .right } } },
