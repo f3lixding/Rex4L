@@ -8,21 +8,20 @@
 
 ## Rex4L in action
 
-![Rex4L creates a session from the splash screen, scrolls through shell history, splits and zooms panes, then moves and enlarges a window preview before switching sessions](docs/rex4l.gif)
+![Rex4L shows letter hints on tiled panes, zooms out to live column previews, searches and copies a line in the shell, then switches sessions](docs/rex4l-pane-tour.gif)
 
 The captions show the action on the left and the Linux shortcut or mouse gesture on the right. When you see **Ctrl+B**, press and release it before the next key.
 
 | In the demo | Try it |
 | --- | --- |
-| 0:00 · Start a session | Press **Ctrl+B**, then `:`. Search for `new session` and press **Enter**. |
-| 0:07 · Customize the terminal | Set a [wallpaper and cursor glow](#terminal-theme-and-block-borders) in `init.lua`. |
-| 0:11 · Browse pane history | Scroll up, then type to return to the live prompt. |
-| 0:16 · Split a pane | Choose **Split Pane Right** in the palette to open a shell in the same directory. |
-| 0:23 · Navigate columns | Press **Ctrl+B**, then **u**. Use **Shift+wheel** to change columns. |
-| 0:28 · Zoom a pane | Choose **Toggle Pane Zoom** in the palette, then move to another pane to exit zoom. |
-| 0:35 · Preview windows | Press **Ctrl+B**, then **w**. Move through the list with **j** and **k**. |
-| 0:40 · Arrange session previews | Press **Ctrl+B**, then **s**. Drag a preview, right-click to zoom, or middle-click to reset the grid. |
-| 0:51 · Switch back | Press **Ctrl+B**, then **t** to toggle the sidebar, or **Ctrl+B**, then **Ctrl+O** to return to the last session. |
+| 0:01 · Pick a pane | Press **Ctrl+B**, then **q**. Type the letter on a pane to focus it. |
+| 0:04 · Switch Vim tabs | Click a tab in Vim with mouse support enabled. |
+| 0:08 · Navigate columns | Press **Ctrl+B**, then **Ctrl+U** for [scrolling view](#scrolling-view). Move with **Shift+wheel** and center the pane with **Ctrl+B**, then **Ctrl+Y**. |
+| 0:13 · See all panes live | Press **Ctrl+B**, then **q** to zoom out. Move the highlight with **h/j/k/l**. Focus stays put until you press **Enter**. |
+| 0:23 · Search and copy | Press **Ctrl+B**, then **[** for [copy mode](#copy-mode). Start a search with **/**, clear it with **Ctrl+U**, then type a new query and press **Enter**. Select the line with **Shift+V** and copy with **y**. |
+| 0:34 · Preview windows | Press **Ctrl+B**, then **w**. Move through the list with **j** and **k**. |
+| 0:39 · Arrange session previews | Press **Ctrl+B**, then **s**. Drag a preview, right-click to zoom, or middle-click to reset the grid. |
+| 0:50 · Switch back | Press **Ctrl+B**, then **t** to toggle the sidebar, or **Ctrl+B**, then **Ctrl+O** to return to the last session. |
 
 Paste clipboard text into the active pane with **Cmd+V** on macOS or **Ctrl+Shift+V** on Linux. **Ctrl+V** goes to the terminal application.
 
