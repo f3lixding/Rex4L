@@ -505,14 +505,17 @@ fn publish(self: *Self, w: c_int, h: c_int, pixels: []u8) !void {
             if (state.cursor.viewport) |pos| CursorShader.apply(self.cursor_shader, pixels, w, h, self.cell, pos.x, pos.y, backend == .opengl);
         }
     }
-    const texture = switch (backend) {
-        .software => try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied),
-        .metal => try renderer.memoryTextureDisplayP3(alloc, w, h, pixels),
-        .opengl => try renderer.memoryTexture(alloc, w, h, pixels),
-    };
-    defer texture.as(gobject.Object).unref();
+    if (backend == .metal) {
+        try self.surface.setMetalFrame(alloc, w, h, pixels);
+    } else {
+        const texture = if (backend == .software)
+            try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied)
+        else
+            try renderer.memoryTexture(alloc, w, h, pixels);
+        defer texture.as(gobject.Object).unref();
+        self.surface.setTexture(texture, if (backend == .opengl) .bottom_left else .top_left);
+    }
     if (self.trace_frames) self.surface.trace_image = self.surface.trace_image_pending;
-    self.surface.setTexture(texture, if (backend == .opengl) .bottom_left else .top_left);
     if (!self.has_frame) {
         self.has_frame = true;
         std.log.debug("Presented first terminal frame ({d}×{d})", .{ w, h });

@@ -13,11 +13,19 @@ test {
     _ = cursor;
 }
 
+// Large uploads through GTK's macOS GL renderer cause additional 16 MiB
+// driver allocations. Keep uploads below that threshold, including padding.
+// Beyond 192 MiB fall back to the original single-texture path.
+const Bands = [16]?*gdk.Texture;
+const no_bands: Bands = @splat(null);
+const upload_budget = 12 * 1024 * 1024;
+
 pub const RenderSurface = extern struct {
     const Self = @This();
     pub const Parent = gtk.Widget;
     parent_instance: Parent,
     texture: ?*gdk.Texture,
+    bands: Bands,
     origin: Origin,
     trace_image_pending: u64,
     trace_image: u64,
@@ -48,10 +56,18 @@ pub const RenderSurface = extern struct {
     /// Main thread only. The surface retains its own reference to the frame.
     pub fn setTexture(self: *Self, texture: *gdk.Texture, origin: Origin) void {
         _ = texture.as(gobject.Object).ref();
-        if (self.texture) |old| old.as(gobject.Object).unref();
+        self.clearTexture();
         self.texture = texture;
         self.origin = origin;
         self.asWidget().queueDraw();
+    }
+
+    pub fn setMetalFrame(self: *Self, alloc: std.mem.Allocator, w: c_int, h: c_int, pixels: []u8) !void {
+        var bands = no_bands;
+        const texture = try textureFromPixels(alloc, w, h, pixels, .b8g8r8a8_premultiplied, true, &bands);
+        defer texture.as(gobject.Object).unref();
+        self.setTexture(texture, .top_left);
+        self.bands = bands;
     }
 
     fn classInit(class: *Class) callconv(.c) void {
@@ -61,6 +77,7 @@ pub const RenderSurface = extern struct {
 
     fn instanceInit(self: *Self, _: *Class) callconv(.c) void {
         self.texture = null;
+        self.bands = no_bands;
         self.origin = .top_left;
         self.trace_image_pending = 0;
         self.trace_image = 0;
@@ -71,6 +88,8 @@ pub const RenderSurface = extern struct {
         const old = self.texture;
         self.texture = null;
         if (old) |texture| texture.as(gobject.Object).unref();
+        for (self.bands) |band| (band orelse break).as(gobject.Object).unref();
+        self.bands = no_bands;
     }
 
     fn dispose(self: *Self) callconv(.c) void {
@@ -86,6 +105,24 @@ pub const RenderSurface = extern struct {
         // the terminal grid. Fit the last frame until the new texture arrives.
         const css_w: f32 = @floatFromInt(widget.getWidth());
         const css_h: f32 = @floatFromInt(widget.getHeight());
+        if (self.trace_image != 0) std.debug.print("snapshot-trace at_us={d} img={d}\n", .{ glib.getMonotonicTime(), self.trace_image });
+        // Only split at native resolution: filtering across separate textures
+        // during a resize could otherwise introduce visible seams.
+        const scale = widget.getScaleFactor();
+        if (self.bands[0] != null and texture.getWidth() == widget.getWidth() * scale and texture.getHeight() == widget.getHeight() * scale) {
+            const factor: f32 = @floatFromInt(scale);
+            var y: c_int = 0;
+            for (self.bands) |item| {
+                const band = item orelse break;
+                const h: f32 = @floatFromInt(band.getHeight());
+                snap.appendTexture(band, &.{
+                    .f_origin = .{ .f_x = 0, .f_y = @as(f32, @floatFromInt(y)) / factor },
+                    .f_size = .{ .f_width = css_w, .f_height = h / factor },
+                });
+                y += band.getHeight();
+            }
+            return;
+        }
         const flip = self.origin == .bottom_left;
         if (flip) {
             snap.save();
@@ -93,7 +130,6 @@ pub const RenderSurface = extern struct {
             snap.scale(1, -1);
         }
         defer if (flip) snap.restore();
-        if (self.trace_image != 0) std.debug.print("snapshot-trace at_us={d} img={d}\n", .{ glib.getMonotonicTime(), self.trace_image });
         snap.appendTexture(texture, &.{
             .f_origin = .{ .f_x = 0, .f_y = 0 },
             .f_size = .{ .f_width = css_w, .f_height = css_h },
@@ -113,14 +149,14 @@ pub fn memoryTexture(alloc: std.mem.Allocator, width: c_int, height: c_int, pixe
 }
 
 pub fn memoryTextureFormat(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat) !*gdk.Texture {
-    return textureFromPixels(alloc, width, height, pixels, format, false);
+    return textureFromPixels(alloc, width, height, pixels, format, false, null);
 }
 
 pub fn memoryTextureDisplayP3(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8) !*gdk.Texture {
-    return textureFromPixels(alloc, width, height, pixels, .b8g8r8a8_premultiplied, true);
+    return textureFromPixels(alloc, width, height, pixels, .b8g8r8a8_premultiplied, true, null);
 }
 
-fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat, comptime display_p3: bool) !*gdk.Texture {
+fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixels: []u8, format: gdk.MemoryFormat, comptime display_p3: bool, bands: ?*Bands) !*gdk.Texture {
     if (format != .r8g8b8a8_premultiplied and format != .b8g8r8a8_premultiplied) return error.InvalidFrameFormat;
     if (width <= 0 or height <= 0) return error.InvalidFrameSize;
     const stride = try std.math.mul(usize, @intCast(width), 4);
@@ -150,7 +186,26 @@ fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixe
     builder.setStride(stride);
     builder.setColorState(color);
     builder.setBytes(bytes);
-    return builder.build();
+    const full = builder.build();
+    if (bands) |out| buildBands(builder, bytes, stride, @intCast(height), upload_budget, out);
+    return full;
+}
+
+fn buildBands(builder: *gdk.MemoryTextureBuilder, bytes: *glib.Bytes, stride: usize, height: usize, budget: usize, out: *Bands) void {
+    const rows = budget / stride;
+    if (rows == 0 or rows >= height or rows * out.len < height) return;
+    var y: usize = 0;
+    for (out) |*band| {
+        const h = @min(rows, height - y);
+        // GBytes slices retain the original frame; no pixel copies.
+        const slice = bytes.newFromBytes(y * stride, h * stride);
+        defer slice.unref();
+        builder.setHeight(@intCast(h));
+        builder.setBytes(slice);
+        band.* = builder.build();
+        y += h;
+        if (y == height) break;
+    }
 }
 
 fn memoryDestroy(data: ?*anyopaque) callconv(.c) void {
@@ -185,6 +240,30 @@ test "Metal texture retains its Display P3 color state and bytes" {
     defer cicp.unref();
     try std.testing.expectEqual(@as(c_uint, 12), cicp.getColorPrimaries());
     try std.testing.expectEqual(@as(c_uint, 13), cicp.getTransferFunction());
+}
+
+test "upload bands retain their rows and the final partial band" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const builder = gdk.MemoryTextureBuilder.new();
+    defer builder.unref();
+    builder.setWidth(1);
+    builder.setStride(4);
+    builder.setFormat(.b8g8r8a8_premultiplied);
+    const pixels = [_]u8{ 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255 };
+    const bytes = glib.Bytes.new(&pixels, pixels.len);
+    var bands = no_bands;
+    defer for (bands) |band| (band orelse break).as(gobject.Object).unref();
+    buildBands(builder, bytes, 4, 3, 12, &bands);
+    try std.testing.expect(bands[0] == null);
+    buildBands(builder, bytes, 4, 3, 8, &bands);
+    bytes.unref();
+    try std.testing.expectEqual(2, bands[0].?.getHeight());
+    try std.testing.expectEqual(1, bands[1].?.getHeight());
+    try std.testing.expect(bands[2] == null);
+    var result: [pixels.len]u8 = undefined;
+    bands[0].?.download(&result, 4);
+    bands[1].?.download(result[8..], 4);
+    try std.testing.expectEqualSlices(u8, &pixels, &result);
 }
 
 test "invalid frame does not consume pixels" {
