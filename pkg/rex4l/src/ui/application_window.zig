@@ -275,6 +275,8 @@ pub const MainWindow = extern struct {
     }
 
     pub fn dismissOverlay(self: *Self, widget: *gtk.Widget) void {
+        // GTK needs the intact parent chain to release the focused entry's ancestors.
+        gobject.ext.as(gtk.Window, self).setFocus(null);
         self.overlay.removeOverlay(widget);
         self.context.status_line.bar.as(gtk.Widget).setSensitive(1);
         self.layout.as(gtk.Widget).setSensitive(1);
