@@ -135,6 +135,8 @@ Press **Leader + 1–9** to select windows **01–09**, or **Leader + 0** for wi
 
 **Leader + b** toggles between the two most recently visited windows in this session. To remap it in `init.lua`, use `rex.unbind("tmux/b")` and `rex.bind("tmux/v", "client.tab.toggle_last")`.
 
+**Leader + ;** toggles between the two most recently focused panes in this window. To remap it, use `rex.unbind("tmux/;")` and `rex.bind("tmux/p", "pane.toggle_last")`.
+
 For just the current session's window list, press **Leader+w** or click the windows or grid icon. Explicit Rex bindings take precedence.
 
 Press **Leader**, then **Ctrl+O**, to toggle between the current session and the last session you visited. This returns to the window you left in that session. The command palette action is **Toggle Last Session**, and the Rex binding action is `session.toggle_last`.

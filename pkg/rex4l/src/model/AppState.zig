@@ -301,6 +301,7 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
                     window.focus_after_unzoom = existing.focus_after_unzoom;
                 }
             }
+            window.inheritRecent(existing);
         }
         // A block may have moved to a different window in this session.
         for (window.tiled.blocks) |*block| {

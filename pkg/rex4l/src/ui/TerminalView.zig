@@ -643,7 +643,7 @@ pub fn handlePaneCommand(self: *Self, win: *MainWindow, cmd: commands.Command) !
             const area = win.terminal_area orelse return error.NotReady;
             if (area.window.scrolling.enabled) area.resizeColumn(cmd) else try self.run_ctx.dispatch(ctx, cmd);
         },
-        .pane_focus, .pane_select, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
+        .pane_focus, .pane_select, .pane_toggle_last, .pane_move, .pane_swap => try win.navigatePane(ctx, cmd),
 
         .window_select => |target| try win.selectWindow(target),
         .session_select => |target| try win.selectSession(target),

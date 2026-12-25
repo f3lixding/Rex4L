@@ -39,6 +39,7 @@ pub const items = [_]Item{
     .{ .title = "Toggle Scrolling View", .keywords = "layout tiled columns", .command = .{ .layout_cycle = .next } },
     .{ .title = "Toggle Pane Zoom", .command = .pane_toggle_zoom },
     .{ .title = "Balance Panes", .keywords = "equalize layout splits", .command = .layout_equalize },
+    .{ .title = "Toggle Last Pane", .keywords = "focus recent", .command = .pane_toggle_last },
     .{ .title = "Focus Next Pane", .command = .{ .pane_select = .next } },
     .{ .title = "Focus Previous Pane", .command = .{ .pane_select = .previous } },
     .{ .title = "Enter Copy Mode", .keywords = "scrollback", .command = .copy_mode_enter },

@@ -16,6 +16,7 @@ window_label: [:0]const u8,
 tiled: Tiled,
 scrolling: Scrolling,
 focus_index: usize = 0,
+recent_index: ?usize = null,
 canvas: struct {
     // Normalized center; null follows the automatic overview grid.
     center: ?[2]f64 = null,
@@ -85,6 +86,23 @@ pub fn matchesLayout(self: *const Self, view: View.Window) bool {
     return self.zoomed == (view.zoomed_block_id != null) and self.tiled.matches(view);
 }
 
+pub fn setFocus(self: *Self, index: usize) void {
+    if (index == self.focus_index) return;
+    self.recent_index = self.focus_index;
+    self.focus_index = index;
+}
+
+pub fn inheritRecent(self: *Self, old: *const Self) void {
+    if (old.visible().len == 0 or self.visible().len == 0) return;
+    const previous = old.visible()[old.focus_index].id;
+    self.recent_index = if (!std.mem.eql(u8, previous, self.visible()[self.focus_index].id))
+        self.indexOf(previous)
+    else if (old.recent_index) |i|
+        self.indexOf(old.tiled.blocks[i].id)
+    else
+        null;
+}
+
 pub fn navigationTarget(self: *const Self, cmd: commands.Command) ?usize {
     return self.navigationTargetFrom(self.focus_index, cmd);
 }
@@ -92,6 +110,10 @@ pub fn navigationTarget(self: *const Self, cmd: commands.Command) ?usize {
 pub fn navigationTargetFrom(self: *const Self, current: usize, cmd: commands.Command) ?usize {
     const panes = self.visible();
     if (panes.len < 2) return null;
+    if (cmd == .pane_toggle_last) {
+        const index = self.recent_index orelse return null;
+        return if (index < panes.len and index != current) index else null;
+    }
     // Full-height columns retain the original vertical split neighbors.
     const vertical = cmd == .pane_focus and (cmd.pane_focus == .up or cmd.pane_focus == .down);
     if (self.scrolling.enabled and !vertical) {

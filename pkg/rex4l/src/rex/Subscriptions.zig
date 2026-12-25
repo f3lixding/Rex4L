@@ -19,7 +19,7 @@ pub fn open(self: Self, window: *Window, take: bool) !void {
     try self.run_ctx.dispatch(.{ .session_id = window.session_id, .block_id = window.visible()[window.focus_index].id }, .{
         .pane_select = .{ .id = window.visible()[target].id },
     });
-    window.focus_index = target;
+    window.setFocus(target);
 }
 
 fn request(self: Self, window: *Window, mode: RunCtx.OpenMode) !void {

@@ -512,7 +512,7 @@ pub fn centerFocused(self: *Self) void {
 
 fn focus(self: *Self, index: usize) void {
     if (index == self.window.focus_index) return;
-    self.window.focus_index = index;
+    self.window.setFocus(index);
     if (self.window.scrolling.enabled) self.layout(true, false);
 }
 

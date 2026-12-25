@@ -74,6 +74,7 @@ pub const Command = union(enum) {
 
     pane_focus: Direction,
     pane_select: Target,
+    pane_toggle_last,
     pane_move: Direction,
     pane_swap: Direction,
     pane_resize: struct { direction: Direction, cells: ?u16 = null },
@@ -190,6 +191,7 @@ pub const Command = union(enum) {
             .layout_center,
             .pane_focus,
             .pane_select,
+            .pane_toggle_last,
             .pane_pick,
             .window_select,
             .window_pick,

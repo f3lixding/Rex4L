@@ -189,6 +189,7 @@ const clientDefaults = [_]Wire.Binding{
     .{ .mode = "tmux", .keys = &.{"t"}, .action = "client.session_picker.toggle" },
     .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
     .{ .mode = "tmux", .keys = &.{"ctrl+c"}, .action = "client.mode.exit" },
+    .{ .mode = "tmux", .keys = &.{";"}, .action = "pane.toggle_last" },
     .{ .mode = "tmux", .keys = &.{"b"}, .action = "client.tab.toggle_last" },
     .{ .mode = "tmux", .keys = &.{"ctrl+o"}, .action = "session.toggle_last" },
     .{ .mode = "menu", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
@@ -310,6 +311,7 @@ fn action(b: Wire.Binding) ?commands.Command {
     if (eql(u8, a, "client.session_picker.toggle")) return .session_picker_toggle;
     if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;
     if (eql(u8, a, "session.rename")) return .prompt_session_rename;
+    if (eql(u8, a, "pane.toggle_last")) return .pane_toggle_last;
     if (eql(u8, a, "pane.pick")) return .pane_pick;
     if (eql(u8, a, "layout.center")) return .layout_center;
     if (eql(u8, a, "layout.toggle")) return .{ .layout_cycle = .next };
@@ -387,6 +389,16 @@ test "zoom uses Ctrl on Linux and Command on macOS, with Shift for all panes" {
         matcher = .{ .mode = "tmux", .once = true };
         try std.testing.expect(matcher.pressKeyForOs(os, &.{}, minus, '-') == .pass);
     }
+}
+
+test "leader semicolon resolves to last pane and can be reassigned" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const defaults = try resolve(arena.allocator(), request.defaults[0].bindings);
+    var matcher: Matcher = .{ .mode = "tmux", .once = true };
+    try std.testing.expect(matcher.pressKey(defaults, Chord.parse(";").?, ';').command == .pane_toggle_last);
+    const custom = try resolve(arena.allocator(), &.{.{ .keys = &.{"ctrl+p"}, .action = "pane.toggle_last" }});
+    try std.testing.expect(matcher.pressKey(custom, Chord.parse("ctrl+p").?, 'p').command == .pane_toggle_last);
 }
 
 test "session picker toggle respects defaults, removal, reassignment and leader sequences" {

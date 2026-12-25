@@ -253,6 +253,19 @@ test "unchanged windows retain identity and local layout; replacement can coexis
     try std.testing.expectEqualStrings("sibling", state.retired.items[0].block());
 }
 
+test "recent pane toggles back without recording repeated focus" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reconcile(&state, &.{split});
+    const window = state.active_window.?;
+    try expect(window.navigationTarget(.pane_toggle_last) == null);
+    window.setFocus(1);
+    window.setFocus(1);
+    window.setFocus(window.navigationTarget(.pane_toggle_last).?);
+    try expect(window.focus_index == 0);
+    try expect(window.navigationTarget(.pane_toggle_last) == 1);
+}
+
 test "recent window follows identity across reorder and toggles back" {
     var state = AppState.init(alloc);
     defer state.deinit();
