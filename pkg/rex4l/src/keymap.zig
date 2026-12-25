@@ -79,6 +79,7 @@ pub const Matcher = struct {
             'q' => .pane_pick,
             's' => .session_pick,
             'w' => .window_pick,
+            '0'...'9' => .{ .window_select = .{ .index = windowDigitIndex(codepoint - '0') } },
             'h' => .{ .pane_focus = .left },
             'j' => .{ .pane_focus = .down },
             'k' => .{ .pane_focus = .up },
@@ -285,6 +286,10 @@ fn arg(b: Wire.Binding, name: []const u8) std.json.Value {
     return b.args.object.get(name) orelse .null;
 }
 
+fn windowDigitIndex(digit: usize) usize {
+    return if (digit == 0) 9 else digit - 1;
+}
+
 fn action(b: Wire.Binding) ?commands.Command {
     const a = b.action;
     if (eql(u8, b.mode, "copy")) {
@@ -343,7 +348,13 @@ fn action(b: Wire.Binding) ?commands.Command {
     }
     if (eql(u8, a, "client.tab.goto")) {
         const index = arg(b, "index");
-        if (index == .integer) return .{ .window_select = .{ .index = std.math.cast(usize, index.integer) orelse return null } };
+        if (index != .integer) return null;
+        const i = std.math.cast(usize, index.integer) orelse return null;
+        // Rex configs often pass the leader digit through as the goto index.
+        // Keep unrelated shortcuts and deliberately different targets literal.
+        const passthrough = i < 10 and eql(u8, b.mode, "tmux") and b.keys.len == 1 and
+            b.keys[0].len == 1 and b.keys[0][0] == '0' + i;
+        return .{ .window_select = .{ .index = if (passthrough) windowDigitIndex(i) else i } };
     }
     if (eql(u8, a, "client.mode.enter")) {
         const name = arg(b, "name");
@@ -486,6 +497,20 @@ test "remapping leader cancellation to Ctrl+X leaves Ctrl+C available for a user
     // The omitted Ctrl+[ binding must not be restored by a hardcoded fallback.
     try std.testing.expect(matcher.pressKey(bindings, leader, 'b') == .consumed);
     try std.testing.expect(matcher.pressKey(bindings, Chord.parse("ctrl+[").?, '[') == .pass);
+}
+
+test "leader digits follow status line numbering" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for ("1234567890", 0..) |key, index| {
+        var args: std.json.Value = .{ .object = .empty };
+        try args.object.put(arena.allocator(), "index", .{ .integer = key - '0' });
+        const configured = action(.{ .mode = "tmux", .keys = &.{&.{key}}, .action = "client.tab.goto", .args = args }).?;
+        try std.testing.expectEqual(index, configured.window_select.index);
+        var matcher: Matcher = .{ .mode = "tmux", .once = true };
+        const result = matcher.pressKey(&.{}, Chord.parse(&.{key}).?, key);
+        try std.testing.expectEqual(index, result.command.window_select.index);
+    }
 }
 
 test "leader defaults are one-shot and respect explicit overrides" {
