@@ -33,6 +33,7 @@ pub fn main(init: std.process.Init) !void {
         } else false;
         try std.testing.expect(ink);
     }
+    const surface = pane.renderer.swap_chain.?.frames[0].target.surface;
     const atlas = &pane.renderer.font_grid.atlas_grayscale;
     const version = atlas.modified.load(.monotonic);
     try pane.prepareFrame(&term, w, h, 0, 0, true);
@@ -41,6 +42,9 @@ pub fn main(init: std.process.Init) !void {
     stream.nextSlice("\x1b[?25h\x1b[2 q");
     const repeated = try drawing.await(init.io);
     defer alloc.free(repeated);
+    const chain = &pane.renderer.swap_chain.?;
+    try std.testing.expectEqual(1, chain.frames.len);
+    try std.testing.expectEqual(surface, chain.frames[0].target.surface);
     try std.testing.expectEqualSlices(u8, pixels, repeated);
     try std.testing.expectEqual(version, atlas.modified.load(.monotonic));
 
