@@ -6,6 +6,8 @@ id: []const u8,
 label: [:0]const u8,
 windows: std.ArrayList(*Window) = .empty,
 load_failed: bool = false,
+// Borrowed from windows; rebuilt on every reconciliation.
+selected: ?*Window = null,
 
 pub fn find(self: *const @This(), id: []const u8) ?*Window {
     for (self.windows.items) |window| if (std.mem.eql(u8, window.window_id, id)) return window;

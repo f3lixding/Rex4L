@@ -261,6 +261,12 @@ Available themes are `Gruvbox Dark` (default) and `Gruvbox Light`. Restart Rex4L
 
 Rex4L evaluates the file independently using system Lua 5.4+ (`lua` via pkg-config). Calls such as `rex.bind` and `rex.mode` are no-ops; the server still supplies the keymap. Arguments and other top-level code still run. Guard server-only code that uses `require`, file I/O or Rex API return values with `if not rex4l then ... end`.
 
+## Workspace restoration
+
+Rex4L remembers the active and previous sessions, the selected tab in each session, and each tab's focused pane, tiled or scrolling mode, column order, widths, scroll offset and overview position and zoom. On startup it matches IDs against the live Rex server. Closed sessions, tabs and panes are not recreated. Terminal contents are not saved.
+
+Rex4L checks for changes every two seconds and on quit. It writes only changed snapshots to `$XDG_STATE_HOME/rex4l/workspace.json` (default `~/.local/state/rex4l/workspace.json`). An explicit `REX4L_SOCKET` uses a separate `workspace-<hash>.json` file. To reset saved state, quit Rex4L and remove the corresponding file.
+
 ## Terminal fonts
 
 Zoom by one point with **Ctrl** on Linux or **Command** on macOS:
@@ -270,7 +276,7 @@ Zoom by one point with **Ctrl** on Linux or **Command** on macOS:
 | Active pane | `Ctrl` + `+` / `-` | `Command` + `+` / `-` |
 | All panes | `Ctrl` + `Shift` + `+` / `-` | `Command` + `Shift` + `+` / `-` |
 
-Use the unshifted `=` key for the active pane on keyboards where `+` requires Shift. Global zoom preserves individual size differences within the size limits, includes other windows and sessions, and changes the starting size for new panes. Zoom lasts until Rex4L exits; it does not edit `init.lua`.
+Use the unshifted `=` key for the active pane on keyboards where `+` requires Shift. Global zoom preserves individual size differences within the size limits, includes other windows and sessions, and changes the starting size for new panes. Global and per-pane zoom persist across restarts as offsets from the configured size. Zoom does not edit `init.lua`.
 
 Set terminal fonts in the same `init.lua` and restart Rex4L. Use installed family names, not filenames. A list specifies fallbacks in order.
 

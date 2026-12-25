@@ -39,6 +39,85 @@ fn reconcile(state: *AppState, windows: []const View.Window) !void {
     try state.reconcile(.{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) });
 }
 
+test "workspace survives a restart with a changed font config and new windows" {
+    const Store = @import("../WorkspaceStore.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = std.testing.io;
+    var store: Store = .{ .dir = tmp.dir, .path = "state/workspace.json" };
+    var entries = [_]Overview.Entry{
+        .{ .session = .{ .session_id = "a", .label = "A" }, .details = .{ .view = .{ .session_id = "a", .revision = 1, .active_window_id = "a1", .windows = &.{.{ .window_id = "a1" }} } }, .backing = undefined },
+        .{ .session = .{ .session_id = "b", .label = "B" }, .details = .{ .view = .{ .session_id = "b", .revision = 1, .active_window_id = "b1", .windows = &.{ .{ .window_id = "b1" }, split } } }, .backing = undefined },
+    };
+    const overview: Overview = .{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) };
+    {
+        var state = AppState.init(alloc);
+        defer state.deinit();
+        state.default_font_size = 12;
+        try state.reconcile(overview);
+        try store.restore(io, &state, 12);
+        try store.save(io, &state, 12);
+        const loc = state.locate("b", "p").?;
+        const w = loc.window;
+        state.setActiveWindow(w);
+        w.focus_index = 1;
+        w.scrolling.enabled = true;
+        w.scrolling.offset = 120;
+        w.scrolling.columns[0] = .{ .index = 1, .fraction = 0.75 };
+        w.scrolling.columns[1] = .{ .index = 0 };
+        w.canvas = .{ .center = .{ 0.25, 0.6 }, .zoom = 2, .raised = 1234 };
+        state.zoom(loc, .all, 2);
+        state.zoom(loc, .active, 3);
+        try store.save(io, &state, 12);
+    }
+    var restarted = AppState.init(alloc);
+    defer restarted.deinit();
+    try restarted.reconcile(overview);
+    try store.restore(io, &restarted, 14);
+    const w = restarted.active_window.?;
+    try expect(w == restarted.sessionById("b").?.find("w").?);
+    try expect(restarted.lastSessionWindow() == restarted.sessionById("a").?.find("a1"));
+    try expect(w.focus_index == 1 and w.scrolling.enabled and w.scrolling.offset == 120);
+    try expect(w.scrolling.columns[0].index == 1 and w.scrolling.columns[0].fraction == 0.75);
+    try expect(w.canvas.center.?[0] == 0.25 and w.canvas.zoom == 2 and w.canvas.raised > 0);
+    try expect(restarted.default_font_size == 16);
+    try expect(restarted.locate("b", "p").?.block().font_size == 19);
+    try expect(restarted.locate("b", "sibling").?.block().font_size == 16);
+    try restarted.reconcile(overview);
+    try expect(restarted.active_window == w);
+    var extra = single;
+    extra.window_id = "b1";
+    entries[1].details.view.windows = &.{ .{ .window_id = "new" }, extra };
+    var fallback = AppState.init(alloc);
+    defer fallback.deinit();
+    try fallback.reconcile(overview);
+    try store.restore(io, &fallback, 14);
+    try expect(fallback.active_window == fallback.sessionById("b").?.find("b1"));
+    try expect(fallback.active_window.?.visible()[0].font_size == 16);
+}
+
+test "workspace snapshot owns IDs, skips stale panes and rejects unknown versions" {
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const saved = blk: {
+        var state = AppState.init(alloc);
+        defer state.deinit();
+        state.default_font_size = 12;
+        try reconcile(&state, &.{split});
+        state.active_window.?.scrolling.enabled = true;
+        state.active_window.?.scrolling.column(1).fraction = 0.8;
+        break :blk try state.captureWorkspace(a, 12);
+    };
+    var restarted = AppState.init(alloc);
+    defer restarted.deinit();
+    try reconcile(&restarted, &.{single});
+    restarted.restoreWorkspace(try AppState.WorkspaceState.decode(a, try saved.encode(a)), 12);
+    const w = restarted.active_window.?;
+    try expect(w.focus_index == 0 and w.scrolling.enabled and w.scrolling.column(0).fraction == 0.8);
+    try std.testing.expectError(error.UnsupportedWorkspaceVersion, AppState.WorkspaceState.decode(a, "{\"version\":2}"));
+}
+
 test "last session toggles to the window left behind and survives reconciliation" {
     var state = AppState.init(alloc);
     defer state.deinit();

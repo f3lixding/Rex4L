@@ -9,6 +9,7 @@ const PaneKey = @import("PaneKey.zig");
 const Overview = @import("../rex/SessionOverview.zig");
 const commands = @import("../command.zig");
 const Self = @This();
+pub const WorkspaceState = @import("WorkspaceState.zig");
 
 alloc: std.mem.Allocator,
 arena: std.heap.ArenaAllocator,
@@ -111,6 +112,59 @@ pub fn locate(self: *const Self, session_id: []const u8, block_id: []const u8) ?
     return null;
 }
 
+/// The caller's arena owns the entire snapshot, including IDs.
+pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size: f32) !WorkspaceState {
+    const sessions = try a.alloc(WorkspaceState.Session, self.sessions.items.len);
+    for (sessions, self.sessions.items) |*saved, session| {
+        const tabs = try a.alloc(WorkspaceState.Tab, session.windows.items.len);
+        var latest: i64 = 0;
+        for (session.windows.items) |w| latest = @max(latest, w.canvas.raised);
+        for (tabs, session.windows.items) |*tab, w| {
+            tab.* = try .capture(a, w, self.default_font_size, latest > 0 and w.canvas.raised == latest);
+        }
+        saved.* = .{
+            .id = try a.dupe(u8, session.id),
+            .selected_window = if (session.selected) |w| try a.dupe(u8, w.window_id) else null,
+            .windows = tabs,
+        };
+    }
+    return .{
+        .font_zoom = self.default_font_size - configured_size,
+        .active_session = if (self.active_window) |w| try a.dupe(u8, w.session_id) else null,
+        .previous_session = if (self.lastSessionWindow()) |w| try a.dupe(u8, w.session_id) else null,
+        .sessions = sessions,
+    };
+}
+
+/// Apply once, after the first server snapshot and before creating any views.
+pub fn restoreWorkspace(self: *Self, saved: WorkspaceState, configured_size: f32) void {
+    self.default_font_size = std.math.clamp(configured_size + saved.font_zoom, 1, 128);
+    for (self.sessions.items) |*session| {
+        for (session.windows.items) |w| {
+            for (w.tiled.blocks) |*block| block.font_size = self.default_font_size;
+        }
+        for (saved.sessions) |entry| {
+            if (!std.mem.eql(u8, entry.id, session.id)) continue;
+            if (entry.selected_window) |id| session.selected = session.find(id) orelse session.selected;
+            for (entry.windows) |tab| {
+                if (session.find(tab.id)) |w| tab.restore(w, self.default_font_size);
+            }
+            break;
+        }
+    }
+    // Keep the server fallback session if the saved session disappeared,
+    // but still honor that session's own last tab.
+    const fallback = self.active_window orelse return;
+    const preferred = if (saved.active_session) |id| self.sessionById(id) else null;
+    const selected = if (preferred) |session| session.selected else null;
+    self.active_window = selected orelse self.sessionById(fallback.session_id).?.selected orelse fallback;
+    if (saved.previous_session) |id| {
+        const previous = self.sessionById(id) orelse return;
+        const w = previous.selected orelse return;
+        if (self.active_window != w and self.last_session_window == null) self.last_session_window = w.ref();
+    }
+}
+
 pub fn zoom(self: *Self, origin: Location, scope: commands.FontScope, delta: f32) void {
     if (scope == .active) {
         const block = origin.block();
@@ -196,8 +250,15 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
             } else try Window.create(self.alloc, session.id, id, source);
             session.windows.appendAssumeCapacity(window);
             if (first == null) first = window;
-            if (server_active == null and std.mem.eql(u8, view.active_window_id orelse "", id)) server_active = window;
+            if (std.mem.eql(u8, view.active_window_id orelse "", id)) {
+                session.selected = window;
+                if (server_active == null) server_active = window;
+            }
         }
+        if (previous) |old| {
+            if (old.selected) |w| session.selected = session.find(w.window_id) orelse session.selected;
+        }
+        if (session.selected == null and session.windows.items.len != 0) session.selected = session.windows.items[0];
     }
 
     // Prepare retirements before committing. Failure leaves the live graph,
@@ -224,7 +285,7 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
         self.pending = null;
     }
     const preserved = if (self.active_window) |window| next.matching(window) else null;
-    next.active_window = pending orelse preserved orelse server_active orelse first;
+    if (pending orelse preserved orelse server_active orelse first) |w| next.setActiveWindow(w);
     for (next.sessions.items) |session| for (session.windows.items, 0..) |window, i| {
         if (windowAt(self.sessionById(session.id), i, window.window_id)) |existing| {
             if (existing == window) continue;
@@ -269,6 +330,12 @@ pub fn setActiveWindow(self: *Self, window: *Window) void {
         }
     }
     self.active_window = window;
+    for (self.sessions.items) |*session| {
+        if (std.mem.eql(u8, session.id, window.session_id)) {
+            session.selected = window;
+            break;
+        }
+    }
 }
 
 fn otherSessionWindow(self: *const Self, previous: *const Window, active: *const Window) ?*Window {
@@ -286,15 +353,14 @@ pub fn sessionTarget(self: *const Self, target: commands.Target) ?*Window {
     const sessions = self.sessions.items;
     if (target == .id) {
         const session = self.sessionById(target.id) orelse return null;
-        return if (session.windows.items.len != 0) session.windows.items[0] else null;
+        return session.selected;
     }
     const current = for (sessions, 0..) |session, i| {
         if (std.mem.eql(u8, session.id, active.session_id)) break i;
     } else return null;
     for (1..sessions.len) |distance| {
         const delta = if (target == .next) distance else sessions.len - distance;
-        const windows = sessions[(current + delta) % sessions.len].windows.items;
-        if (windows.len != 0) return windows[0];
+        if (sessions[(current + delta) % sessions.len].selected) |w| return w;
     }
     return null;
 }

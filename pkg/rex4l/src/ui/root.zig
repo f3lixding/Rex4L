@@ -14,6 +14,12 @@ const AppState = @import("../model/AppState.zig");
 const Subscriptions = @import("../rex/Subscriptions.zig");
 
 const Config = @import("../config.zig");
+const WorkspaceStore = @import("../WorkspaceStore.zig");
+
+fn env(key: [*:0]const u8) ?[]const u8 {
+    return if (glib.getenv(key)) |value| std.mem.span(value) else null;
+}
+
 const UiContext = struct {
     subscriptions: Subscriptions,
     config: *const Config,
@@ -22,6 +28,14 @@ const UiContext = struct {
     alloc: std.mem.Allocator,
     updates: *PaneQueue,
     reader: *ReaderInbox,
+    store: ?WorkspaceStore = null,
+
+    fn checkpoint(self: *UiContext) void {
+        const store = if (self.store) |*s| s else return;
+        store.save(self.io, self.subscriptions.state, self.config.appearance.font.size) catch |err| {
+            std.log.warn("Cannot save Rex4L workspace: {s}", .{@errorName(err)});
+        };
+    }
 };
 
 pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Allocator, updates: *PaneQueue, reader: *ReaderInbox) void {
@@ -42,6 +56,11 @@ pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Al
     }
 
     var ctx: UiContext = .{ .subscriptions = .{ .state = &state, .run_ctx = run_ctx }, .config = config, .app = app, .io = io, .alloc = alloc, .updates = updates, .reader = reader };
+    var paths = std.heap.ArenaAllocator.init(alloc);
+    defer paths.deinit();
+    if (WorkspaceStore.workspacePath(paths.allocator(), env("XDG_STATE_HOME"), env("HOME"), env("REX4L_SOCKET"))) |path| {
+        ctx.store = .{ .path = path };
+    } else |err| std.log.warn("Workspace persistence disabled: {s}", .{@errorName(err)});
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
     // Drain the local handoff queue on the GTK thread; network I/O stays on the worker.
@@ -51,7 +70,7 @@ pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Al
     defer _ = glib.Source.remove(recovery);
 
     _ = app.as(gio.Application).run(0, null);
-
+    ctx.checkpoint();
     closeWindows(app);
 }
 
@@ -82,6 +101,7 @@ fn activate(application: *gtk.Application, ctx: *UiContext) callconv(.c) void {
 
 fn recover(data: ?*anyopaque) callconv(.c) c_int {
     const ctx: *UiContext = @ptrCast(@alignCast(data orelse return 0));
+    ctx.checkpoint();
     ctx.subscriptions.run_ctx.dispatch(.{}, .check_connections) catch return 1;
     ctx.subscriptions.retryStreams();
     return 1;
@@ -106,10 +126,21 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         const update = item[0];
         defer update.deinit(ctx.alloc);
 
-        const change = ctx.subscriptions.state.apply(ctx.io, update) catch |err| {
+        const state = ctx.subscriptions.state;
+        const first = !state.loaded;
+        const change = state.apply(ctx.io, update) catch |err| {
             if (window) |win| win.showError(err) else std.log.err("Rex: {s}", .{@errorName(err)});
             continue;
         };
+        if (first and state.loaded) {
+            if (ctx.store) |*store| {
+                store.restore(ctx.io, state, ctx.config.appearance.font.size) catch |err| {
+                    // Preserve unreadable files, especially those from a newer version.
+                    store.enabled = false;
+                    std.log.warn("Cannot restore Rex4L workspace {s}: {s}", .{ store.path, @errorName(err) });
+                };
+            }
+        }
         if (window) |win| presentChange(win, change) catch |err| win.showError(err);
     }
 
