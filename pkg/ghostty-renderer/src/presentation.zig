@@ -70,6 +70,14 @@ pub const RenderSurface = extern struct {
         self.bands = bands;
     }
 
+    pub fn setOpenGLFrame(self: *Self, alloc: std.mem.Allocator, w: c_int, h: c_int, pixels: []u8) !void {
+        var bands = no_bands;
+        const texture = try textureFromPixels(alloc, w, h, pixels, .r8g8b8a8_premultiplied, false, &bands);
+        defer texture.as(gobject.Object).unref();
+        self.setTexture(texture, .bottom_left);
+        self.bands = bands;
+    }
+
     fn classInit(class: *Class) callconv(.c) void {
         gtk.Widget.virtual_methods.snapshot.implement(class, &snapshot);
         gobject.Object.virtual_methods.dispose.implement(class, &dispose);
@@ -106,6 +114,15 @@ pub const RenderSurface = extern struct {
         const css_w: f32 = @floatFromInt(widget.getWidth());
         const css_h: f32 = @floatFromInt(widget.getHeight());
         if (self.trace_image != 0) std.debug.print("snapshot-trace at_us={d} img={d}\n", .{ glib.getMonotonicTime(), self.trace_image });
+        // Flip the entire stack, not individual bands: GL row zero belongs
+        // at the bottom even when the last band is shorter than the others.
+        const flip = self.origin == .bottom_left;
+        if (flip) {
+            snap.save();
+            snap.translate(&.{ .f_x = 0, .f_y = css_h });
+            snap.scale(1, -1);
+        }
+        defer if (flip) snap.restore();
         // Only split at native resolution: filtering across separate textures
         // during a resize could otherwise introduce visible seams.
         const scale = widget.getScaleFactor();
@@ -123,13 +140,6 @@ pub const RenderSurface = extern struct {
             }
             return;
         }
-        const flip = self.origin == .bottom_left;
-        if (flip) {
-            snap.save();
-            snap.translate(&.{ .f_x = 0, .f_y = css_h });
-            snap.scale(1, -1);
-        }
-        defer if (flip) snap.restore();
         snap.appendTexture(texture, &.{
             .f_origin = .{ .f_x = 0, .f_y = 0 },
             .f_size = .{ .f_width = css_w, .f_height = css_h },
@@ -179,7 +189,10 @@ fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixe
     // GdkMemoryTexture retains the GBytes, which frees pixels at last unref.
     const bytes = glib.Bytes.newWithFreeFunc(pixels.ptr, pixels.len, &memoryDestroy, holder);
     defer bytes.unref();
-    if (!display_p3) return gdk.MemoryTexture.new(width, height, format, bytes, stride).as(gdk.Texture);
+    if (!display_p3) {
+        if (bands) |out| buildBands(format, bytes, stride, @intCast(height), upload_budget, out);
+        return gdk.MemoryTexture.new(width, height, format, bytes, stride).as(gdk.Texture);
+    }
     const builder = gdk.MemoryTextureBuilder.new();
     defer builder.unref();
     builder.setWidth(width);
@@ -193,7 +206,9 @@ fn textureFromPixels(alloc: std.mem.Allocator, width: c_int, height: c_int, pixe
     return full;
 }
 
-fn buildBands(builder: *gdk.MemoryTextureBuilder, bytes: *glib.Bytes, stride: usize, height: usize, budget: usize, out: *Bands) void {
+// Use the basic constructor for sRGB so Linux does not require GTK 4.16's
+// color-state builder. Metal supplies a preconfigured Display P3 builder.
+fn buildBands(source: anytype, bytes: *glib.Bytes, stride: usize, height: usize, budget: usize, out: *Bands) void {
     const rows = budget / stride;
     if (rows == 0 or rows >= height or rows * out.len < height) return;
     var y: usize = 0;
@@ -202,9 +217,13 @@ fn buildBands(builder: *gdk.MemoryTextureBuilder, bytes: *glib.Bytes, stride: us
         // GBytes slices retain the original frame; no pixel copies.
         const slice = bytes.newFromBytes(y * stride, h * stride);
         defer slice.unref();
-        builder.setHeight(@intCast(h));
-        builder.setBytes(slice);
-        band.* = builder.build();
+        if (@TypeOf(source) == gdk.MemoryFormat) {
+            band.* = gdk.MemoryTexture.new(@intCast(stride / 4), @intCast(h), source, slice, stride).as(gdk.Texture);
+        } else {
+            source.setHeight(@intCast(h));
+            source.setBytes(slice);
+            band.* = source.build();
+        }
         y += h;
         if (y == height) break;
     }
@@ -245,12 +264,18 @@ test "Metal texture retains its Display P3 color state and bytes" {
 }
 
 test "upload bands retain their rows and the final partial band" {
-    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
-    const builder = gdk.MemoryTextureBuilder.new();
-    defer builder.unref();
-    builder.setWidth(1);
-    builder.setStride(4);
-    builder.setFormat(.b8g8r8a8_premultiplied);
+    try checkBands(gdk.MemoryFormat.r8g8b8a8_premultiplied);
+    if (@import("builtin").os.tag == .macos) {
+        const builder = gdk.MemoryTextureBuilder.new();
+        defer builder.unref();
+        builder.setWidth(1);
+        builder.setStride(4);
+        builder.setFormat(.r8g8b8a8_premultiplied);
+        try checkBands(builder);
+    }
+}
+
+fn checkBands(builder: anytype) !void {
     const pixels = [_]u8{ 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255 };
     const bytes = glib.Bytes.new(&pixels, pixels.len);
     var bands = no_bands;
@@ -265,7 +290,51 @@ test "upload bands retain their rows and the final partial band" {
     var result: [pixels.len]u8 = undefined;
     bands[0].?.download(&result, 4);
     bands[1].?.download(result[8..], 4);
-    try std.testing.expectEqualSlices(u8, &pixels, &result);
+    // Texture.download returns native Cairo ARGB32 (BGRA on little endian).
+    if (@import("builtin").cpu.arch.endian() == .little)
+        try std.testing.expectEqualSlices(u8, &.{ 3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255 }, &result)
+    else
+        try std.testing.expectEqualSlices(u8, &.{ 255, 1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9 }, &result);
+}
+
+test "OpenGL snapshot flips both band order and rows within bands" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const window = gtk.Window.new();
+    defer window.destroy();
+    const surface = RenderSurface.new();
+    const widget = surface.asWidget();
+    window.setChild(widget);
+    window.as(gtk.Widget).realize();
+    widget.allocate(1, 3, -1, null);
+    const scale: usize = @intCast(widget.getScaleFactor());
+    const stride = scale * 4;
+    const pixels = try std.testing.allocator.alloc(u8, stride * scale * 3);
+    defer std.testing.allocator.free(pixels);
+    // Red, green and blue from the bottom up. Force a two-row band and a
+    // one-row tail without making the test allocate a full desktop frame.
+    for (0..pixels.len / 4) |i| {
+        const rgba = pixels[i * 4 ..][0..4];
+        rgba.* = .{ 0, 0, 0, 255 };
+        rgba[i / (scale * scale)] = 255;
+    }
+    const bytes = glib.Bytes.new(pixels.ptr, pixels.len);
+    defer bytes.unref();
+    const format = gdk.MemoryFormat.r8g8b8a8_premultiplied;
+    const full = gdk.MemoryTexture.new(@intCast(scale), @intCast(scale * 3), format, bytes, stride).as(gdk.Texture);
+    defer full.as(gobject.Object).unref();
+    surface.setTexture(full, .bottom_left);
+    buildBands(format, bytes, stride, 3 * scale, 2 * stride * scale, &surface.bands);
+    const snap = gtk.Snapshot.new();
+    surface.snapshot(snap);
+    const node = snap.freeToNode() orelse return error.MissingFrame;
+    defer node.unref();
+    const output = window.as(gtk.Native).getRenderer().?.renderTexture(node, null);
+    defer output.as(gobject.Object).unref();
+    try std.testing.expectEqual(1, output.getWidth());
+    try std.testing.expectEqual(3, output.getHeight());
+    var result: [3]u32 = undefined;
+    output.download(@ptrCast(&result), 4);
+    try std.testing.expectEqualSlices(u32, &.{ 0xff0000ff, 0xff00ff00, 0xffff0000 }, &result);
 }
 
 test "invalid frame does not consume pixels" {

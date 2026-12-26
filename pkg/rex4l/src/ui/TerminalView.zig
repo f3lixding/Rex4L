@@ -576,15 +576,14 @@ fn publish(self: *Self, w: c_int, h: c_int, pixels: []u8) !void {
             if (state.cursor.viewport) |pos| CursorShader.apply(self.cursor_shader, pixels, w, h, self.cell, pos.x, pos.y, backend == .opengl);
         }
     }
-    if (backend == .metal) {
-        try self.surface.setMetalFrame(alloc, w, h, pixels);
-    } else {
-        const texture = if (backend == .software)
-            try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied)
-        else
-            try renderer.memoryTexture(alloc, w, h, pixels);
-        defer texture.as(gobject.Object).unref();
-        self.surface.setTexture(texture, if (backend == .opengl) .bottom_left else .top_left);
+    switch (backend) {
+        .metal => try self.surface.setMetalFrame(alloc, w, h, pixels),
+        .opengl => try self.surface.setOpenGLFrame(alloc, w, h, pixels),
+        .software => {
+            const texture = try renderer.memoryTextureFormat(alloc, w, h, pixels, .b8g8r8a8_premultiplied);
+            defer texture.as(gobject.Object).unref();
+            self.surface.setTexture(texture, .top_left);
+        },
     }
     self.didPublish(w, h);
 }
