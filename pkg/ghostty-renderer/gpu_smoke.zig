@@ -33,6 +33,7 @@ pub fn main(init: std.process.Init) !void {
         } else false;
         try std.testing.expect(ink);
     }
+    const target = pane.renderer.swap_chain.?.frames[0].target.texture.id;
     const atlas = &pane.renderer.font_grid.atlas_grayscale;
     const version = atlas.modified.load(.monotonic);
     // Move EGL to a worker while the owner continues feeding the terminal.
@@ -41,6 +42,9 @@ pub fn main(init: std.process.Init) !void {
     stream.nextSlice("\x1b[?25h\x1b[2 q");
     const repeated = try drawing.await(init.io);
     defer alloc.free(repeated);
+    const chain = &pane.renderer.swap_chain.?;
+    try std.testing.expectEqual(1, chain.frames.len);
+    try std.testing.expectEqual(target, chain.frames[0].target.texture.id);
     try std.testing.expectEqualSlices(u8, pixels, repeated);
     try std.testing.expectEqual(version, atlas.modified.load(.monotonic));
     // Rebind on the original thread and verify the new cursor is visible.

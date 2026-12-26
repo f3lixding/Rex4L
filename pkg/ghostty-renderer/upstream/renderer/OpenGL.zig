@@ -29,9 +29,9 @@ pub const custom_shader_target: shadertoy.Target = .glsl;
 // The fragCoord for OpenGL shaders is +Y = up.
 pub const custom_shader_y_is_down = false;
 
-/// Triple-buffering gives the GPU room to pipeline renders without
-/// having to wait on the apprt consuming previous frames.
-pub const swap_chain_count = 3;
+/// Frame.complete finishes GL work before returning an independent
+/// snapshot. Rex4L runs at most one draw at a time per pane.
+pub const swap_chain_count = 1;
 
 const log = std.log.scoped(.opengl);
 
