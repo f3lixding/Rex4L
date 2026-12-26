@@ -23,7 +23,7 @@ pub fn init(display: *gdk.Display) !Self {
     if (share.realize(null) == 0) return error.NoGLContext;
     share.makeCurrent();
     if (gdk.GLContext.getCurrent() != share) return error.NoGLContext;
-    const color = try @import("RenderSurface.zig").displayP3();
+    const color = try @import("presentation.zig").displayP3();
     errdefer color.unref();
     return .{ .share = share, .worker = rex_blit_create() orelse return error.NoSharedContext, .color = color };
 }
