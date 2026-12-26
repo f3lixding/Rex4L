@@ -92,12 +92,35 @@ pub fn readSnapshot(self: *Self, alloc: Allocator) !Snapshot {
 
 pub const Snapshot = struct { bytes: []u8, end: usize };
 
+/// Finds the boundary between the initial Ghostty snapshot and live pane data.
+/// Network message boundaries need not coincide with any of these fields:
+///
+///     [envelope][record] ... [FINISH record] | [live bytes ...]
+///                                           ^ end (exclusive)
+///
+/// The 10-byte envelope is the ASCII magic `GHOSTSNP` followed by version 1
+/// (`u16`). All integers are little-endian. Each record starts immediately
+/// after the previous one and has this layout, relative to its own start:
+///
+///     Bytes       Field
+///     [0..2]      Tag (u16); 6 identifies FINISH
+///     [2..6]      Payload length N (u32), excluding the header
+///     [6..10]     CRC32C (u32) over the first six bytes and the payload
+///     [10..10+N]  Payload (N bytes)
+///
+/// The scanner uses lengths to skip payloads, not a byte search for FINISH.
+/// Ghostty's decoder validates checksums and record contents later.
 const SnapshotScan = struct {
     const envelope = "GHOSTSNP\x01\x00";
     const header_len = 10;
     const finish_tag = 6;
     offset: usize = 0,
 
+    /// Pass the entire accumulated buffer on each call, not just the new chunk.
+    /// On `null`, append more bytes and retry. `offset` stays at the start of
+    /// the incomplete envelope or record, even if its header was already read.
+    /// Once FINISH is complete, `bytes[0..end]` is the snapshot and `bytes[end..]`
+    /// is any live data received in the same message. Stop scanning at that point.
     fn scan(self: *SnapshotScan, bytes: []const u8) !?usize {
         if (self.offset == 0) {
             if (bytes.len < envelope.len) return null;
