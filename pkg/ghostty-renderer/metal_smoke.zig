@@ -5,7 +5,8 @@ pub fn main(init: std.process.Init) !void {
     try core.globals.init(.{ .tool = init.minimal });
     defer core.globals.deinit();
     const alloc = init.gpa;
-    var host = try core.Host.init(alloc, "Menlo", "");
+    const font = try core.FontConfig.parse("font-family=Menlo");
+    var host = try core.Host.init(alloc, &font);
     defer host.deinit();
     var pane = try core.Pane.initWithOpacity(&host, 2, 10.5, 0.5);
     defer pane.deinit();

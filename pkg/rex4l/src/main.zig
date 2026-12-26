@@ -22,10 +22,7 @@ pub fn main(init: std.process.Init) !void {
     if (use_globals) try @import("ghostty-core").globals.init(.{ .tool = init.minimal });
     defer if (use_globals) @import("ghostty-core").globals.deinit();
 
-    const config = Rex4L.Config.load(init.io, init.gpa, init.environ_map) catch |err| blk: {
-        std.log.warn("Using default Rex4L preferences: {s}", .{@errorName(err)});
-        break :blk Rex4L.Config{};
-    };
+    const config = Rex4L.Config.load(init.io, init.gpa, init.environ_map);
 
     try Rex4L.run(init.io, init.gpa, socket_path, config);
 }

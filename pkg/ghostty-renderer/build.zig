@@ -22,6 +22,13 @@ pub fn build(b: *std.Build) void {
         break :blk if (macos) ghostty.module("ghostty-vt") else cores.core(b, ghostty);
     };
 
+    const font_config = b.createModule(.{
+        .root_source_file = b.path("src/FontConfig.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    if (metal_core) |module| module.addImport("font-config", font_config);
+    if (!macos) core.addImport("font-config", font_config);
     if (optimize == .debug) disableSlowVtChecks(b, core);
     b.modules.put(b.allocator, "ghostty-core", core) catch @panic("OOM");
 
@@ -31,6 +38,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "ghostty-vt", .module = core },
+            .{ .name = "font-config", .module = font_config },
             .{ .name = "gtk", .module = bindings.module("gtk4") },
             .{ .name = "gdk", .module = bindings.module("gdk4") },
             .{ .name = "glib", .module = bindings.module("glib2") },

@@ -19,7 +19,7 @@ last_session_window: ?*Window = null,
 pending: ?[]const u8 = null,
 retired: std.ArrayList(PaneKey) = .empty,
 loaded: bool = false,
-default_font_size: f32 = (@import("../Font.zig"){}).size,
+default_font_size: f32 = (@import("ghostty-renderer").FontConfig{}).size,
 
 /// Changes borrow the model and update payload until the next update.
 pub const Change = union(enum) {

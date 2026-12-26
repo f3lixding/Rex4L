@@ -16,13 +16,15 @@ pub const color = vt.color;
 pub const apc = vt.apc;
 pub const Dmabuf = r.OpenGL.Dmabuf;
 
+pub const FontConfig = @import("font-config");
+
 pub const Host = struct {
     grids: font.SharedGridSet,
     device: *r.Device,
     config: Config,
     alloc: std.mem.Allocator,
 
-    pub fn init(alloc: std.mem.Allocator, families: []const u8, settings: []const u8) !Host {
+    pub fn init(alloc: std.mem.Allocator, settings: *const FontConfig) !Host {
         const pool = if (metal) @import("objc").AutoreleasePool.init() else {};
         defer if (metal) pool.deinit();
         var grids = try font.SharedGridSet.init(alloc);
@@ -31,17 +33,10 @@ pub const Host = struct {
         errdefer device.deinit(alloc);
         var config = try Config.default(alloc);
         errdefer config.deinit();
-        var names = std.mem.splitScalar(u8, families, ',');
-        while (names.next()) |name| {
-            const family = std.mem.trim(u8, name, " \t");
-            if (family.len == 0) continue;
-            try config.@"font-family".parseCLI(config.arenaAlloc(), family);
-        }
-        var options = std.mem.tokenizeScalar(u8, settings, 0);
+        var options = settings.entries();
         while (options.next()) |entry| {
             const sep = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
             const key = entry[0..sep];
-            if (families.len != 0 and std.mem.eql(u8, key, "font-family")) continue;
             if (!std.mem.startsWith(u8, key, "font-") and !std.mem.startsWith(u8, key, "adjust-") and !std.mem.eql(u8, key, "freetype-load-flags")) continue;
             @import("cli/args.zig").parseIntoField(Config, config.arenaAlloc(), &config, key, entry[sep + 1 ..]) catch |err| {
                 if (err == error.OutOfMemory) return err;

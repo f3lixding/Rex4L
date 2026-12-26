@@ -1,6 +1,7 @@
 const std = @import("std");
 const themes = @import("theme.zig");
 const Config = @This();
+const FontConfig = @import("ghostty-renderer").FontConfig;
 
 theme: @import("rex/protocol.zig").TerminalSetTheme.Args = themes.gruvbox_dark,
 
@@ -16,7 +17,7 @@ pub fn terminalTheme(self: *const Config) @TypeOf(self.theme) {
 }
 
 pub const Appearance = struct {
-    font: @import("Font.zig") = .{},
+    font: FontConfig = .{},
     session_picker_hidden: bool = false,
     cursor_shader: @import("ui/CursorShader.zig").Effect = .off,
     window_corner_radius: u16 = 0,
@@ -58,7 +59,38 @@ pub const Border = struct {
     }
 };
 
-pub fn load(io: std.Io, alloc: std.mem.Allocator, env: *const std.process.Environ.Map) !Config {
+pub fn load(io: std.Io, alloc: std.mem.Allocator, env: *const std.process.Environ.Map) Config {
+    var config = loadFile(io, alloc, env) catch |err| blk: {
+        std.log.warn("Using default Rex4L preferences: {s}", .{@errorName(err)});
+        break :blk Config{};
+    };
+    if (nonempty(env.get("REX4L_FONT_FAMILY"))) |families| {
+        overrideFamilies(&config.appearance.font, families) catch {
+            std.log.warn("Ignoring REX4L_FONT_FAMILY: combined font settings exceed 8192 bytes", .{});
+        };
+    }
+    return config;
+}
+
+// Build the replacement separately so an oversized override leaves Lua settings intact.
+fn overrideFamilies(font: *FontConfig, families: []const u8) !void {
+    var next: FontConfig = .{ .size = font.size };
+    var out = std.Io.Writer.fixed(&next.data);
+    var names = std.mem.splitScalar(u8, families, ',');
+    while (names.next()) |name| {
+        const family = std.mem.trim(u8, name, " \t");
+        if (family.len != 0) try out.print("font-family={s}\x00", .{family});
+    }
+    if (out.buffered().len == 0) return;
+    var entries = font.entries();
+    while (entries.next()) |entry| {
+        if (!std.mem.startsWith(u8, entry, "font-family=")) try out.print("{s}\x00", .{entry});
+    }
+    next.len = out.buffered().len;
+    font.* = next;
+}
+
+fn loadFile(io: std.Io, alloc: std.mem.Allocator, env: *const std.process.Environ.Map) !Config {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const a = arena.allocator();
@@ -111,7 +143,7 @@ fn evaluate(source: []const u8, path: []const u8) !Config {
     if (lua_tolstring(L, 5, null)) |color| b.active_color = color[0..7].*;
     if (lua_tolstring(L, 6, null)) |color| config.appearance.scroll_background = color[0..7].*;
     config.appearance.session_picker_hidden = lua_toboolean(L, 7) != 0;
-    if (lua_tolstring(L, 8, &len)) |raw| config.appearance.font = try @import("Font.zig").parse(raw[0..len]);
+    if (lua_tolstring(L, 8, &len)) |raw| config.appearance.font = try FontConfig.parse(raw[0..len]);
     const status = &config.appearance.status_line;
     if (lua_tolstring(L, 9, &len)) |pos| status.position = std.meta.stringToEnum(StatusLine.Position, pos[0..len]) orelse return error.InvalidLuaConfig;
     const thickness = lua_tointegerx(L, 10, null);
@@ -242,6 +274,29 @@ test "status line defaults, edge aliases, theme and relative stylesheet" {
         defer std.testing.allocator.free(source);
         try std.testing.expectError(error.InvalidLuaConfig, evaluate(source, "init.lua"));
     }
+}
+
+test "family override replaces only primary families and preserves order and size" {
+    var cfg = try evaluate("rex4l.set_font {family={'Old','Fallback'}, family_bold='Heavy', size=13.5, feature='ss01=1'}", "init.lua");
+    const font = &cfg.appearance.font;
+    try overrideFamilies(font, " Mono, , Symbols ");
+    try overrideFamilies(font, " , ");
+    const oversized: [8192]u8 = @splat('a');
+    try std.testing.expectError(error.WriteFailed, overrideFamilies(font, &oversized));
+    const names = (try font.joined(std.testing.allocator, "font-family")).?;
+    defer std.testing.allocator.free(names);
+    try std.testing.expectEqualStrings("Mono,Symbols", names);
+    try std.testing.expectEqualStrings("Heavy", font.get("font-family-bold").?);
+    try std.testing.expectEqualStrings("ss01=1", font.get("font-feature").?);
+    try std.testing.expectEqual(13.5, font.size);
+}
+
+test "font environment override works without a Lua configuration" {
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+    try env.put("REX4L_FONT_FAMILY", "Menlo");
+    const config = load(std.testing.io, std.testing.allocator, &env);
+    try std.testing.expectEqualStrings("Menlo", config.appearance.font.get("font-family").?);
 }
 
 test "font options retain family order, fractional points and relative metrics" {

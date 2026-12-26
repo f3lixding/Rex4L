@@ -10,7 +10,7 @@ const cursor = @import("ghostty-renderer").cursor;
 // CoreText's generic fallback can select an unrelated font for private-use glyphs.
 const symbol_families = "Symbols Nerd Font Mono,JetBrainsMono Nerd Font Mono,monospace";
 
-const Font = @import("../Font.zig");
+const FontConfig = @import("ghostty-renderer").FontConfig;
 const Face = struct {
     family: [:0]const u8,
     style: ?[:0]const u8,
@@ -30,18 +30,17 @@ const Mapping = struct {
 
 pub const Host = struct {
     arena: std.heap.ArenaAllocator,
-    settings: Font,
+    settings: FontConfig,
     faces: [4]Face,
     features: ?[:0]const u8,
     mappings: []const Mapping,
     thicken: f64,
 
-    pub fn init(alloc: std.mem.Allocator, family: []const u8, raw: []const u8) !Host {
+    pub fn init(alloc: std.mem.Allocator, settings: *const FontConfig) !Host {
         var arena = std.heap.ArenaAllocator.init(alloc);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const settings = try Font.parse(raw);
-        const primary = if (family.len != 0) family else try settings.joined(a, "font-family") orelse "Menlo";
+        const primary = try settings.joined(a, "font-family") orelse "Menlo";
         var faces: [4]Face = undefined;
         inline for (.{ "", "-bold", "-italic", "-bold-italic" }, 0..) |suffix, i| {
             const names = if (i == 0) primary else try settings.joined(a, "font-family" ++ suffix) orelse primary;
@@ -72,7 +71,7 @@ pub const Host = struct {
         const strength = std.fmt.parseInt(u8, settings.get("font-thicken-strength") orelse "255", 10) catch 255;
         return .{
             .arena = arena,
-            .settings = settings,
+            .settings = settings.*,
             .faces = faces,
             .features = features,
             .mappings = mappings.items,
@@ -336,10 +335,11 @@ pub const Pane = struct {
 
 test "configured font metrics drive the actual cell grid" {
     const alloc = std.testing.allocator;
-    var host = try Host.init(alloc, "", "font-family=Menlo\x00adjust-cell-width=2\x00adjust-cell-height=3\x00font-feature=ss01=1\x00font-codepoint-map=U+E000-U+E001=Menlo");
+    const settings = try FontConfig.parse("font-family=Menlo\x00adjust-cell-width=2\x00adjust-cell-height=3\x00font-feature=ss01=1\x00font-codepoint-map=U+E000-U+E001=Menlo");
+    var host = try Host.init(alloc, &settings);
     defer host.deinit();
     try std.testing.expectEqual(0xe001, host.mappings[0].last);
-    var base = try Host.init(alloc, "", "");
+    var base = try Host.init(alloc, &.{});
     defer base.deinit();
     var small = try Pane.init(&base, 1, 10.5);
     defer small.deinit();
@@ -357,7 +357,7 @@ test "native pane renders VT foreground and background into opaque BGRA" {
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 8, .rows = 2 });
     defer emulator.deinit();
     emulator.stream.nextSlice("\x1b[48;2;255;0;0mX");
-    var host = try Host.init(alloc, "", "");
+    var host = try Host.init(alloc, &.{});
     defer host.deinit();
     var pane = try Pane.init(&host, 1, 10.5);
     defer pane.deinit();
@@ -368,7 +368,7 @@ test "native pane renders VT foreground and background into opaque BGRA" {
 
 test "only the implicit background is translucent, including after erasing a row" {
     const alloc = std.testing.allocator;
-    var host = try Host.init(alloc, "Menlo", "");
+    var host = try Host.init(alloc, &try FontConfig.parse("font-family=Menlo"));
     defer host.deinit();
     for ([_]f64{ 0, 0.5, 1 }, [_]u8{ 0, 128, 255 }) |opacity, alpha| {
         var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 8, .rows = 3 });
@@ -400,7 +400,7 @@ test "copy viewport preserves styled pixels and block cursor, independent of liv
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 16, .rows = 3 });
     defer emulator.deinit();
     emulator.feed("history\r\n\x1b[1;3;38;2;0;221;128;44mstyled 界\x1b[0m\r\nsecond\r\nlast");
-    var host = try Host.init(alloc, "Menlo", "adjust-cell-width=-15%");
+    var host = try Host.init(alloc, &try FontConfig.parse("font-family=Menlo\x00adjust-cell-width=-15%"));
     defer host.deinit();
     var pane = try Pane.initWithOpacity(&host, 2, 10.5, 0.5);
     defer pane.deinit();
@@ -442,7 +442,7 @@ test "incremental frames match full redraws for typing, cursor movement, scrolli
     const alloc = std.testing.allocator;
     var emulator = try @import("../terminal/Emulator.zig").initPreview(std.testing.io, alloc, .{ .cols = 12, .rows = 5 });
     defer emulator.deinit();
-    var host = try Host.init(alloc, "Menlo", "");
+    var host = try Host.init(alloc, &try FontConfig.parse("font-family=Menlo"));
     defer host.deinit();
     var pane = try Pane.init(&host, 1, 10.5);
     defer pane.deinit();

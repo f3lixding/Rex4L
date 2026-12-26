@@ -20,7 +20,8 @@ pub fn main(init: std.process.Init) !void {
     if (metal) try core.globals.init(.{ .tool = init.minimal });
     defer if (metal) core.globals.deinit();
     const alloc = std.heap.c_allocator;
-    var host = try backend.Host.init(alloc, "Menlo", "");
+    const font = try @import("ghostty-renderer").FontConfig.parse("font-family=Menlo");
+    var host = try backend.Host.init(alloc, &font);
     defer host.deinit();
     for ([_]Workload{
         .{ .name = "typing", .input = "x", .setup = "\x1b[1;1H" },

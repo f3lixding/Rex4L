@@ -5,7 +5,8 @@ pub fn main(init: std.process.Init) !void {
     try core.globals.init(.{ .tool = init.minimal });
     defer core.globals.deinit();
     const alloc = init.gpa;
-    var host = try core.Host.init(alloc, "", "adjust-cell-width=1\x00font-feature=ss01");
+    const font = try core.FontConfig.parse("adjust-cell-width=1\x00font-feature=ss01");
+    var host = try core.Host.init(alloc, &font);
     defer host.deinit();
     var pane = try core.Pane.initWithOpacity(&host, 1, 11, 0.5);
     defer pane.deinit();

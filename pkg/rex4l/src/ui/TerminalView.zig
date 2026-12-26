@@ -65,7 +65,7 @@ run_ctx: RunCtx,
 session_id: []const u8,
 block_id: []const u8,
 
-pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../Font.zig"), session_id: []const u8, source: *const @import("../model/Block.zig")) !*Self {
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const renderer.FontConfig, session_id: []const u8, source: *const @import("../model/Block.zig")) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
     const session = try alloc.dupe(u8, session_id);
@@ -74,8 +74,7 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../F
     errdefer alloc.free(block);
 
     if (gpu == null) {
-        const families = if (glib.getenv("REX4L_FONT_FAMILY")) |value| std.mem.span(value) else "";
-        gpu = try vt.Host.init(alloc, families, font.data[0..font.len]);
+        gpu = try vt.Host.init(alloc, font);
         if (backend == .metal and glib.getenv("REX4L_METAL_READBACK") == null) {
             if (gdk.Display.getDefault()) |display| {
                 metal_bridge = renderer.MetalBridge.init(display) catch |err| blk: {
