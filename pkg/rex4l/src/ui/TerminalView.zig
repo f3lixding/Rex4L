@@ -45,6 +45,7 @@ stale: bool = false,
 trace_frames: bool,
 viewport: [3]c_int = .{ 0, 0, 1 },
 render_failed: bool = false,
+allow_dmabuf: bool = false,
 has_frame: bool = false,
 selected: bool = true,
 rendering: bool = true,
@@ -93,6 +94,7 @@ pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const @import("../F
         .session_id = session,
         .block_id = block,
     };
+    if (backend == .opengl) self.allow_dmabuf = renderer.dmabuf.supported(self.asWidget().getDisplay());
     views += 1;
     self.asWidget().setFocusable(1);
 
@@ -428,8 +430,8 @@ fn presentFrame(self: *Self) !void {
         try pane.prepareFrame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
         self.stale = false;
         // CPU cursor effects still require writable pixels.
-        const bridge = if (self.cursor_shader == .off) metal_bridge else null;
-        self.drawing = try self.replica.emulator.io.concurrent(drawGpu, .{ pane, self, w, h, self.trace_frames, bridge });
+        const transfer: Transfer = if (self.cursor_shader != .off) .readback else if (metal_bridge) |b| .{ .metal = b } else if (self.allow_dmabuf) .dmabuf else .readback;
+        self.drawing = try self.replica.emulator.io.concurrent(drawGpu, .{ pane, self, w, h, self.trace_frames, transfer });
         return;
     }
     const pixels = try self.pane.?.frame(term, @intCast(w), @intCast(h), @intCast(padding_x * scale), @intCast(padding_y * scale), focused);
@@ -445,22 +447,33 @@ const Drawn = struct {
     end: i64,
 };
 
+const Transfer = union(enum) { readback, metal: renderer.MetalBridge, dmabuf };
+
 const Frame = union(enum) {
     pixels: []u8,
+    dmabuf: if (backend == .opengl) vt.Dmabuf else void,
     image: *renderer.MetalBridge.Image,
 
     fn discard(self: Frame, alloc: std.mem.Allocator) void {
         switch (self) {
             .pixels => |pixels| alloc.free(pixels),
+            .dmabuf => |frame| if (backend == .opengl) frame.deinit() else unreachable,
             .image => |image| if (backend == .metal) renderer.MetalBridge.discard(image) else unreachable,
         }
     }
 };
 
 // Worker: only touch the prepared pane, never GTK objects or the live VT.
-fn drawFrame(pane: *vt.Pane, bridge: ?renderer.MetalBridge) !Frame {
+fn drawFrame(pane: *vt.Pane, transfer: Transfer) !Frame {
+    if (backend == .opengl and transfer == .dmabuf) {
+        return switch (try pane.drawOpenGL(true)) {
+            .dmabuf => |frame| .{ .dmabuf = frame },
+            .memory => |m| .{ .pixels = m.pixels },
+        };
+    }
     if (backend == .metal) {
-        if (bridge) |b| {
+        if (transfer == .metal) {
+            const b = transfer.metal;
             const target = try pane.drawMetal();
             if (b.copy(target.surface, @intCast(target.width), @intCast(target.height))) |image| return .{ .image = image };
             return .{ .pixels = try pane.readMetal(target) };
@@ -469,9 +482,9 @@ fn drawFrame(pane: *vt.Pane, bridge: ?renderer.MetalBridge) !Frame {
     return .{ .pixels = try pane.drawPrepared() };
 }
 
-fn drawGpu(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool, bridge: ?renderer.MetalBridge) Drawn {
+fn drawGpu(pane: *vt.Pane, context: *Self, width: c_int, height: c_int, trace: bool, transfer: Transfer) Drawn {
     const start = if (trace) glib.getMonotonicTime() else 0;
-    const frame = drawFrame(pane, bridge);
+    const frame = drawFrame(pane, transfer);
     const end = if (trace) glib.getMonotonicTime() else 0;
     return .{
         .source = glib.idleAddFull(glib.PRIORITY_HIGH_IDLE, finishGpu, context, null),
@@ -533,6 +546,18 @@ fn finishGpu(data: ?*anyopaque) callconv(.c) c_int {
 fn publishFrame(self: *Self, w: c_int, h: c_int, frame: Frame) !void {
     switch (frame) {
         .pixels => |pixels| return self.publish(w, h, pixels),
+        .dmabuf => |buffer| if (backend == .opengl) {
+            const texture = renderer.dmabuf.texture(self.asWidget().getDisplay(), buffer) catch |err| {
+                // finishGpu schedules this retry even if no more output arrives.
+                self.allow_dmabuf = false;
+                self.redraw = true;
+                std.log.warn("DMA-BUF import failed ({t}); retrying with CPU readback", .{err});
+                return;
+            };
+            defer texture.as(gobject.Object).unref();
+            self.surface.setTexture(texture, .bottom_left);
+            self.didPublish(w, h);
+        } else unreachable,
         .image => |image| if (backend == .metal) {
             const texture = metal_bridge.?.texture(image, w, h);
             defer texture.as(gobject.Object).unref();

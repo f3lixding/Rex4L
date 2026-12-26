@@ -36,7 +36,7 @@ pub fn build(b: *std.Build) void {
         .@"ghostty-metal-smoke" = b.option(bool, "ghostty-metal-smoke", "Enable the standalone Ghostty Metal smoke test") orelse false,
     });
     const vt = renderer.module("ghostty-core");
-    for ([_][]const u8{ "test-ghostty-gpu", "test-ghostty-metal" }) |name| {
+    for ([_][]const u8{ "test-ghostty-gpu", "test-ghostty-dmabuf", "test-ghostty-metal" }) |name| {
         if (renderer.builder.top_level_steps.get(name)) |step|
             b.step(name, step.description).dependOn(&step.step);
     }

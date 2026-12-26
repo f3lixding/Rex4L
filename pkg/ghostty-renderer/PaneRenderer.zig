@@ -14,6 +14,7 @@ pub const RenderState = vt.RenderState;
 pub const snapshot = vt.snapshot;
 pub const color = vt.color;
 pub const apc = vt.apc;
+pub const Dmabuf = r.OpenGL.Dmabuf;
 
 pub const Host = struct {
     grids: font.SharedGridSet,
@@ -143,13 +144,17 @@ pub const Pane = struct {
         return r.Metal.copyPixels(self.host.alloc, target);
     }
 
-    pub fn drawPrepared(self: *Pane) ![]u8 {
-        if (metal) return self.readMetal(try self.drawMetal());
+    pub fn drawOpenGL(self: *Pane, allow_dmabuf: bool) !r.OpenGL.ExportedFrame {
         try self.renderer.api.enterContext();
         defer self.renderer.api.threadExit();
-        self.renderer.setPresentationHealth(.unhealthy); // Request RGBA rather than a DMA-BUF.
+        self.renderer.setPresentationHealth(if (allow_dmabuf) .healthy else .unhealthy);
         try self.renderer.drawFrame(true);
-        const output = self.renderer.takeFrame() orelse return error.NoCompletedFrame;
+        return self.renderer.takeFrame() orelse return error.NoCompletedFrame;
+    }
+
+    pub fn drawPrepared(self: *Pane) ![]u8 {
+        if (metal) return self.readMetal(try self.drawMetal());
+        const output = try self.drawOpenGL(false);
         return switch (output) {
             .memory => |m| m.pixels,
             .dmabuf => {

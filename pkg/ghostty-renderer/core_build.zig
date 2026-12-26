@@ -72,8 +72,9 @@ pub fn core(b: *std.Build, dep: *std.Build.Dependency) *std.Build.Module {
     inline for (.{ "gl.c", "glad_egl.c" }) |src| module.addCSourceFile(.{ .file = dep.path("vendor/glad/src/" ++ src) });
     module.linkSystemLibrary("egl", .{ .use_pkg_config = .force });
     const tree = b.addWriteFiles();
-    _ = tree.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = &.{ "renderer/generic.zig", "renderer/OpenGL.zig", "renderer/Options.zig", "renderer/opengl/Frame.zig" } });
-    inline for (.{ "renderer/generic.zig", "renderer/OpenGL.zig", "renderer/Options.zig", "renderer/opengl/Frame.zig" }) |path| {
+    const overrides = &.{ "renderer/generic.zig", "renderer/OpenGL.zig", "renderer/Options.zig", "renderer/opengl/Frame.zig", "renderer/opengl/Target.zig" };
+    _ = tree.addCopyDirectory(dep.path("src"), "", .{ .exclude_extensions = overrides });
+    inline for (overrides.*) |path| {
         _ = tree.addCopyFile(b.path("upstream/" ++ path), path);
     }
     module.root_source_file = tree.addCopyFile(b.path("PaneRenderer.zig"), "PaneRenderer.zig");

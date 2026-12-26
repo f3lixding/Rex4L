@@ -11,7 +11,7 @@ const font = @import("../font/main.zig");
 const configpkg = @import("../config.zig");
 const rendererpkg = @import("../renderer.zig");
 const Renderer = rendererpkg.GenericRenderer(OpenGL);
-const Dmabuf = @import("Dmabuf.zig");
+pub const Dmabuf = @import("Dmabuf.zig");
 pub const Device = @import("opengl/Device.zig");
 
 pub const GraphicsAPI = OpenGL;
@@ -48,6 +48,7 @@ blending: configpkg.Config.AlphaBlending,
 device: *const Device,
 
 egl_context: *gl.egl.Context,
+can_export: bool,
 // Restore this context's GLAD dispatch on whichever thread owns the pane.
 dispatch: gl.glad.Context,
 
@@ -91,6 +92,8 @@ pub fn init(
         .blending = opts.config.blending,
         .device = device,
         .egl_context = context,
+        .can_export = egl.hasExtension(display.queryString(.extensions) orelse "", "EGL_MESA_image_dma_buf_export") and
+            egl.c.glad_eglExportDMABUFImageQueryMESA != null and egl.c.glad_eglExportDMABUFImageMESA != null,
         .dispatch = gl.glad.context,
     };
 }
@@ -292,11 +295,12 @@ pub fn present(
 ) !ExportedFrame {
     // We only export DMABUFs when the apprt can present them.
     // Otherwise, use CPU buffers.
-    if (presentation_health == .healthy) {
+    if (presentation_health == .healthy and self.can_export) {
         if (target.exportDmabuf(self.device.display, self.egl_context)) |dmabuf| {
             return .{ .dmabuf = dmabuf };
-        } else |_| {
-            log.warn("failed to export DMABUF, falling back to CPU presentation", .{});
+        } else |err| {
+            self.can_export = false;
+            log.warn("DMA-BUF export failed ({t}); using CPU presentation", .{err});
         }
     }
 

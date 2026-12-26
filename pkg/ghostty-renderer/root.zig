@@ -1,5 +1,6 @@
 const presentation = @import("src/presentation.zig");
 pub const RenderSurface = presentation.RenderSurface;
+pub const dmabuf = @import("src/dmabuf.zig");
 pub const MetalBridge = @import("src/MetalBridge.zig");
 pub const memoryTexture = presentation.memoryTexture;
 pub const memoryTextureFormat = presentation.memoryTextureFormat;

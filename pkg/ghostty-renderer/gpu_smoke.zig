@@ -54,5 +54,39 @@ pub fn main(init: std.process.Init) !void {
     const resized = try pane.frame(&term, w + cell.width, h, 0, 0, false);
     defer alloc.free(resized);
     try std.testing.expectEqual((w + cell.width) * h * 4, resized.len);
+    if (@import("smoke_options").dmabuf) try checkDmabuf(init, &pane, &term, &stream, w, h, cursor);
     std.debug.print("Ghostty renderer: styled grapheme and wide cells, cursor, atlas reuse and resize verified\n", .{});
+}
+
+fn checkDmabuf(init: std.process.Init, pane: *core.Pane, term: *core.Terminal, stream: *core.TerminalStream, w: u32, h: u32, expected: []const u8) !void {
+    const importer = @import("presentation").dmabuf;
+    const gdk = @import("gdk");
+    if (@import("gtk").initCheck() == 0) return error.NoDisplay;
+    const display = gdk.Display.getDefault() orelse return error.NoDisplay;
+    if (!importer.supported(display)) return error.NoDmabufFormats;
+    gdk.GLContext.clearCurrent();
+    try pane.prepareFrame(term, w, h, 0, 0, true);
+    var job = try init.io.concurrent(core.Pane.drawOpenGL, .{ pane, true });
+    const frame = try job.await(init.io);
+    if (frame != .dmabuf) {
+        frame.deinit();
+        return error.NoDmabufExport;
+    }
+    const texture = try importer.texture(display, frame.dmabuf);
+    defer texture.as(@import("gobject").Object).unref();
+    // Export another frame before sampling the first to catch storage reuse.
+    stream.nextSlice("\x1b[48;2;0;0;255m\x1b[2J");
+    gdk.GLContext.clearCurrent();
+    try pane.prepareFrame(term, w, h, 0, 0, true);
+    const newer = try pane.drawOpenGL(true);
+    defer newer.deinit();
+    try std.testing.expect(newer == .dmabuf);
+    const download = gdk.TextureDownloader.new(texture);
+    defer download.free();
+    download.setFormat(.r8g8b8a8_premultiplied);
+    const actual = try init.gpa.alloc(u8, expected.len);
+    defer init.gpa.free(actual);
+    download.downloadInto(actual.ptr, w * 4);
+    try std.testing.expectEqualSlices(u8, expected, actual);
+    std.debug.print("DMA-BUF snapshot matches EGL readback after a second export\n", .{});
 }

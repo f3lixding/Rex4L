@@ -59,17 +59,31 @@ pub fn build(b: *std.Build) void {
     }
     if (macos) return;
 
-    const smoke = b.addExecutable(.{
-        .name = "ghostty-gpu-smoke",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("gpu_smoke.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "ghostty-vt", .module = core }},
-        }),
-    });
-
-    b.step("test-ghostty-gpu", "Validate Ghostty rendering using EGL").dependOn(&b.addRunArtifact(smoke).step);
+    for ([_]bool{ false, true }) |dmabuf| {
+        const smoke = b.addExecutable(.{
+            .name = if (dmabuf) "ghostty-dmabuf-smoke" else "ghostty-gpu-smoke",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("gpu_smoke.zig"),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "ghostty-vt", .module = core }},
+            }),
+        });
+        const options = b.addOptions();
+        options.addOption(bool, "dmabuf", dmabuf);
+        smoke.root_module.addOptions("smoke_options", options);
+        if (dmabuf) {
+            smoke.root_module.addImport("presentation", presentation);
+            smoke.root_module.addImport("gtk", bindings.module("gtk4"));
+            smoke.root_module.addImport("gdk", bindings.module("gdk4"));
+            smoke.root_module.addImport("gobject", bindings.module("gobject2"));
+        }
+        const step = if (dmabuf)
+            b.step("test-ghostty-dmabuf", "Verify GTK DMA-BUF snapshots against EGL readback")
+        else
+            b.step("test-ghostty-gpu", "Validate Ghostty rendering using EGL");
+        step.dependOn(&b.addRunArtifact(smoke).step);
+    }
 }
 
 // Ghostty hardcodes slow_runtime_safety in Config.terminalOptions. Keep the
