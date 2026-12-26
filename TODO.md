@@ -18,7 +18,7 @@
 ## Config layer
 - [ ] Bind `Leader + /` to show all keyboard shortcuts, searchable by key or action.
 - [ ] Live reload `init.lua` on save without disrupting running terminals. Keep the last valid config if reload fails.
-- [ ] Mode input window / debounce in size adjustments in normal mode
+- [ ] Mode input window / debounce in size adjustments in normal mode (h/l direction is done, j/k direction is not)
 - [ ] Command and shortcut for cycling through preset window sizes in scrolling mode
 - [ ] Command and shortcut for overview during scrolling mode
 - [ ] Command and shortcut for target navigationw during both modes (maybe it can be combined with the above item)
