@@ -72,7 +72,13 @@ pub const Inbox = struct {
 
 pub const Pane = struct {
     alloc: Allocator,
+    /// Pane-owned buffer containing the session ID followed by the block ID,
+    /// with no separator. For example, session `abc` and block `1234` give
+    /// `ids = "abc1234"` and `session_len = 3`. See `message` for how a
+    /// snapshot update copies these IDs into its own storage.
     ids: []u8,
+    /// Byte offset where the block ID begins: `ids[0..session_len]` is the
+    /// session ID and `ids[session_len..]` is the block ID.
     session_len: usize,
     stream: Stream,
     receiver: Stream.Receiver,
@@ -151,6 +157,21 @@ pub const Pane = struct {
         }
     }
 
+    /// Queue the initial snapshot before dispatching any live output.
+    /// The snapshot update owns one allocation: `[snapshot bytes][self.ids]`.
+    /// For example, with 8 snapshot bytes, `ids = "abc1234"` and `session_len = 3`:
+    ///
+    ///     storage
+    ///     ┌──────────────────┬──────────┬───────────┐
+    ///     │     AAAABBBB     │   abc    │   1234    │
+    ///     └──────────────────┴──────────┴───────────┘
+    ///     0                  8          11          15
+    ///     │                  │          │           │
+    ///     └ Snapshot         └ Session  └ Block     └ End
+    ///
+    /// `session_len` counts from the start of `ids`, not `storage`. The block
+    /// ID starts at byte 3 in `ids`, but at byte `end + session_len = 11` in
+    /// `storage`, because `end` is the length of the snapshot alone (8).
     fn message(self: *Pane, bytes: []const u8) !void {
         if (self.have_snapshot) return self.filter.dispatch(self.alloc, bytes, self);
 
