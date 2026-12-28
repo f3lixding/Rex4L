@@ -470,13 +470,11 @@ fn drawFrame(pane: *vt.Pane, transfer: Transfer) !Frame {
             .memory => |m| .{ .pixels = m.pixels },
         };
     }
-    if (backend == .metal) {
-        if (transfer == .metal) {
-            const b = transfer.metal;
-            const target = try pane.drawMetal();
-            if (b.copy(target.surface, @intCast(target.width), @intCast(target.height))) |image| return .{ .image = image };
-            return .{ .pixels = try pane.readMetal(target) };
-        }
+    if (backend == .metal and transfer == .metal) {
+        const b = transfer.metal;
+        const target = try pane.drawMetal();
+        if (b.copy(target.surface, @intCast(target.width), @intCast(target.height))) |image| return .{ .image = image };
+        return .{ .pixels = try pane.readMetal(target) };
     }
     return .{ .pixels = try pane.drawPrepared() };
 }
