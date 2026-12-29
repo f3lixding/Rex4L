@@ -5,7 +5,7 @@ pub const Matcher = struct {
     mode: []const u8 = "",
     once: bool = false,
     prefix: []const Chord = &.{},
-    repeat_until_us: ?i64 = null,
+    repeat: ?struct { until_us: i64, action: std.meta.Tag(commands.Command) } = null,
 
     const repeat_interval_us = 500 * std.time.us_per_ms;
 
@@ -18,11 +18,11 @@ pub const Matcher = struct {
     }
 
     pub fn pressTimedKey(self: *Matcher, bindings: []const Binding, chord: Chord, codepoint: u32, now_us: i64) Result {
-        if (self.repeat_until_us) |deadline| {
-            if (now_us < deadline) {
+        if (self.repeat) |active| {
+            if (now_us < active.until_us) {
                 const result = self.match(bindings, chord);
-                if (result == .command and result.command == .pane_resize) {
-                    self.* = .{ .mode = "tmux", .once = true, .repeat_until_us = now_us + repeat_interval_us };
+                if (result == .command and result.command == active.action) {
+                    self.startRepeat(result.command, now_us);
                     return result;
                 }
                 if (result == .command and result.command == .input_cancel) return .consumed;
@@ -35,10 +35,15 @@ pub const Matcher = struct {
 
         const leader = self.once and eql(u8, self.mode, "tmux");
         const result = self.pressKey(bindings, chord, codepoint);
-        if (leader and result == .command and result.command == .pane_resize) {
-            self.* = .{ .mode = "tmux", .once = true, .repeat_until_us = now_us + repeat_interval_us };
-        }
+        if (leader and result == .command) switch (result.command) {
+            .pane_resize, .pane_cycle_width => self.startRepeat(result.command, now_us),
+            else => {},
+        };
         return result;
+    }
+
+    fn startRepeat(self: *Matcher, cmd: commands.Command, now_us: i64) void {
+        self.* = .{ .mode = "tmux", .once = true, .repeat = .{ .until_us = now_us + repeat_interval_us, .action = std.meta.activeTag(cmd) } };
     }
 
     fn pressKeyForOs(self: *Matcher, comptime os: std.Target.Os.Tag, bindings: []const Binding, chord: Chord, codepoint: u32) Result {
@@ -111,7 +116,9 @@ pub const Matcher = struct {
             }
 
             if (b.keys.len > prefix.len + 1) {
-                if (self.repeat_until_us != null and b.command != .pane_resize) continue;
+                if (self.repeat) |active| {
+                    if (b.command != active.action) continue;
+                }
                 self.prefix = b.keys[0 .. prefix.len + 1];
                 return .consumed;
             }
@@ -185,6 +192,7 @@ fn copyBinding(comptime key: []const u8, comptime cmd: commands.CopyAction) Wire
 
 // Submit defaults to Rex so rex.bind and rex.unbind apply before matching.
 const clientDefaults = [_]Wire.Binding{
+    .{ .mode = "tmux", .keys = &.{"u"}, .action = "pane.cycle_width" },
     .{ .keys = &.{if (@import("builtin").os.tag == .macos) "super+v" else "ctrl+shift+v"}, .action = "pane.paste" },
     .{ .mode = "tmux", .keys = &.{"t"}, .action = "client.session_picker.toggle" },
     .{ .mode = "tmux", .keys = &.{"ctrl+["}, .action = "client.mode.exit" },
@@ -314,6 +322,7 @@ fn action(b: Wire.Binding) ?commands.Command {
     if (eql(u8, a, "pane.toggle_last")) return .pane_toggle_last;
     if (eql(u8, a, "pane.pick")) return .pane_pick;
     if (eql(u8, a, "layout.center")) return .layout_center;
+    if (eql(u8, a, "pane.cycle_width")) return .pane_cycle_width;
     if (eql(u8, a, "layout.toggle")) return .{ .layout_cycle = .next };
     if (eql(u8, a, "pane.focus_previous")) return .{ .pane_select = .previous };
     if (eql(u8, a, "pane.paste")) return .clipboard_paste;
@@ -559,6 +568,20 @@ test "tmux split shortcuts resolve to the requested pane direction" {
     var matcher = Matcher{ .mode = "tmux" };
     try std.testing.expectEqual(commands.Direction.right, matcher.press(bindings, Chord.parse("shift+5").?).command.pane_split.direction);
     try std.testing.expectEqual(commands.Direction.down, matcher.press(bindings, Chord.parse("-").?).command.pane_split.direction);
+}
+
+test "leader u cycles width and repeats until 500 ms after the last u" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), &clientDefaults);
+    const leader = Chord.parse("ctrl+b").?;
+    const u = Chord.parse("u").?;
+    var matcher: Matcher = .{};
+    try std.testing.expect(matcher.pressTimedKey(bindings, leader, 'b', 0) == .consumed);
+    for ([_]i64{ 1, 400_000, 800_000 }) |now| {
+        try std.testing.expect(matcher.pressTimedKey(bindings, u, 'u', now).command == .pane_cycle_width);
+    }
+    try std.testing.expect(matcher.pressTimedKey(bindings, u, 'u', 1_300_000) == .pass);
 }
 
 test "leader resize repeats for 500 ms after each resize" {

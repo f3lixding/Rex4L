@@ -153,6 +153,10 @@ const Dialog = struct {
                 .session_new, .session_picker_toggle, .session_pick, .window_pick => {},
                 else => continue,
             };
+            if (item.command == .pane_cycle_width) {
+                const area = self.win.terminal_area orelse continue;
+                if (!area.window.scrolling.enabled) continue;
+            }
             if (!item.matches(query)) continue;
             self.matches[self.count] = index;
             self.count += 1;

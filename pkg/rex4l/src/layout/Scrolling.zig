@@ -53,6 +53,19 @@ pub fn column(self: Self, index: usize) *Column {
     unreachable;
 }
 
+pub fn cycleWidth(self: *Self, index: usize) void {
+    if (!self.enabled) return;
+    const col = self.column(index);
+    // A manually resized column steps down to the next smaller preset.
+    for ([_]f64{ 1, 0.75, 0.5, 0.25 }) |fraction| {
+        if (fraction < col.fraction) {
+            col.fraction = fraction;
+            return;
+        }
+    }
+    col.fraction = 1;
+}
+
 pub fn adjacent(self: Self, index: usize, count: usize, left: bool, wrap: bool) ?usize {
     var first: ?usize = null;
     var found = false;
@@ -83,6 +96,20 @@ fn reveal(offset: c_int, x: c_int, width: c_int, viewport: c_int, center: bool) 
     if (width >= viewport) return x;
     if (center) return x - @divTrunc(viewport - width, 2);
     return std.math.clamp(offset, x + width - viewport, x);
+}
+
+test "cycle width only changes the selected scrolling column" {
+    var strip = try init(std.testing.allocator, 2);
+    defer std.testing.allocator.free(strip.columns);
+    strip.cycleWidth(1);
+    try std.testing.expectEqual(0.5, strip.column(1).fraction);
+    strip.enabled = true;
+    strip.column(1).fraction = 0.6;
+    for ([_]f64{ 0.5, 0.25, 1, 0.75, 0.5 }) |expected| {
+        strip.cycleWidth(1);
+        try std.testing.expectEqual(expected, strip.column(1).fraction);
+        try std.testing.expectEqual(0.5, strip.column(0).fraction);
+    }
 }
 
 test "center on entry, then reveal minimally, including oversized columns" {

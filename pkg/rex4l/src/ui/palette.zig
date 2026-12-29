@@ -37,6 +37,7 @@ pub const items = [_]Item{
     .{ .title = "Split Pane Up", .keywords = "vertical", .command = .{ .pane_split = .{ .direction = .up } } },
     .{ .title = "Rename Pane…", .command = .prompt_pane_rename },
     .{ .title = "Toggle Scrolling View", .keywords = "layout tiled columns", .command = .{ .layout_cycle = .next } },
+    .{ .title = "Cycle Pane Width", .keywords = "resize scrolling column", .command = .pane_cycle_width },
     .{ .title = "Toggle Pane Zoom", .command = .pane_toggle_zoom },
     .{ .title = "Balance Panes", .keywords = "equalize layout splits", .command = .layout_equalize },
     .{ .title = "Toggle Last Pane", .keywords = "focus recent", .command = .pane_toggle_last },

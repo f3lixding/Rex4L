@@ -72,7 +72,7 @@ An explicit `tmux` binding takes precedence over the colon shortcut. To open the
 
 ## Repeating pane resize
 
-After a leader-bound `pane.resize` action, press a resize key again within **500 ms** without pressing the leader. Each resize restarts the timer. For example, if `Shift+H` is bound to resize left, press **Leader**, then **Shift+H**, **Shift+H**, **Shift+H**. Other shortcuts remain one-shot.
+After a leader-bound `pane.resize` action, press a resize key again within **500 ms** without pressing the leader. Each resize restarts the timer. For example, if `Shift+H` is bound to resize left, press **Leader**, then **Shift+H**, **Shift+H**, **Shift+H**. The [scrolling view](#scrolling-view) width shortcut also repeats.
 
 ## Copy mode
 
@@ -225,6 +225,7 @@ Press your Rex leader (default **Ctrl+B**), release it, then press:
 - **Ctrl+U** — toggle between tiled and scrolling views with an animated transition.
 - **h / j / k / l** — focus left / down / up / right. If a pane is zoomed, navigation restores the layout first, even at an edge. In scrolling view, left/right follow column order and up/down follow the original tiled neighbors.
 - **Ctrl+Y** — center the focused block in scrolling view.
+- **u** — cycle the focused pane’s width through **100% → 75% → 50% → 25% → 100%** of the terminal area. Press **u** again within 500 ms to keep cycling without the leader. Available only in scrolling view as **Cycle Pane Width** (`pane.cycle_width`).
 - **q** — show letter hints on panes (`pane.pick`). Type a code to focus its pane, or move the highlight with **h / j / k / l** and press **Enter** to focus. These four letters never appear in codes. Backspace undoes a letter; Escape cancels without changing focus. In scrolling view, the strip zooms out to show all panes as spaced, live previews without resizing their terminals.
 
 Explicit key bindings take precedence. The command palette also offers **Toggle Scrolling View**.
