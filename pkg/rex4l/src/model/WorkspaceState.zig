@@ -1,6 +1,6 @@
 //! Durable client preferences. No terminal contents, runtime handles or server layouts.
 const std = @import("std");
-const Window = @import("Window.zig");
+const RuntimeWindow = @import("Window.zig");
 const Self = @This();
 
 version: u32 = 1,
@@ -12,10 +12,10 @@ sessions: []const Session = &.{},
 pub const Session = struct {
     id: []const u8,
     selected_window: ?[]const u8 = null,
-    windows: []const Tab = &.{},
+    windows: []const Window = &.{},
 };
 
-pub const Tab = struct {
+pub const Window = struct {
     id: []const u8,
     focused_block: ?[]const u8 = null,
     scrolling: bool = false,
@@ -26,7 +26,7 @@ pub const Tab = struct {
     // Stored in scrolling order, not server layout order.
     columns: []const Column = &.{},
 
-    pub fn capture(a: std.mem.Allocator, window: *Window, base: f32, front: bool) !Tab {
+    pub fn capture(a: std.mem.Allocator, window: *RuntimeWindow, base: f32, front: bool) !Window {
         const columns = try a.alloc(Column, window.scrolling.columns.len);
         for (columns, window.scrolling.columns) |*saved, col| {
             const block = window.tiled.blocks[col.index];
@@ -45,24 +45,24 @@ pub const Tab = struct {
         };
     }
 
-    pub fn restore(tab: Tab, window: *Window, base: f32) void {
-        if (tab.focused_block) |id| {
+    pub fn restore(self: Window, window: *RuntimeWindow, base: f32) void {
+        if (self.focused_block) |id| {
             if (window.indexOf(id)) |i| {
                 if (i < window.visible().len) window.focus_index = i;
             }
         }
         window.canvas = .{
-            .center = if (tab.center) |p| .{ std.math.clamp(p[0], 0, 1), std.math.clamp(p[1], 0, 1) } else null,
-            .zoom = std.math.clamp(tab.zoom, 0.5, 4),
-            .raised = @intFromBool(tab.front),
+            .center = if (self.center) |p| .{ std.math.clamp(p[0], 0, 1), std.math.clamp(p[1], 0, 1) } else null,
+            .zoom = std.math.clamp(self.zoom, 0.5, 4),
+            .raised = @intFromBool(self.front),
         };
-        window.scrolling.enabled = tab.scrolling;
-        window.scrolling.offset = tab.offset;
+        window.scrolling.enabled = self.scrolling;
+        window.scrolling.offset = self.offset;
         const columns = window.scrolling.columns;
         // Move surviving columns to the front. Missing or duplicate IDs cannot
         // displace new blocks or create duplicate indices.
         var next: usize = 0;
-        for (tab.columns) |saved| {
+        for (self.columns) |saved| {
             for (columns[next..], next..) |col, i| {
                 const block = &window.tiled.blocks[col.index];
                 if (!std.mem.eql(u8, saved.id, block.id)) continue;

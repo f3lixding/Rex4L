@@ -116,16 +116,16 @@ pub fn locate(self: *const Self, session_id: []const u8, block_id: []const u8) ?
 pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size: f32) !WorkspaceState {
     const sessions = try a.alloc(WorkspaceState.Session, self.sessions.items.len);
     for (sessions, self.sessions.items) |*saved, session| {
-        const tabs = try a.alloc(WorkspaceState.Tab, session.windows.items.len);
+        const windows = try a.alloc(WorkspaceState.Window, session.windows.items.len);
         var latest: i64 = 0;
         for (session.windows.items) |w| latest = @max(latest, w.canvas.raised);
-        for (tabs, session.windows.items) |*tab, w| {
-            tab.* = try .capture(a, w, self.default_font_size, latest > 0 and w.canvas.raised == latest);
+        for (windows, session.windows.items) |*window, w| {
+            window.* = try .capture(a, w, self.default_font_size, latest > 0 and w.canvas.raised == latest);
         }
         saved.* = .{
             .id = try a.dupe(u8, session.id),
             .selected_window = if (session.selected) |w| try a.dupe(u8, w.window_id) else null,
-            .windows = tabs,
+            .windows = windows,
         };
     }
     return .{
@@ -146,14 +146,14 @@ pub fn restoreWorkspace(self: *Self, saved: WorkspaceState, configured_size: f32
         for (saved.sessions) |entry| {
             if (!std.mem.eql(u8, entry.id, session.id)) continue;
             if (entry.selected_window) |id| session.selected = session.find(id) orelse session.selected;
-            for (entry.windows) |tab| {
-                if (session.find(tab.id)) |w| tab.restore(w, self.default_font_size);
+            for (entry.windows) |window| {
+                if (session.find(window.id)) |w| window.restore(w, self.default_font_size);
             }
             break;
         }
     }
     // Keep the server fallback session if the saved session disappeared,
-    // but still honor that session's own last tab.
+    // but still honor that session's own last window.
     const fallback = self.active_window orelse return;
     const preferred = if (saved.active_session) |id| self.sessionById(id) else null;
     const selected = if (preferred) |session| session.selected else null;
@@ -200,7 +200,7 @@ pub fn selectCreated(self: *Self, id: []const u8) !?*Window {
     return found;
 }
 
-// Snapshots normally preserve tab order. Only search when a tab moved.
+// Snapshots normally preserve window order. Only search when a window moved.
 fn windowAt(session: ?*const Session, index: usize, id: []const u8) ?*Window {
     const s = session orelse return null;
     if (index < s.windows.items.len) {
