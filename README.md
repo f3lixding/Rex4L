@@ -35,7 +35,9 @@ zig build run
 
 ## Native macOS development
 
-Install the Xcode command line tools (`xcode-select --install`), Zig 0.17.0, and the Homebrew dependencies:
+Run `./scripts/build-macos-app.sh` to build the Metal app and install it in `~/Applications`. The script checks for the macOS SDK and uses Homebrew to install missing build dependencies (Zig, pkgconf, GTK 4, and Lua). Install Homebrew first if any of those dependencies are missing.
+
+For manual development builds, install the Xcode command line tools (`xcode-select --install`), Zig 0.17.0, and the Homebrew dependencies:
 
 ```sh
 brew install gtk4 pkgconf lua

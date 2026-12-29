@@ -6,6 +6,52 @@ if [ "$(uname -s)" != Darwin ]; then
     exit 1
 fi
 
+if ! xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1; then
+    echo 'The macOS SDK is required. Run xcode-select --install, then rerun this script.' >&2
+    exit 1
+fi
+
+brew_install() {
+    if ! command -v brew >/dev/null 2>&1; then
+        for bin in /opt/homebrew/bin /usr/local/bin; do
+            if [ -x "$bin/brew" ]; then
+                export PATH="$PATH:$bin"
+                break
+            fi
+        done
+    fi
+    if ! command -v brew >/dev/null 2>&1; then
+        printf 'Missing %s. Install Homebrew from https://brew.sh, then rerun this script.\n' "$1" >&2
+        exit 1
+    fi
+    brew install "$1"
+}
+
+require_command() {
+    if ! command -v "$1" >/dev/null 2>&1; then
+        brew_install "$2"
+    fi
+    if ! command -v "$1" >/dev/null 2>&1; then
+        printf '%s is not on PATH after installing %s. Check your Homebrew shell setup.\n' "$1" "$2" >&2
+        exit 1
+    fi
+}
+
+require_package() {
+    if ! pkg-config --exists "$1"; then
+        brew_install "$2"
+    fi
+    if ! pkg-config --print-errors --exists "$1"; then
+        printf 'pkg-config cannot find %s after installing %s. Check your pkg-config search path.\n' "$1" "$2" >&2
+        exit 1
+    fi
+}
+
+require_command zig zig
+require_command pkg-config pkgconf
+require_package gtk4 gtk4
+require_package lua lua
+
 cd "$(dirname "$0")/.."
 zig build -Doptimize=ReleaseFast -Dmacos-renderer=metal
 
