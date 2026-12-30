@@ -2,7 +2,7 @@ const std = @import("std");
 const Window = @import("Window.zig");
 const WindowTarget = @import("../command.zig").WindowTarget;
 
-id: []const u8,
+id: @import("../SessionKey.zig"),
 label: [:0]const u8,
 windows: std.ArrayList(*Window) = .empty,
 load_failed: bool = false,

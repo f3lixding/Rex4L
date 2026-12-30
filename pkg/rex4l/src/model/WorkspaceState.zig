@@ -3,14 +3,16 @@ const std = @import("std");
 const RuntimeWindow = @import("Window.zig");
 const Self = @This();
 
-version: u32 = 1,
+const SessionKey = @import("../SessionKey.zig");
+
+version: u32 = 2,
 font_zoom: f32 = 0,
-active_session: ?[]const u8 = null,
-previous_session: ?[]const u8 = null,
+active_session: ?SessionKey = null,
+previous_session: ?SessionKey = null,
 sessions: []const Session = &.{},
 
 pub const Session = struct {
-    id: []const u8,
+    id: SessionKey,
     selected_window: ?[]const u8 = null,
     windows: []const Window = &.{},
 };
@@ -86,9 +88,55 @@ pub fn encode(self: Self, a: std.mem.Allocator) ![]u8 {
     return std.json.Stringify.valueAlloc(a, self, .{ .emit_null_optional_fields = false });
 }
 
+// Only version 1 used plain local IDs or slash-qualified remote IDs.
+fn legacyKey(id: []const u8) SessionKey {
+    const i = std.mem.indexOfScalar(u8, id, '/') orelse return .{ .session_id = id };
+    return .{ .host_id = id[0..i], .session_id = id[i + 1 ..] };
+}
+
 /// Parsed strings may borrow bytes. Both must live until restoration finishes.
 pub fn decode(arena: std.mem.Allocator, bytes: []const u8) !Self {
-    const saved = try std.json.parseFromSliceLeaky(Self, arena, bytes, .{ .ignore_unknown_fields = true });
-    if (saved.version != 1) return error.UnsupportedWorkspaceVersion;
-    return saved;
+    const options: std.json.ParseOptions = .{ .ignore_unknown_fields = true };
+    const header = try std.json.parseFromSliceLeaky(struct { version: u32 = 1 }, arena, bytes, options);
+    switch (header.version) {
+        2 => return std.json.parseFromSliceLeaky(Self, arena, bytes, options),
+        1 => {},
+        else => return error.UnsupportedWorkspaceVersion,
+    }
+    const legacy = try std.json.parseFromSliceLeaky(struct {
+        font_zoom: f32 = 0,
+        active_session: ?[]const u8 = null,
+        previous_session: ?[]const u8 = null,
+        sessions: []const struct {
+            id: []const u8,
+            selected_window: ?[]const u8 = null,
+            windows: []const Window = &.{},
+        } = &.{},
+    }, arena, bytes, options);
+    const sessions = try arena.alloc(Session, legacy.sessions.len);
+    for (sessions, legacy.sessions) |*session, old| {
+        session.* = .{ .id = legacyKey(old.id), .selected_window = old.selected_window, .windows = old.windows };
+    }
+    return .{
+        .font_zoom = legacy.font_zoom,
+        .active_session = if (legacy.active_session) |id| legacyKey(id) else null,
+        .previous_session = if (legacy.previous_session) |id| legacyKey(id) else null,
+        .sessions = sessions,
+    };
+}
+
+test "legacy IDs migrate once and structured keys preserve slashes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var saved = try decode(a,
+        \\{"version":1,"active_session":"dev/s","previous_session":"s","sessions":[{"id":"dev/s","selected_window":"w"}]}
+    );
+    try std.testing.expect(saved.active_session.?.eql(saved.sessions[0].id));
+    try std.testing.expect(saved.previous_session.?.eql(.{ .session_id = "s" }));
+    saved.active_session = .{ .host_id = "a/b", .session_id = "s/c" };
+    const restored = try decode(a, try saved.encode(a));
+    try std.testing.expect(restored.active_session.?.eql(saved.active_session.?));
+    try std.testing.expect(restored.sessions[0].id.eql(.{ .host_id = "dev", .session_id = "s" }));
+    try std.testing.expectEqualStrings("w", restored.sessions[0].selected_window.?);
 }

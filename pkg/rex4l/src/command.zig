@@ -3,12 +3,14 @@ const std = @import("std");
 
 pub const Direction = enum { left, right, up, down };
 pub const Step = enum { next, previous };
+const SessionKey = @import("SessionKey.zig");
+pub const SessionTarget = union(enum) { next, previous, last, id: SessionKey };
 pub const Target = union(enum) { next, previous, last, id: []const u8 };
 pub const WindowTarget = union(enum) { next, previous, last, recent, id: []const u8, index: usize };
 
 /// Capture the origin before crossing threads. Global actions need no origin.
 pub const Context = struct {
-    session_id: ?[]const u8 = null,
+    session_id: ?SessionKey = null,
     window_id: ?[]const u8 = null,
     block_id: ?[]const u8 = null,
     other_block_id: ?[]const u8 = null,
@@ -104,10 +106,10 @@ pub const Command = union(enum) {
     window_close,
     window_move: enum { left, right },
     window_pick,
-    window_move_to_session: []const u8,
+    window_move_to_session: SessionKey,
     window_toggle_synchronized_input,
 
-    session_select: Target,
+    session_select: SessionTarget,
     session_toggle_last,
     session_new,
     session_rename: []const u8,
@@ -256,7 +258,8 @@ pub const QueuedCommand = struct {
         const a = arena.allocator();
 
         var origin = context;
-        inline for (.{ "session_id", "window_id", "block_id", "other_block_id" }) |field| {
+        if (context.session_id) |key| origin.session_id = try key.dupe(a);
+        inline for (.{ "window_id", "block_id", "other_block_id" }) |field| {
             if (@field(context, field)) |id| @field(origin, field) = try a.dupe(u8, id);
         }
 
@@ -275,7 +278,11 @@ pub const QueuedCommand = struct {
                 window.blocks = blocks;
             },
 
-            inline .pane_select, .window_select, .session_select => |*target| {
+            .window_move_to_session => |*key| key.* = try key.dupe(a),
+            .session_select => |*target| {
+                if (target.* == .id) target.id = try target.id.dupe(a);
+            },
+            inline .pane_select, .window_select => |*target| {
                 if (target.* == .id) target.id = try a.dupe(u8, target.id);
             },
 

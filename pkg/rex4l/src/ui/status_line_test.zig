@@ -13,13 +13,13 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
     var state = AppState.init(a);
     defer state.deinit();
     const arena = state.arena.allocator();
-    try state.sessions.append(arena, .{ .label = "workbench", .id = "s" });
-    try state.sessions.append(arena, .{ .label = "empty", .id = "empty" });
-    try state.sessions.append(arena, .{ .label = "docs", .id = "docs" });
-    try state.sessions.items[2].windows.append(arena, try Window.create(a, "docs", "w", .{ .window_id = "w" }));
+    try state.sessions.append(arena, .{ .label = "workbench", .id = .{ .session_id = "s" } });
+    try state.sessions.append(arena, .{ .label = "empty", .id = .{ .session_id = "empty" } });
+    try state.sessions.append(arena, .{ .label = "docs", .id = .{ .session_id = "docs" } });
+    try state.sessions.items[2].windows.append(arena, try Window.create(a, .{ .session_id = "docs" }, "w", .{ .window_id = "w" }));
     const session = &state.sessions.items[0];
     const names = [_][]const u8{ "editor", "server", "git", "shell", "build", "logs", "docs" };
-    for (names) |name| try session.windows.append(arena, try Window.create(a, "s", name, .{ .window_id = name, .label = name }));
+    for (names) |name| try session.windows.append(arena, try Window.create(a, .{ .session_id = "s" }, name, .{ .window_id = name, .label = name }));
 
     for ([_]@import("../config.zig").StatusLine.Position{ .top, .right, .bottom, .left }) |position| {
         const side = position == .left or position == .right;
@@ -93,7 +93,7 @@ test "status line adapts to its edge, marks overflow and preserves all drawer en
         line.paneChanged(session.windows.items[2]);
         try std.testing.expect(line.preview_source != 0);
         line.list.selectRow(line.list.getRowAtIndex(1));
-        try std.testing.expectEqualStrings("docs", line.highlight.?.session_id);
+        try std.testing.expectEqualStrings("docs", line.highlight.?.session_id.session_id);
         try std.testing.expect(state.active_window == session.windows.items[6]);
         line.refresh();
         try std.testing.expectEqual(1, line.list.getSelectedRow().?.getIndex());

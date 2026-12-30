@@ -56,7 +56,7 @@ pub fn retryStreams(self: Self) void {
 pub fn subscribeNext(self: Self) !void {
     const retired = &self.state.retired;
     while (retired.getLastOrNull()) |id| {
-        self.run_ctx.dispatch(.{ .session_id = id.session() }, .{ .open_window = .{ .blocks = &.{id.block()}, .mode = .retire } }) catch return;
+        self.run_ctx.dispatch(.{ .session_id = id.session_key }, .{ .open_window = .{ .blocks = &.{id.block_id}, .mode = .retire } }) catch return;
         retired.pop().?.deinit(self.state.alloc);
     }
     for (self.state.sessions.items) |session| for (session.windows.items) |window| {

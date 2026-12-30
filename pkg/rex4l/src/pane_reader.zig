@@ -72,14 +72,7 @@ pub const Inbox = struct {
 
 pub const Pane = struct {
     alloc: Allocator,
-    /// Pane-owned buffer containing the session ID followed by the block ID,
-    /// with no separator. For example, session `abc` and block `1234` give
-    /// `ids = "abc1234"` and `session_len = 3`. See `message` for how a
-    /// snapshot update copies these IDs into its own storage.
-    ids: []u8,
-    /// Byte offset where the block ID begins: `ids[0..session_len]` is the
-    /// session ID and `ids[session_len..]` is the block ID.
-    session_len: usize,
+    key: events.PaneKey,
     stream: Stream,
     receiver: Stream.Receiver,
     snapshot: Stream.SnapshotBuffer = .{},
@@ -94,17 +87,16 @@ pub const Pane = struct {
 
     // Connection setup still blocks, so this runs on the control worker
     // before it transfers ownership to ingress. The stream never moves.
-    pub fn open(io: std.Io, alloc: Allocator, path: []const u8, session_id: []const u8, block_id: []const u8, ticket: []const u8) !*Pane {
+    pub fn open(io: std.Io, alloc: Allocator, path: []const u8, session_id: @import("SessionKey.zig"), block_id: []const u8, ticket: []const u8) !*Pane {
         const self = try alloc.create(Pane);
         errdefer alloc.destroy(self);
 
-        const ids = try std.mem.concat(alloc, u8, &.{ session_id, block_id });
-        errdefer alloc.free(ids);
+        const key = try events.PaneKey.fromParts(alloc, session_id, block_id);
+        errdefer key.deinit(alloc);
 
         self.* = .{
             .alloc = alloc,
-            .ids = ids,
-            .session_len = session_id.len,
+            .key = key,
             .stream = undefined,
             .receiver = Stream.receiver(alloc),
             .filter = undefined,
@@ -124,7 +116,7 @@ pub const Pane = struct {
         self.filter.deinit(alloc);
         for (self.pending.items[self.sent..]) |item| item.deinit(alloc);
         self.pending.deinit(alloc);
-        alloc.free(self.ids);
+        self.key.deinit(alloc);
         alloc.destroy(self);
     }
 
@@ -158,36 +150,18 @@ pub const Pane = struct {
     }
 
     /// Queue the initial snapshot before dispatching any live output.
-    /// The snapshot update owns one allocation: `[snapshot bytes][self.ids]`.
-    /// For example, with 8 snapshot bytes, `ids = "abc1234"` and `session_len = 3`:
-    ///
-    ///     storage
-    ///     ┌──────────────────┬──────────┬───────────┐
-    ///     │     AAAABBBB     │   abc    │   1234    │
-    ///     └──────────────────┴──────────┴───────────┘
-    ///     0                  8          11          15
-    ///     │                  │          │           │
-    ///     └ Snapshot         └ Session  └ Block     └ End
-    ///
-    /// `session_len` counts from the start of `ids`, not `storage`. The block
-    /// ID starts at byte 3 in `ids`, but at byte `end + session_len = 11` in
-    /// `storage`, because `end` is the length of the snapshot alone (8).
     fn message(self: *Pane, bytes: []const u8) !void {
         if (self.have_snapshot) return self.filter.dispatch(self.alloc, bytes, self);
 
         const end = (try self.snapshot.push(self.alloc, bytes)) orelse return;
         const snapshot = self.snapshot.bytes.items;
-        const storage = try std.mem.concat(self.alloc, u8, &.{ snapshot[0..end], self.ids });
-
-        self.pending.append(self.alloc, .{ .snapshot = .{
-            .storage = storage,
-            .bytes = storage[0..end],
-            .session_id = storage[end..][0..self.session_len],
-            .block_id = storage[end + self.session_len ..],
-        } }) catch |err| {
-            self.alloc.free(storage);
-            return err;
-        };
+        {
+            const key = try self.key.dupe(self.alloc);
+            errdefer key.deinit(self.alloc);
+            const owned = try self.alloc.dupe(u8, snapshot[0..end]);
+            errdefer self.alloc.free(owned);
+            try self.pending.append(self.alloc, .{ .snapshot = .{ .key = key, .bytes = owned } });
+        }
 
         self.have_snapshot = true;
         defer self.snapshot.deinit(self.alloc);
@@ -198,7 +172,7 @@ pub const Pane = struct {
     pub fn output(self: *Pane, bytes: []const u8) !void {
         const owned = try self.alloc.dupe(u8, bytes);
         errdefer self.alloc.free(owned);
-        const key = try events.PaneKey.init(self.alloc, self.ids, self.session_len);
+        const key = try self.key.dupe(self.alloc);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .output = .{ .key = key, .bytes = owned } });
     }
@@ -217,7 +191,7 @@ pub const Pane = struct {
         const cols = data.cols orelse return;
         const rows = data.rows orelse return;
         if (cols == 0 or rows == 0) return;
-        const key = try events.PaneKey.init(self.alloc, self.ids, self.session_len);
+        const key = try self.key.dupe(self.alloc);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, .{ .resize = .{
             .key = key,
@@ -228,7 +202,7 @@ pub const Pane = struct {
     fn fail(self: *Pane, err: anyerror) !void {
         self.ended = true;
         self.reply = null;
-        const key = try events.PaneKey.init(self.alloc, self.ids, self.session_len);
+        const key = try self.key.dupe(self.alloc);
         errdefer key.deinit(self.alloc);
         try self.pending.append(self.alloc, switch (err) {
             error.WebSocketClosed, error.EndOfStream, error.ConnectionResetByPeer, error.BrokenPipe, error.WriteFailed, error.ReadFailed => .{ .stream_closed = key },
@@ -266,7 +240,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *events.PaneQue
                     var i = panes.items.len;
                     while (i > 0) {
                         i -= 1;
-                        if (panes.items[i].session_len == id.split and std.mem.eql(u8, panes.items[i].ids, id.storage)) panes.swapRemove(i).destroy();
+                        if (panes.items[i].key.eql(id)) panes.swapRemove(i).destroy();
                     }
                 },
 
@@ -275,7 +249,7 @@ pub fn run(io: std.Io, alloc: Allocator, inbox: *Inbox, updates: *events.PaneQue
                     // A replacement snapshot supersedes the old stream, even if
                     // the data socket survived a control reconnect. Never mix them.
                     for (panes.items, 0..) |old, i| {
-                        if (old.session_len != pane.session_len or !std.mem.eql(u8, old.ids, pane.ids)) continue;
+                        if (!old.key.eql(pane.key)) continue;
                         old.destroy();
                         panes.items[i] = pane;
                         break;
@@ -368,8 +342,7 @@ test "pane keeps output and resize updates in order under backpressure" {
     }
     var pane: Pane = .{
         .alloc = alloc,
-        .ids = &.{},
-        .session_len = 0,
+        .key = .{ .storage = &.{}, .session_key = .{ .session_id = "" }, .block_id = "" },
         .stream = undefined,
         .receiver = undefined,
         .filter = undefined,

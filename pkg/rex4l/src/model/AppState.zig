@@ -1,6 +1,8 @@
 //! Main-thread owner of the Rex session graph. No widget lifetimes or GTK
 //! callbacks participate in reconciliation. Incoming snapshots are borrowed.
 const std = @import("std");
+const SessionKey = @import("../SessionKey.zig");
+const WindowKey = @import("../updates.zig").WindowKey;
 const Session = @import("Session.zig");
 const Window = @import("Window.zig");
 const Block = @import("Block.zig");
@@ -16,7 +18,7 @@ arena: std.heap.ArenaAllocator,
 sessions: std.ArrayList(Session) = .empty,
 active_window: ?*Window = null,
 last_session_window: ?*Window = null,
-pending: ?[]const u8 = null,
+pending: ?WindowKey = null,
 retired: std.ArrayList(PaneKey) = .empty,
 loaded: bool = false,
 default_font_size: f32 = (@import("ghostty-renderer").FontConfig{}).size,
@@ -51,7 +53,7 @@ pub fn apply(self: *Self, io: std.Io, update: @import("../updates.zig").PaneUpda
         .stream_closed => |key| if (self.lookup(key)) |loc| {
             loc.block().retry_stream = true;
         },
-        .snapshot => |s| if (try self.snapshot(io, s.session_id, s.block_id, s.bytes)) |loc| return .{ .snapshot = loc },
+        .snapshot => |s| if (try self.snapshot(io, s.key.session_key, s.key.block_id, s.bytes)) |loc| return .{ .snapshot = loc },
         .output => |out| if (self.lookup(out.key)) |loc| {
             const rep = loc.block().replica orelse return .none;
             rep.emulator.feed(out.bytes);
@@ -78,11 +80,11 @@ pub fn deinit(self: *Self) void {
     self.arena.deinit();
     for (self.retired.items) |key| key.deinit(self.alloc);
     self.retired.deinit(self.alloc);
-    if (self.pending) |id| self.alloc.free(id);
+    if (self.pending) |id| id.deinit(self.alloc);
 }
 
-pub fn sessionById(self: *const Self, id: []const u8) ?*const Session {
-    for (self.sessions.items) |*session| if (std.mem.eql(u8, id, session.id)) return session;
+pub fn sessionById(self: *const Self, id: SessionKey) ?*const Session {
+    for (self.sessions.items) |*session| if (id.eql(session.id)) return session;
     return null;
 }
 
@@ -104,7 +106,7 @@ pub const Location = struct {
     }
 };
 
-pub fn locate(self: *const Self, session_id: []const u8, block_id: []const u8) ?Location {
+pub fn locate(self: *const Self, session_id: SessionKey, block_id: []const u8) ?Location {
     const session = self.sessionById(session_id) orelse return null;
     for (session.windows.items) |window| {
         if (window.indexOf(block_id)) |index| return .{ .window = window, .index = index };
@@ -123,15 +125,15 @@ pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size
             window.* = try .capture(a, w, self.default_font_size, latest > 0 and w.canvas.raised == latest);
         }
         saved.* = .{
-            .id = try a.dupe(u8, session.id),
+            .id = try session.id.dupe(a),
             .selected_window = if (session.selected) |w| try a.dupe(u8, w.window_id) else null,
             .windows = windows,
         };
     }
     return .{
         .font_zoom = self.default_font_size - configured_size,
-        .active_session = if (self.active_window) |w| try a.dupe(u8, w.session_id) else null,
-        .previous_session = if (self.lastSessionWindow()) |w| try a.dupe(u8, w.session_id) else null,
+        .active_session = if (self.active_window) |w| try w.session_id.dupe(a) else null,
+        .previous_session = if (self.lastSessionWindow()) |w| try w.session_id.dupe(a) else null,
         .sessions = sessions,
     };
 }
@@ -144,7 +146,7 @@ pub fn restoreWorkspace(self: *Self, saved: WorkspaceState, configured_size: f32
             for (w.tiled.blocks) |*block| block.font_size = self.default_font_size;
         }
         for (saved.sessions) |entry| {
-            if (!std.mem.eql(u8, entry.id, session.id)) continue;
+            if (!entry.id.eql(session.id)) continue;
             if (entry.selected_window) |id| session.selected = session.find(id) orelse session.selected;
             for (entry.windows) |window| {
                 if (session.find(window.id)) |w| window.restore(w, self.default_font_size);
@@ -178,7 +180,7 @@ pub fn zoom(self: *Self, origin: Location, scope: commands.FontScope, delta: f32
 }
 
 pub fn lookup(self: *const Self, key: PaneKey) ?Location {
-    return self.locate(key.session(), key.block());
+    return self.locate(key.session_key, key.block_id);
 }
 
 pub fn isActivePane(self: *const Self, key: PaneKey) bool {
@@ -186,16 +188,19 @@ pub fn isActivePane(self: *const Self, key: PaneKey) bool {
     return self.active_window == loc.window and !loc.block().closed;
 }
 
-fn findWindow(self: *const Self, id: []const u8) ?*Window {
-    for (self.sessions.items) |session| if (session.find(id)) |window| return window;
+fn findWindow(self: *const Self, key: WindowKey) ?*Window {
+    for (self.sessions.items) |session| {
+        if (!std.mem.eql(u8, session.id.host_id, key.host_id)) continue;
+        if (session.find(key.window_id)) |window| return window;
+    }
     return null;
 }
 
 // The new-window reply and overview arrive on independent sockets.
-pub fn selectCreated(self: *Self, id: []const u8) !?*Window {
+pub fn selectCreated(self: *Self, id: WindowKey) !?*Window {
     const found = self.findWindow(id);
-    const pending = if (found == null) try self.alloc.dupe(u8, id) else null;
-    if (self.pending) |old| self.alloc.free(old);
+    const pending = if (found == null) try id.dupe(self.alloc) else null;
+    if (self.pending) |old| old.deinit(self.alloc);
     self.pending = pending;
     return found;
 }
@@ -222,7 +227,7 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
     var first: ?*Window = null;
     try next.sessions.ensureTotalCapacity(a, overview.entries.items.len);
     for (overview.entries.items) |entry| {
-        const id_copy = try a.dupe(u8, entry.session.session_id);
+        const id_copy: SessionKey = .{ .session_id = try a.dupe(u8, entry.session.session_id) };
         const session_label = try a.dupeSentinel(u8, entry.session.label, 0);
         const session = try next.sessions.addOne(a);
         session.* = .{ .id = id_copy, .label = session_label };
@@ -326,7 +331,7 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
 
 pub fn setActiveWindow(self: *Self, window: *Window) void {
     if (self.active_window) |old| {
-        if (!std.mem.eql(u8, old.session_id, window.session_id)) {
+        if (!old.session_id.eql(window.session_id)) {
             const retained = old.ref();
             if (self.last_session_window) |previous| previous.unref();
             self.last_session_window = retained;
@@ -334,7 +339,7 @@ pub fn setActiveWindow(self: *Self, window: *Window) void {
     }
     self.active_window = window;
     for (self.sessions.items) |*session| {
-        if (std.mem.eql(u8, session.id, window.session_id)) {
+        if (session.id.eql(window.session_id)) {
             if (session.selected != window) session.recent = session.selected;
             session.selected = window;
             break;
@@ -343,7 +348,7 @@ pub fn setActiveWindow(self: *Self, window: *Window) void {
 }
 
 fn otherSessionWindow(self: *const Self, previous: *const Window, active: *const Window) ?*Window {
-    if (std.mem.eql(u8, previous.session_id, active.session_id)) return null;
+    if (previous.session_id.eql(active.session_id)) return null;
     const session = self.sessionById(previous.session_id) orelse return null;
     return session.find(previous.window_id) orelse if (session.windows.items.len != 0) session.windows.items[0] else null;
 }
@@ -352,7 +357,7 @@ pub fn lastSessionWindow(self: *const Self) ?*Window {
     return self.otherSessionWindow(self.last_session_window orelse return null, self.active_window orelse return null);
 }
 
-pub fn sessionTarget(self: *const Self, target: commands.Target) ?*Window {
+pub fn sessionTarget(self: *const Self, target: commands.SessionTarget) ?*Window {
     const active = self.active_window orelse return null;
     const sessions = self.sessions.items;
     if (target == .id) {
@@ -360,7 +365,7 @@ pub fn sessionTarget(self: *const Self, target: commands.Target) ?*Window {
         return session.selected;
     }
     const current = for (sessions, 0..) |session, i| {
-        if (std.mem.eql(u8, session.id, active.session_id)) break i;
+        if (session.id.eql(active.session_id)) break i;
     } else return null;
     for (1..sessions.len) |distance| {
         const delta = if (target == .next) distance else sessions.len - distance;
@@ -369,7 +374,7 @@ pub fn sessionTarget(self: *const Self, target: commands.Target) ?*Window {
     return null;
 }
 
-pub fn sessionReconnected(self: *Self, id: []const u8) void {
+pub fn sessionReconnected(self: *Self, id: SessionKey) void {
     const session = self.sessionById(id) orelse return;
     for (session.windows.items) |window| {
         for (window.tiled.blocks) |*block| {
@@ -380,7 +385,7 @@ pub fn sessionReconnected(self: *Self, id: []const u8) void {
     }
 }
 
-pub fn snapshot(self: *Self, io: std.Io, session: []const u8, id: []const u8, bytes: []const u8) !?Location {
+pub fn snapshot(self: *Self, io: std.Io, session: SessionKey, id: []const u8, bytes: []const u8) !?Location {
     const loc = self.locate(session, id) orelse return null;
     const block = loc.block();
     if (block.closed) return null;

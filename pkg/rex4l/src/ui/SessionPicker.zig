@@ -11,11 +11,11 @@ rows: ?*WindowRow = null,
 
 pub const Activate = struct {
     context: *anyopaque,
-    callback: *const fn (*anyopaque, []const u8, []const u8) void,
+    callback: *const fn (*anyopaque, @import("../SessionKey.zig"), []const u8) void,
 };
 
 const WindowRow = struct {
-    session_id: []const u8,
+    session_id: @import("../SessionKey.zig"),
     window_id: []const u8,
     next: ?*WindowRow,
     button: *gtk.Button,
@@ -26,7 +26,7 @@ const WindowRow = struct {
 pub fn setActive(self: Self, window: ?*const Window) void {
     var rows = self.rows;
     while (rows) |row| : (rows = row.next) {
-        const active = if (window) |w| std.mem.eql(u8, w.session_id, row.session_id) and std.mem.eql(u8, w.window_id, row.window_id) else false;
+        const active = if (window) |w| w.session_id.eql(row.session_id) and std.mem.eql(u8, w.window_id, row.window_id) else false;
         const button = row.button.as(gtk.Widget);
         if (active) button.addCssClass("active") else button.removeCssClass("active");
     }
@@ -73,7 +73,7 @@ fn appendWindow(self: *Self, alloc: std.mem.Allocator, rows: *gtk.Box, window: *
     errdefer arena.deinit();
     const a = arena.allocator();
     const row = try a.create(WindowRow);
-    const session_id = try a.dupe(u8, window.session_id);
+    const session_id = try window.session_id.dupe(a);
     const window_id = try a.dupe(u8, window.window_id);
     const button = gtk.Button.new();
     button.as(gtk.Widget).addCssClass("window");

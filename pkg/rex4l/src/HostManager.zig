@@ -6,7 +6,6 @@ const Self = @This();
 hosts: std.StringHashMapUnmanaged(Host) = .empty,
 
 pub fn register(self: *Self, alloc: std.mem.Allocator, host: Host) !void {
-    if (std.mem.indexOfScalar(u8, host.id, '/') != null) return error.InvalidHostId;
     const entry = try self.hosts.getOrPut(alloc, host.id);
     if (entry.found_existing) return error.DuplicateHost;
     entry.value_ptr.* = host;
@@ -27,6 +26,6 @@ test "host IDs are unique and unknown hosts never fall back" {
     const endpoint: Host.Unix = .{ .path = "test.sock" };
     try manager.register(alloc, endpoint.host("one"));
     try std.testing.expectError(error.DuplicateHost, manager.register(alloc, endpoint.host("one")));
-    try std.testing.expectError(error.InvalidHostId, manager.register(alloc, endpoint.host("a/b")));
+    try manager.register(alloc, endpoint.host("a/b"));
     try std.testing.expectError(error.UnknownHost, manager.get("two"));
 }

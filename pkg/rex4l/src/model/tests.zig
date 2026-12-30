@@ -5,6 +5,7 @@ const Overview = @import("../rex/SessionOverview.zig");
 const View = @import("../rex/protocol.zig").View;
 const expect = std.testing.expect;
 const alloc = std.testing.allocator;
+const sid: @import("../SessionKey.zig") = .{ .session_id = "s" };
 const rect = [4]f64{ 0, 0, 1, 1 };
 const single: View.Window = .{
     .window_id = "w",
@@ -57,7 +58,7 @@ test "workspace survives a restart with a changed font config and new windows" {
         try state.reconcile(overview);
         try store.restore(io, &state, 12);
         try store.save(io, &state, 12);
-        const loc = state.locate("b", "p").?;
+        const loc = state.locate(.{ .session_id = "b" }, "p").?;
         const w = loc.window;
         state.setActiveWindow(w);
         w.focus_index = 1;
@@ -75,14 +76,14 @@ test "workspace survives a restart with a changed font config and new windows" {
     try restarted.reconcile(overview);
     try store.restore(io, &restarted, 14);
     const w = restarted.active_window.?;
-    try expect(w == restarted.sessionById("b").?.find("w").?);
-    try expect(restarted.lastSessionWindow() == restarted.sessionById("a").?.find("a1"));
+    try expect(w == restarted.sessionById(.{ .session_id = "b" }).?.find("w").?);
+    try expect(restarted.lastSessionWindow() == restarted.sessionById(.{ .session_id = "a" }).?.find("a1"));
     try expect(w.focus_index == 1 and w.scrolling.enabled and w.scrolling.offset == 120);
     try expect(w.scrolling.columns[0].index == 1 and w.scrolling.columns[0].fraction == 0.75);
     try expect(w.canvas.center.?[0] == 0.25 and w.canvas.zoom == 2 and w.canvas.raised > 0);
     try expect(restarted.default_font_size == 16);
-    try expect(restarted.locate("b", "p").?.block().font_size == 19);
-    try expect(restarted.locate("b", "sibling").?.block().font_size == 16);
+    try expect(restarted.locate(.{ .session_id = "b" }, "p").?.block().font_size == 19);
+    try expect(restarted.locate(.{ .session_id = "b" }, "sibling").?.block().font_size == 16);
     try restarted.reconcile(overview);
     try expect(restarted.active_window == w);
     var extra = single;
@@ -92,7 +93,7 @@ test "workspace survives a restart with a changed font config and new windows" {
     defer fallback.deinit();
     try fallback.reconcile(overview);
     try store.restore(io, &fallback, 14);
-    try expect(fallback.active_window == fallback.sessionById("b").?.find("b1"));
+    try expect(fallback.active_window == fallback.sessionById(.{ .session_id = "b" }).?.find("b1"));
     try expect(fallback.active_window.?.visible()[0].font_size == 16);
 }
 
@@ -115,7 +116,7 @@ test "workspace snapshot owns IDs, skips stale panes and rejects unknown version
     restarted.restoreWorkspace(try AppState.WorkspaceState.decode(a, try saved.encode(a)), 12);
     const w = restarted.active_window.?;
     try expect(w.focus_index == 0 and w.scrolling.enabled and w.scrolling.column(0).fraction == 0.8);
-    try std.testing.expectError(error.UnsupportedWorkspaceVersion, AppState.WorkspaceState.decode(a, "{\"version\":2}"));
+    try std.testing.expectError(error.UnsupportedWorkspaceVersion, AppState.WorkspaceState.decode(a, "{\"version\":3}"));
 }
 
 test "last session toggles to the window left behind and survives reconciliation" {
@@ -136,8 +137,8 @@ test "last session toggles to the window left behind and survives reconciliation
     const overview: Overview = .{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) };
     try state.reconcile(overview);
     try expect(state.lastSessionWindow() == null);
-    const a2 = state.sessionById("a").?.find("a2").?;
-    const b1 = state.sessionById("b").?.find("b1").?;
+    const a2 = state.sessionById(.{ .session_id = "a" }).?.find("a2").?;
+    const b1 = state.sessionById(.{ .session_id = "b" }).?.find("b1").?;
     state.setActiveWindow(a2);
     try expect(state.lastSessionWindow() == null);
     state.setActiveWindow(b1);
@@ -154,7 +155,7 @@ test "pane zoom follows block identity and global zoom includes hidden and futur
     defer state.deinit();
     state.default_font_size = 12.5;
     try reconcile(&state, &.{single});
-    state.zoom(state.locate("s", "p").?, .active, 1);
+    state.zoom(state.locate(sid, "p").?, .active, 1);
     const other: View.Window = .{
         .window_id = "other",
         .layers = &.{.{
@@ -163,17 +164,17 @@ test "pane zoom follows block identity and global zoom includes hidden and futur
         }},
     };
     try reconcile(&state, &.{ split, other });
-    const p = state.locate("s", "p").?;
-    const sibling = state.locate("s", "sibling").?;
+    const p = state.locate(sid, "p").?;
+    const sibling = state.locate(sid, "sibling").?;
     try expect(p.block().font_size == 13.5 and sibling.block().font_size == 12.5);
     state.zoom(p, .all, -1);
-    const hidden = state.locate("s", "hidden").?;
+    const hidden = state.locate(sid, "hidden").?;
     try expect(hidden.window != state.active_window and hidden.block().font_size == 11.5);
     try expect(p.block().font_size == 12.5 and sibling.block().font_size == 11.5);
     try reconcile(&state, &.{single});
     try reconcile(&state, &.{split});
-    try expect(state.locate("s", "sibling").?.block().font_size == 11.5);
-    const current = state.locate("s", "p").?;
+    try expect(state.locate(sid, "sibling").?.block().font_size == 11.5);
+    const current = state.locate(sid, "p").?;
     state.zoom(current, .active, -200);
     try expect(current.block().font_size == 1);
     state.zoom(current, .all, 200);
@@ -191,11 +192,11 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     var state = AppState.init(alloc);
     defer state.deinit();
     try reconcile(&state, &.{ .{ .window_id = "other" }, single });
-    const first = (try state.snapshot(io, "s", "p", bytes.written())).?;
+    const first = (try state.snapshot(io, sid, "p", bytes.written())).?;
     try expect(first.window != state.active_window);
     first.block().subscribed = true;
     const rep = first.block().replica.?;
-    const key = try PaneKey.init(alloc, "sp", 1);
+    const key = try PaneKey.fromParts(alloc, sid, "p");
     defer key.deinit(alloc);
     var a = [_]u8{'A'};
     var b = [_]u8{'B'};
@@ -217,10 +218,10 @@ test "adding a sibling preserves a hidden pane's subscription, replica, and queu
     try std.testing.expectEqual(@as(u16, 20), rep.emulator.terminal.cols);
     _ = try state.apply(io, .{ .stream_closed = key });
     try expect(loc.block().retry_stream);
-    state.sessionReconnected("s");
+    state.sessionReconnected(sid);
     try expect(!loc.block().subscribed and !loc.block().retry_stream);
     try expect(state.active_window.?.renew_ownership and !loc.window.renew_ownership);
-    _ = try state.snapshot(io, "s", "p", bytes.written());
+    _ = try state.snapshot(io, sid, "p", bytes.written());
     try expect(state.lookup(key).?.block().replica == rep);
     try std.testing.expectEqual(@as(u16, 12), rep.emulator.terminal.cols);
 }
@@ -250,7 +251,7 @@ test "unchanged windows retain identity and local layout; replacement can coexis
     try expect(replacement.scrolling.enabled and replacement.scrolling.offset == 150);
     try expect(replacement.scrolling.column(0).fraction == 0.75);
     try expect(state.retired.items.len == 1);
-    try std.testing.expectEqualStrings("sibling", state.retired.items[0].block());
+    try std.testing.expectEqualStrings("sibling", state.retired.items[0].block_id);
 }
 
 test "recent pane toggles back without recording repeated focus" {
@@ -270,9 +271,9 @@ test "recent window follows identity across reorder and toggles back" {
     var state = AppState.init(alloc);
     defer state.deinit();
     try reconcile(&state, &.{ .{ .window_id = "a" }, .{ .window_id = "b" } });
-    state.setActiveWindow(state.sessionById("s").?.find("b").?);
+    state.setActiveWindow(state.sessionById(sid).?.find("b").?);
     try reconcile(&state, &.{ .{ .window_id = "b" }, .{ .window_id = "a" } });
-    const session = state.sessionById("s").?;
+    const session = state.sessionById(sid).?;
     state.setActiveWindow(session.target(state.active_window.?, .recent).?);
     try expect(state.active_window == session.find("a"));
     try expect(session.recent == session.find("b"));
@@ -281,9 +282,9 @@ test "recent window follows identity across reorder and toggles back" {
 test "pending selection, tab numbers and wrap in server order" {
     var state = AppState.init(alloc);
     defer state.deinit();
-    try expect(try state.selectCreated("b") == null);
+    try expect(try state.selectCreated(.{ .window_id = "b" }) == null);
     try reconcile(&state, &.{ .{ .window_id = "a" }, .{ .window_id = "b" }, .{ .window_id = "c" } });
-    const session = state.sessionById("s").?;
+    const session = state.sessionById(sid).?;
     const windows = session.windows.items;
     try expect(state.pending == null and state.active_window == windows[1]);
     try expect(session.target(windows[0], .next) == windows[1]);
@@ -299,9 +300,9 @@ fn reconcileFailure(a: std.mem.Allocator) !void {
     const other: View.Window = .{ .window_id = "other", .label = "old" };
     try reconcile(&state, &.{ split, other });
     const before = state.active_window.?;
-    const retained = state.sessionById("s").?.find("other").?;
+    const retained = state.sessionById(sid).?.find("other").?;
     before.tiled.blocks[0].subscribed = true;
-    _ = try state.selectCreated("pending");
+    _ = try state.selectCreated(.{ .window_id = "pending" });
     var renamed = other;
     renamed.label = "new";
     reconcile(&state, &.{ renamed, single }) catch |err| {
@@ -405,9 +406,9 @@ test "reordered windows reuse by id, not by tab position" {
     const other: View.Window = .{ .window_id = "other" };
     try reconcile(&state, &.{ one, other });
     const first = state.active_window.?;
-    const second = state.sessionById("s").?.windows.items[1];
+    const second = state.sessionById(sid).?.windows.items[1];
     try reconcile(&state, &.{ other, one });
-    const windows = state.sessionById("s").?.windows.items;
+    const windows = state.sessionById(sid).?.windows.items;
     try expect(windows[0] == second and windows[1] == first);
     try expect(state.active_window == first);
 }

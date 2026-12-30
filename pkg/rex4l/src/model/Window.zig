@@ -10,7 +10,7 @@ const commands = @import("../command.zig");
 
 arena: std.heap.ArenaAllocator,
 refs: usize = 1,
-session_id: []const u8,
+session_id: @import("../SessionKey.zig"),
 window_id: []const u8,
 window_label: [:0]const u8,
 tiled: Tiled,
@@ -27,7 +27,7 @@ zoomed: bool,
 focus_after_unzoom: ?commands.Direction = null,
 renew_ownership: bool = false,
 
-pub fn create(alloc: std.mem.Allocator, session_id: []const u8, window_id: []const u8, view: View.Window) !*Self {
+pub fn create(alloc: std.mem.Allocator, session_id: @import("../SessionKey.zig"), window_id: []const u8, view: View.Window) !*Self {
     var arena = std.heap.ArenaAllocator.init(alloc);
     errdefer arena.deinit();
     const a = arena.allocator();
@@ -35,7 +35,7 @@ pub fn create(alloc: std.mem.Allocator, session_id: []const u8, window_id: []con
     const tiled = try Tiled.init(a, view);
     const label = try alloc.dupeSentinel(u8, labelFor(view), 0);
     errdefer alloc.free(label);
-    const session = try a.dupe(u8, session_id);
+    const session = try session_id.dupe(a);
     const id = try a.dupe(u8, window_id);
     const scrolling = try Scrolling.init(a, tiled.blocks.len);
     self.* = .{

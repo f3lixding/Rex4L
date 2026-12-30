@@ -62,14 +62,14 @@ cursor_shader: CursorShader.Effect = .off,
 block_background_opacity: f64 = 1,
 font_size: f32,
 run_ctx: RunCtx,
-session_id: []const u8,
+session_id: @import("../SessionKey.zig"),
 block_id: []const u8,
 
-pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const renderer.FontConfig, session_id: []const u8, source: *const @import("../model/Block.zig")) !*Self {
+pub fn new(alloc: std.mem.Allocator, run_ctx: RunCtx, font: *const renderer.FontConfig, session_id: @import("../SessionKey.zig"), source: *const @import("../model/Block.zig")) !*Self {
     const self = try alloc.create(Self);
     errdefer alloc.destroy(self);
-    const session = try alloc.dupe(u8, session_id);
-    errdefer alloc.free(session);
+    const session = try session_id.dupe(alloc);
+    errdefer session.deinit(alloc);
     const block = try alloc.dupe(u8, source.id);
     errdefer alloc.free(block);
 
@@ -606,7 +606,7 @@ fn destroy(data: ?*anyopaque) callconv(.c) void {
 
     if (self.copy_mode) |*mode| mode.deinit();
     self.replica.unref();
-    alloc.free(self.session_id);
+    self.session_id.deinit(alloc);
     alloc.free(self.block_id);
     alloc.destroy(self);
     views -= 1;
@@ -812,7 +812,7 @@ test "copy mode and search keep pane focus and consume keys without disabling th
                 unreachable;
             }
         }.unexpected, .bindings = try keymap.resolve(arena.allocator(), keymap.request.defaults[0].bindings) },
-        .session_id = "s",
+        .session_id = .{ .session_id = "s" },
         .block_id = "b",
     };
     const pane = view.asWidget();
@@ -857,7 +857,7 @@ test "mouse reporting routes clicks and wheel input to the targeted pane" {
         .viewport = .{ 96, 48, 2 },
         .font_size = 10,
         .run_ctx = .{ .ptr = &sink, .enqueue = Sink.enqueue },
-        .session_id = "s",
+        .session_id = .{ .session_id = "s" },
         .block_id = "hovered",
     };
     try std.testing.expect(!view.wantsWheel(false));
@@ -920,7 +920,7 @@ test "wheel and fractional trackpad scrolling use pane history and typing follow
         .viewport = .{ 0, 0, 2 },
         .font_size = 10,
         .run_ctx = undefined,
-        .session_id = "s",
+        .session_id = .{ .session_id = "s" },
         .block_id = "b",
     };
     const screen = replica.emulator.terminal.screens.active;
@@ -948,7 +948,7 @@ test "a busy pane coalesces redraws and retires its pending completion before te
         .viewport = .{ 100, 60, 1 },
         .font_size = 10,
         .run_ctx = undefined,
-        .session_id = "s",
+        .session_id = .{ .session_id = "s" },
         .block_id = "b",
     };
     const Fake = struct {
@@ -987,7 +987,7 @@ test "split synchronized redraw cancels pending paint until the final chunk" {
         .viewport = .{ 100, 60, 1 },
         .font_size = 10,
         .run_ctx = undefined,
-        .session_id = "s",
+        .session_id = .{ .session_id = "s" },
         .block_id = "b",
     };
     defer view.cancelFrame();

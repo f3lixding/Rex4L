@@ -310,10 +310,10 @@ fn populate(self: *Self, session: *const Session) void {
         var highlighted: ?c_int = null;
         for (self.win.state.sessions.items) |item| {
             if (item.windows.items.len == 0) continue;
-            const current = std.mem.eql(u8, item.id, session.id);
+            const current = item.id.eql(session.id);
             if (current) selected = @intCast(index);
             if (self.highlight) |old| {
-                if (std.mem.eql(u8, item.id, old.session_id)) highlighted = @intCast(index);
+                if (item.id.eql(old.session_id)) highlighted = @intCast(index);
             }
             self.list.append(entry(if (item.label.len == 0) "Unnamed session" else item.label, index, current, .drawer));
             index += 1;
@@ -328,7 +328,7 @@ fn populate(self: *Self, session: *const Session) void {
             for (item.windows.items, 0..) |window, local| {
                 if (window == active) selected = @intCast(i);
                 if (self.highlight) |old| {
-                    if (std.mem.eql(u8, old.session_id, item.id) and std.mem.eql(u8, old.window_id, window.window_id)) highlighted = @intCast(i);
+                    if (old.session_id.eql(item.id) and std.mem.eql(u8, old.window_id, window.window_id)) highlighted = @intCast(i);
                 }
                 var buf: Hint.Buffer = undefined;
                 const line = gtk.Box.new(.horizontal, 6);
@@ -445,7 +445,7 @@ pub fn paneChanged(self: *Self, window: *Window) void {
     if (self.preview_source != 0) return;
     const highlight = self.highlight orelse return;
     if (self.drawer == .windows and highlight != window) return;
-    if (!std.mem.eql(u8, highlight.session_id, window.session_id)) return;
+    if (!highlight.session_id.eql(window.session_id)) return;
     self.preview_source = glib.timeoutAdd(150, redrawPreview, self);
 }
 

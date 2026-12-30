@@ -12,13 +12,14 @@ pub const commands = @import("command.zig");
 const QueuedCommand = commands.QueuedCommand;
 const CommandQueue = std.Io.Queue(QueuedCommand);
 
+pub const SessionKey = @import("SessionKey.zig");
 const Host = @import("Host.zig");
 const HostManager = @import("HostManager.zig");
 
 const App = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
-    clients: std.StringHashMapUnmanaged(*rex.Client) = .empty,
+    clients: std.HashMapUnmanaged(SessionKey, *rex.Client, SessionKey.Context, 80) = .empty,
     local: Host,
     manager: HostManager = .{},
     config: Config = .{},
@@ -40,28 +41,29 @@ const App = struct {
     pub fn deinit(self: *App) void {
         var it = self.clients.iterator();
         while (it.next()) |e| {
-            self.alloc.free(e.key_ptr.*);
+            e.key_ptr.deinit(self.alloc);
             e.value_ptr.*.deinit();
         }
         self.clients.deinit(self.alloc);
         self.manager.deinit(self.alloc);
     }
 
-    fn sessionClient(self: *App, id: []const u8) !*rex.Client {
+    fn sessionClient(self: *App, id: SessionKey) !*rex.Client {
         if (self.clients.get(id)) |c| return c;
         const client = try self.attachSession(id);
         errdefer client.deinit();
-        const owned = try self.alloc.dupe(u8, id);
-        errdefer self.alloc.free(owned);
+        const owned = try id.dupe(self.alloc);
+        errdefer owned.deinit(self.alloc);
         try self.clients.put(self.alloc, owned, client);
         return client;
     }
 
-    fn attachSession(self: *App, id: []const u8) !*rex.Client {
-        const client = try self.local.connect(self.io, self.alloc);
+    fn attachSession(self: *App, key: SessionKey) !*rex.Client {
+        const host = try self.manager.get(key.host_id);
+        const client = try host.connect(self.io, self.alloc);
         errdefer client.deinit();
         try client.startRpcReader();
-        try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = id });
+        try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = key.session_id });
         return client;
     }
 
@@ -78,7 +80,7 @@ const App = struct {
                 // A deleted session should not be retried forever.
                 if (err == error.RexRejectedRequest) {
                     const removed = self.clients.fetchRemove(session).?;
-                    self.alloc.free(removed.key);
+                    removed.key.deinit(self.alloc);
                     removed.value.deinit();
                     return;
                 }
@@ -86,8 +88,8 @@ const App = struct {
             };
             entry.value_ptr.* = client;
             old.deinit();
-            const id = try self.alloc.dupe(u8, session);
-            errdefer self.alloc.free(id);
+            const id = try session.dupe(self.alloc);
+            errdefer id.deinit(self.alloc);
             try updates.putOne(self.io, .{ .session_reconnected = id });
         }
     }
@@ -247,7 +249,7 @@ const App = struct {
                 .ignore => {},
                 .refresh => try self.discoverSessions(client, updates, &previous),
                 .closed => |c| {
-                    const key = try events.PaneKey.fromParts(self.alloc, c.session, c.block);
+                    const key = try events.PaneKey.fromParts(self.alloc, .{ .session_id = c.session }, c.block);
                     errdefer key.deinit(self.alloc);
                     try updates.putOne(self.io, .{ .block_closed = key });
                 },
@@ -283,10 +285,11 @@ const App = struct {
     }
 
     /// Rex server requires credentials to be connected
-    fn paneTicket(self: *App, session_id: []const u8, block_id: []const u8) !std.json.Parsed(rex.protocol.DataConnect.Result) {
+    fn paneTicket(self: *App, key: SessionKey, block_id: []const u8) !std.json.Parsed(rex.protocol.DataConnect.Result) {
         const protocol = rex.protocol;
 
-        const client = try self.sessionClient(session_id);
+        const client = try self.sessionClient(key);
+        const session_id = key.session_id;
         // Use the ownership connection before requesting the initial snapshot.
         // Rex defers the preference if another client owns this block.
         callChecked(client, protocol.TerminalSetTheme, .{
@@ -309,9 +312,9 @@ const App = struct {
         return ticket;
     }
 
-    fn hasBlock(self: *App, session: []const u8, block: []const u8) !bool {
+    fn hasBlock(self: *App, session: SessionKey, block: []const u8) !bool {
         const client = try self.sessionClient(session);
-        const reply = try client.call(rex.protocol.SessionView, .{ .session_id = session });
+        const reply = try client.call(rex.protocol.SessionView, .{ .session_id = session.session_id });
         defer reply.deinit();
         if (reply.value.@"error") |failure| if (std.mem.eql(u8, failure.code, "not_found")) return false;
         const view = try reply.value.parseResult(rex.protocol.SessionView, self.alloc);
@@ -322,14 +325,14 @@ const App = struct {
         return false;
     }
 
-    fn postPaneFailure(self: *App, updates: *events.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
+    fn postPaneFailure(self: *App, updates: *events.PaneQueue, session: SessionKey, block: []const u8, err: anyerror) !void {
         if (err == error.Canceled or err == error.Closed) return;
         const key = try events.PaneKey.fromParts(self.alloc, session, block);
         errdefer key.deinit(self.alloc);
         try updates.putOne(self.io, .{ .pane_failed = .{ .key = key, .err = err } });
     }
 
-    fn streamOpenFailed(self: *App, updates: *events.PaneQueue, session: []const u8, block: []const u8, err: anyerror) !void {
+    fn streamOpenFailed(self: *App, updates: *events.PaneQueue, session: SessionKey, block: []const u8, err: anyerror) !void {
         switch (err) {
             error.Canceled, error.Closed => return err,
             error.WebSocketClosed, error.EndOfStream, error.ReadFailed, error.WriteFailed, error.ConnectionRefused, error.ConnectionResetByPeer, error.BrokenPipe, error.FileNotFound, error.NotConnected => {
@@ -403,7 +406,7 @@ const App = struct {
                         continue;
                     };
 
-                    callChecked(client, protocol.SessionOwnBlock, .{ .session_id = window.session_id, .block_ids = window.blocks, .mode = if (window.mode == .take) .take else .request }) catch |err| {
+                    callChecked(client, protocol.SessionOwnBlock, .{ .session_id = window.session_id.session_id, .block_ids = window.blocks, .mode = if (window.mode == .take) .take else .request }) catch |err| {
                         self.postPaneFailure(updates, window.session_id, window.blocks[0], err) catch return;
                         // A failed ownership request belongs to this session, not the queue.
                         if (err == error.Canceled) return;
@@ -412,13 +415,14 @@ const App = struct {
 
                 inline .resize_terminal, .send_key, .send_mouse, .send_wheel, .pane_split => |payload, tag| {
                     const window = active orelse continue;
-                    const session = queued.context.session_id.?;
+                    const key = queued.context.session_id.?;
                     const block = queued.context.block_id.?;
-                    if (!std.mem.eql(u8, window.context.session_id.?, session)) continue;
+                    if (!window.context.session_id.?.eql(key)) continue;
                     for (window.command.open_window.blocks) |id| {
                         if (std.mem.eql(u8, id, block)) break;
                     } else continue;
-                    const client = self.clients.get(session) orelse continue;
+                    const client = self.clients.get(key) orelse continue;
+                    const session = key.session_id;
                     if (tag == .pane_split) {
                         const cwd = self.terminalDirectory(client, session, block) catch |err| {
                             if (err == error.Canceled) return;
@@ -454,7 +458,7 @@ const App = struct {
                             .args = .{ .columns = payload.columns, .rows = payload.rows, .cell_width_px = payload.cell_width_px, .cell_height_px = payload.cell_height_px },
                         });
                     result catch |err| {
-                        self.postPaneFailure(updates, session, block, err) catch return;
+                        self.postPaneFailure(updates, key, block, err) catch return;
                         // Never replay an ambiguous key write or shut down other sessions.
                         if (err == error.Canceled) return;
                     };
@@ -482,9 +486,9 @@ const App = struct {
         return try self.alloc.dupe(u8, path);
     }
 
-    fn selectCreated(self: *App, updates: *events.PaneQueue, window_id: []const u8) !void {
-        const id = try self.alloc.dupe(u8, window_id);
-        errdefer self.alloc.free(id);
+    fn selectCreated(self: *App, updates: *events.PaneQueue, host: []const u8, window_id: []const u8) !void {
+        const id = try (events.WindowKey{ .host_id = host, .window_id = window_id }).dupe(self.alloc);
+        errdefer id.deinit(self.alloc);
         try updates.putOne(self.io, .{ .select_window = id });
     }
 
@@ -501,10 +505,12 @@ const App = struct {
             const result = try reply.value.parseResult(rex.protocol.NewSession, self.alloc);
             defer result.deinit();
             if (result.value.initial_windows.len == 0) return error.MissingTarget;
-            return self.selectCreated(updates, result.value.initial_windows[0].window_id);
+            const host = if (ctx.session_id) |key| key.host_id else self.local.id;
+            return self.selectCreated(updates, host, result.value.initial_windows[0].window_id);
         }
-        const session = ctx.session_id orelse return error.MissingTarget;
-        const client = try self.sessionClient(session);
+        const key = ctx.session_id orelse return error.MissingTarget;
+        const client = try self.sessionClient(key);
+        const session = key.session_id;
         switch (cmd) {
             .window_new => {
                 const cwd = try self.terminalDirectory(client, session, ctx.block_id);
@@ -513,7 +519,7 @@ const App = struct {
                 defer reply.deinit();
                 const result = try reply.value.parseResult(rex.protocol.NewWindow, self.alloc);
                 defer result.deinit();
-                try self.selectCreated(updates, result.value.window_id);
+                try self.selectCreated(updates, key.host_id, result.value.window_id);
             },
             .window_close => try Actions.call(client, "session.close_window", .{ .session_id = session, .window_id = ctx.window_id orelse return error.MissingTarget, .undoable = true }),
             .window_rename => |label| try Actions.call(client, "session.set_window_label", .{ .session_id = session, .window_id = ctx.window_id orelse return error.MissingTarget, .label = label }),
@@ -535,7 +541,7 @@ const App = struct {
         }
     }
 
-    fn openReaders(self: *App, updates: *events.PaneQueue, inbox: *pane_reader.Inbox, session: []const u8, blocks: []const []const u8) !void {
+    fn openReaders(self: *App, updates: *events.PaneQueue, inbox: *pane_reader.Inbox, session: SessionKey, blocks: []const []const u8) !void {
         for (blocks) |block_id| {
             const ticket = self.paneTicket(session, block_id) catch |err| {
                 try self.streamOpenFailed(updates, session, block_id, err);
@@ -543,7 +549,8 @@ const App = struct {
             };
             defer ticket.deinit();
 
-            const pane = self.local.openPane(self.io, self.alloc, session, block_id, ticket.value.ticket) catch |err| {
+            const host = try self.manager.get(session.host_id);
+            const pane = host.openPane(self.io, self.alloc, session, block_id, ticket.value.ticket) catch |err| {
                 try self.streamOpenFailed(updates, session, block_id, err);
                 continue;
             };
@@ -581,7 +588,7 @@ test "failed ownership and key writes do not stop egress for another session" {
     defer app.deinit();
     // Disconnected clients produce deterministic errors without a live server.
     for ([_][]const u8{ "a", "b" }) |session| {
-        try app.clients.put(alloc, try alloc.dupe(u8, session), try rex.Client.init(alloc));
+        try app.clients.put(alloc, .{ .session_id = try alloc.dupe(u8, session) }, try rex.Client.init(alloc));
     }
     var storage: [3]QueuedCommand = undefined;
     app.commands = .init(&storage);
@@ -596,16 +603,16 @@ test "failed ownership and key writes do not stop egress for another session" {
     defer inbox.deinit();
     const ctx = app.runCtx();
     const open: commands.Command = .{ .open_window = .{ .blocks = &.{"block"}, .mode = .request } };
-    try ctx.dispatch(.{ .session_id = "a" }, open);
-    try ctx.dispatch(.{ .session_id = "a", .block_id = "block" }, .{ .send_key = .{ .key = "key_x" } });
-    try ctx.dispatch(.{ .session_id = "b" }, open);
+    try ctx.dispatch(.{ .session_id = .{ .session_id = "a" } }, open);
+    try ctx.dispatch(.{ .session_id = .{ .session_id = "a" }, .block_id = "block" }, .{ .send_key = .{ .key = "key_x" } });
+    try ctx.dispatch(.{ .session_id = .{ .session_id = "b" } }, open);
     app.commands.close(io);
     app.egress(&inbox, &updates);
     updates.close(io);
     for ([_][]const u8{ "a", "a", "b" }) |session| {
         const msg = try updates.getOne(io);
         defer msg.deinit(alloc);
-        try std.testing.expectEqualStrings(session, msg.pane_failed.key.session());
+        try std.testing.expectEqualStrings(session, msg.pane_failed.key.session_key.session_id);
         try std.testing.expectEqual(error.NotConnected, msg.pane_failed.err);
     }
 }
@@ -613,7 +620,7 @@ test "failed ownership and key writes do not stop egress for another session" {
 test "queued window owns the block list and its IDs" {
     var id = [_]u8{'a'};
     var blocks = [_][]const u8{&id};
-    var queued = try QueuedCommand.init(std.testing.allocator, .{ .session_id = "s" }, .{ .open_window = .{ .blocks = &blocks, .mode = .take } });
+    var queued = try QueuedCommand.init(std.testing.allocator, .{ .session_id = .{ .session_id = "s" } }, .{ .open_window = .{ .blocks = &blocks, .mode = .take } });
     defer queued.deinit();
     id[0] = 'b';
     blocks[0] = "c";
@@ -628,16 +635,18 @@ test "dispatch owns command arguments and origin across the queue boundary" {
     app.commands = CommandQueue.init(&storage);
     const ctx = app.runCtx();
     var id = [_]u8{'a'};
-    try ctx.dispatch(.{ .session_id = &id }, .{ .window_select = .{ .id = &id } });
+    var host = [_]u8{'h'};
+    try ctx.dispatch(.{ .session_id = .{ .host_id = &host, .session_id = &id } }, .{ .window_select = .{ .id = &id } });
     try ctx.dispatch(.{}, .{ .pane_rename = &id });
     try std.testing.expectError(error.QueueFull, ctx.dispatch(.{}, .{ .pane_rename = &id }));
     id[0] = 'b';
+    host[0] = 'x';
     var first = try app.commands.getOne(io);
     defer first.deinit();
     var second = try app.commands.getOne(io);
     defer second.deinit();
     app.commands.close(io);
-    try std.testing.expectEqualStrings("a", first.context.session_id.?);
+    try std.testing.expect(first.context.session_id.?.eql(.{ .host_id = "h", .session_id = "a" }));
     try std.testing.expectEqualStrings("a", first.command.window_select.id);
     try std.testing.expect(first.command.destination() == .ui);
     try std.testing.expectEqualStrings("a", second.command.pane_rename);
@@ -663,7 +672,7 @@ test "key queue copies text and reports full or closed without waiting" {
     var text = [_]u8{'a'};
     const key: rex.protocol.KeyEvent = .{ .key = "key_a", .text = &text };
     const ctx = app.runCtx();
-    const target: commands.Context = .{ .session_id = "session:test", .block_id = "block:test" };
+    const target: commands.Context = .{ .session_id = .{ .session_id = "session:test" }, .block_id = "block:test" };
     try std.testing.expectError(error.MissingTarget, ctx.dispatch(.{}, .{ .send_key = key }));
     try ctx.dispatch(target, .{ .send_key = key });
     try std.testing.expectError(error.QueueFull, ctx.dispatch(target, .{ .send_key = key }));

@@ -23,7 +23,7 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     obj.setDataFull("rex4l-dialog", self, Dialog.destroy);
     const a = self.arena.allocator();
     if (origin) |view| {
-        self.session = try a.dupe(u8, view.session_id);
+        self.session = try view.session_id.dupe(a);
         self.window = try a.dupe(u8, try win.activeWindowId());
         self.block = try a.dupe(u8, view.block_id);
     }
@@ -107,7 +107,7 @@ const Dialog = struct {
     win: *Window,
     widget: *gtk.Widget,
     action: commands.Command,
-    session: []const u8 = "",
+    session: @import("../SessionKey.zig") = .{ .session_id = "" },
     window: []const u8 = "",
     block: ?[]const u8 = null,
     arena: std.heap.ArenaAllocator,

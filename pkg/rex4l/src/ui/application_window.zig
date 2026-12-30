@@ -252,7 +252,7 @@ pub const MainWindow = extern struct {
         }
     }
 
-    fn activateWindow(ctx: *anyopaque, session_id: []const u8, window_id: []const u8) void {
+    fn activateWindow(ctx: *anyopaque, session_id: @import("../SessionKey.zig"), window_id: []const u8) void {
         const self: *Self = @ptrCast(@alignCast(ctx));
         const session = self.state.sessionById(session_id) orelse return;
         const window = session.find(window_id) orelse return;
@@ -329,7 +329,7 @@ pub const MainWindow = extern struct {
         if (selected != current) try self.openWindow(selected, true);
     }
 
-    pub fn selectSession(self: *Self, target: commands.Target) !void {
+    pub fn selectSession(self: *Self, target: commands.SessionTarget) !void {
         if (self.state.sessionTarget(target)) |selected| try self.openWindow(selected, true);
     }
 
@@ -392,7 +392,7 @@ pub const MainWindow = extern struct {
         if (area.slots[loc.index].view) |view| view.closed = true;
     }
 
-    pub fn findActiveView(self: *Self, session: []const u8, block: []const u8) ?*TerminalView {
+    pub fn findActiveView(self: *Self, session: @import("../SessionKey.zig"), block: []const u8) ?*TerminalView {
         const loc = self.state.locate(session, block) orelse return null;
         return self.activeView(loc);
     }
@@ -497,8 +497,8 @@ test "empty server accepts New Session from the palette and restores the splash 
         try std.testing.expectEqual(expected, recorder.created);
     }
 
-    try state.sessions.append(arena, .{ .id = "s", .label = "session" });
-    const active = try Window.create(state.alloc, "s", "w", .{ .window_id = "w" });
+    try state.sessions.append(arena, .{ .id = .{ .session_id = "s" }, .label = "session" });
+    const active = try Window.create(state.alloc, .{ .session_id = "s" }, "w", .{ .window_id = "w" });
     try state.sessions.items[0].windows.append(arena, active);
     state.active_window = active;
     try win.showSessions();
@@ -519,10 +519,10 @@ test "empty server accepts New Session from the palette and restores the splash 
     try std.testing.expect(win.content.as(gtk.Widget).getParent() == backdrop);
     try std.testing.expect(win.backdrop.getParent() == backdrop);
     win.toggleSessionPicker();
-    try state.sessions.append(arena, .{ .id = "other", .label = "default" });
+    try state.sessions.append(arena, .{ .id = .{ .session_id = "other" }, .label = "default" });
     try win.showSessions();
     try std.testing.expect(win.context.session_picker == null);
-    const other = try Window.create(state.alloc, "other", "w2", .{ .window_id = "w2" });
+    const other = try Window.create(state.alloc, .{ .session_id = "other" }, "w2", .{ .window_id = "w2" });
     try state.sessions.items[0].windows.append(arena, other);
     state.active_window = other;
     try win.showSessions();

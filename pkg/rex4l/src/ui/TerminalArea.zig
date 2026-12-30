@@ -797,7 +797,7 @@ test "typing keeps the pointer hidden across layout motion and scrolling" {
 test "solid and wallpaper backdrops cover the viewport through resizing and overview" {
     if (gtk.initCheck() == 0) return error.SkipZigTest;
     const alloc = std.testing.allocator;
-    const model = try Window.create(alloc, "s", "w", .{
+    const model = try Window.create(alloc, .{ .session_id = "s" }, "w", .{
         .window_id = "w",
         .layers = &.{.{
             .layout = .{ .rect = .{ 0, 0, 1, 1 }, .block_id = "p" },
@@ -932,7 +932,7 @@ test "scrolling hints fit reordered columns and retain the offscreen pane's full
     if (gtk.initCheck() == 0) return error.SkipZigTest;
     const alloc = std.testing.allocator;
     const rect = [4]f64{ 0, 0, 1, 1 };
-    const model = try Window.create(alloc, "s", "w", .{
+    const model = try Window.create(alloc, .{ .session_id = "s" }, "w", .{
         .window_id = "w",
         .layers = &.{.{
             .layout = .{ .rect = rect, .split = &.{
@@ -1004,7 +1004,7 @@ test "scrolling hints fit reordered columns and retain the offscreen pane's full
 test "zoom fills the same area in scrolling and tiled views without resizing the column" {
     if (gtk.initCheck() == 0) return error.SkipZigTest;
     const alloc = std.testing.allocator;
-    const model = try Window.create(alloc, "s", "w", .{
+    const model = try Window.create(alloc, .{ .session_id = "s" }, "w", .{
         .window_id = "w",
         .zoomed_block_id = "p",
         .layers = &.{.{
