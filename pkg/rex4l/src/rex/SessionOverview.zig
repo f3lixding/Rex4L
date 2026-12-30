@@ -6,6 +6,7 @@ const Self = @This();
 alloc: std.mem.Allocator,
 // Borrowed from the immutable host registry, including for an empty list.
 host: []const u8 = "",
+host_label: []const u8 = "",
 entries: std.ArrayList(Entry) = .empty,
 
 pub const Entry = struct {

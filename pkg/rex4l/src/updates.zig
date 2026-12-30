@@ -25,6 +25,7 @@ pub const PaneKey = @import("model/PaneKey.zig");
 pub const PaneUpdate = union(enum) {
     /// Updated session list and block layouts from the server.
     sessions: SessionOverview,
+    hosts: @import("model/HostDirectory.zig").Event,
     select_window: WindowKey,
     session_reconnected: SessionKey,
     /// The server confirmed that the block closed.
@@ -51,6 +52,7 @@ pub const PaneUpdate = union(enum) {
         switch (self) {
             .block_closed, .stream_closed => |key| key.deinit(alloc),
             inline .select_window, .session_reconnected => |id| id.deinit(alloc),
+            .hosts => |event| event.deinit(),
             .sessions => |overview| {
                 var owned = overview;
                 owned.deinit();

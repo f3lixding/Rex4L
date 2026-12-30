@@ -237,8 +237,8 @@ pub fn refresh(self: *Self) void {
         return;
     };
     self.session_toggle.as(gtk.Widget).setVisible(1);
-    self.session.as(gtk.Widget).setTooltipText(session.label.ptr);
-    self.session.setText(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
+    self.session.as(gtk.Widget).setTooltipText(session.displayName().ptr);
+    self.session.setText(session.displayName().ptr);
     self.toggle.as(gtk.Widget).setVisible(1);
     const divider = gtk.Separator.new(.vertical).as(gtk.Widget);
     divider.addCssClass("divider");
@@ -315,7 +315,7 @@ fn populate(self: *Self, session: *const Session) void {
             if (self.highlight) |old| {
                 if (item.id.eql(old.session_id)) highlighted = @intCast(index);
             }
-            self.list.append(entry(if (item.label.len == 0) "Unnamed session" else item.label, index, current, .drawer));
+            self.list.append(entry(item.displayName(), index, current, .drawer));
             index += 1;
         }
         self.row_count = @intCast(index);
@@ -382,7 +382,7 @@ fn windowHeader(row: *gtk.ListBoxRow, _: ?*gtk.ListBoxRow, data: ?*anyopaque) ca
     const window = self.windowAt(@intCast(row.getIndex())) orelse return;
     const session = self.win.state.sessionById(window.session_id) orelse return;
     if (session.windows.items[0] != window) return;
-    const heading = label(if (session.label.len == 0) "Unnamed session" else session.label).as(gtk.Widget);
+    const heading = label(session.displayName()).as(gtk.Widget);
     heading.addCssClass("heading");
     heading.setMarginTop(8);
     heading.setMarginStart(6);

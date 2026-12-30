@@ -73,6 +73,9 @@ pub const Command = union(enum) {
     resize_terminal: Size,
     open_window: WindowRequest,
     check_connections,
+    hosts_list,
+    hosts_add: @import("rex/Hosts.zig").Add,
+    session_new_on_host: []const u8,
 
     pane_focus: Direction,
     pane_select: Target,
@@ -160,6 +163,9 @@ pub const Command = union(enum) {
             .resize_terminal,
             .open_window,
             .check_connections,
+            .hosts_list,
+            .hosts_add,
+            .session_new_on_host,
             .pane_move,
             .pane_swap,
             .pane_resize,
@@ -278,6 +284,10 @@ pub const QueuedCommand = struct {
                 window.blocks = blocks;
             },
 
+            .hosts_add => |*input| {
+                input.name = try a.dupe(u8, input.name);
+                input.url = try a.dupe(u8, input.url);
+            },
             .window_move_to_session => |*key| key.* = try key.dupe(a),
             .session_select => |*target| {
                 if (target.* == .id) target.id = try target.id.dupe(a);

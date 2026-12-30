@@ -56,7 +56,7 @@ pub fn new(state: *const AppState, activate: Activate) !?Self {
     var picker = Self{ .widget = widget };
     for (state.sessions.items) |session| {
         if (session.windows.items.len == 0) continue;
-        const group = gtk.Expander.new(if (session.label.len == 0) "Unnamed session" else session.label.ptr);
+        const group = gtk.Expander.new(session.displayName().ptr);
         group.as(gtk.Widget).addCssClass("session");
         group.setExpanded(1);
         groups.append(group.as(gtk.Widget));

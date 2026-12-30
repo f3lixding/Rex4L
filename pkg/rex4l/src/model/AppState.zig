@@ -4,6 +4,7 @@ const std = @import("std");
 const SessionKey = @import("../SessionKey.zig");
 const WindowKey = @import("../updates.zig").WindowKey;
 const Session = @import("Session.zig");
+const HostDirectory = @import("HostDirectory.zig");
 const PendingRestoration = @import("PendingRestoration.zig");
 const Window = @import("Window.zig");
 const Block = @import("Block.zig");
@@ -23,12 +24,14 @@ pending: ?WindowKey = null,
 retired: std.ArrayList(PaneKey) = .empty,
 loaded: bool = false,
 unrestored: PendingRestoration = .{},
+hosts: HostDirectory = .{},
 default_font_size: f32 = (@import("ghostty-renderer").FontConfig{}).size,
 
 /// Changes borrow the model and update payload until the next update.
 pub const Change = union(enum) {
     none,
     sessions,
+    hosts: std.meta.Tag(HostDirectory.Event),
     selection: *Window,
     closed: Location,
     snapshot: Location,
@@ -38,6 +41,10 @@ pub const Change = union(enum) {
 
 pub fn apply(self: *Self, io: std.Io, update: @import("../updates.zig").PaneUpdate) !Change {
     switch (update) {
+        .hosts => |event| {
+            try self.hosts.apply(self.alloc, event);
+            return .{ .hosts = std.meta.activeTag(event) };
+        },
         .sessions => |overview| {
             try self.reconcile(overview);
             return .sessions;
@@ -78,6 +85,7 @@ pub fn init(alloc: std.mem.Allocator) Self {
 
 pub fn deinit(self: *Self) void {
     self.unrestored.deinit(self.alloc);
+    self.hosts.deinit(self.alloc);
     if (self.last_session_window) |window| window.unref();
     for (self.sessions.items) |session| for (session.windows.items) |window| window.unref();
     self.arena.deinit();
@@ -213,6 +221,7 @@ fn retainSession(next: *Self, old: Session) !void {
     var copy = old;
     copy.id = try old.id.dupe(a);
     copy.label = try a.dupeSentinel(u8, old.label, 0);
+    if (old.qualified_label) |label| copy.qualified_label = try a.dupeSentinel(u8, label, 0);
     copy.windows = .fromOwnedSlice(try a.dupe(*Window, old.windows.items));
     for (copy.windows.items) |w| _ = w.ref();
     next.sessions.appendAssumeCapacity(copy);
@@ -247,6 +256,9 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
         const id_copy = try key.dupe(a);
         const session = next.sessions.addOneAssumeCapacity();
         session.* = .{ .id = id_copy, .label = session_label };
+        if (overview.host_label.len != 0) {
+            session.qualified_label = try std.fmt.allocPrintSentinel(a, "{s} / {s}", .{ overview.host_label, session.displayName() }, 0);
+        }
         const view = switch (entry.details) {
             .view => |v| v,
             .view_error => {
@@ -353,6 +365,7 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
     }
     next.default_font_size = self.default_font_size;
     next.loaded = true;
+    std.mem.swap(HostDirectory, &next.hosts, &self.hosts);
     std.mem.swap(PendingRestoration, &next.unrestored, &self.unrestored);
     if (pending != null) next.unrestored.cancelSelection();
     next.unrestored.restoreHost(&next, overview.host);

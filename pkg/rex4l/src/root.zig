@@ -27,6 +27,8 @@ const App = struct {
     clients: std.HashMapUnmanaged(SessionKey, *rex.Client, SessionKey.Context, 80) = .empty,
     local: Host,
     manager: HostManager = .{},
+    // Registered endpoints and queued host IDs must outlive every worker.
+    host_arena: std.heap.ArenaAllocator,
     config: Config = .{},
     bindings: []const @import("keymap.zig").Binding = &.{},
     // initialized in run before GTK can enqueue keys this is because otherwise
@@ -38,7 +40,7 @@ const App = struct {
     }
 
     pub fn init(io: std.Io, alloc: std.mem.Allocator, local: Host) !App {
-        var app: App = .{ .io = io, .alloc = alloc, .local = local };
+        var app: App = .{ .io = io, .alloc = alloc, .local = local, .host_arena = .init(alloc) };
         try app.manager.register(alloc, local);
         return app;
     }
@@ -51,6 +53,7 @@ const App = struct {
         }
         self.clients.deinit(self.alloc);
         self.manager.deinit(self.alloc);
+        self.host_arena.deinit();
     }
 
     fn sessionClient(self: *App, id: SessionKey) !*rex.Client {
@@ -173,7 +176,7 @@ const App = struct {
             discovery.cancel(self.io);
         }
         var hosts = self.manager.hosts.valueIterator();
-        while (hosts.next()) |host| try discovery.concurrent(self.io, watchSessions, .{ self, host.*, &updates });
+        while (hosts.next()) |host| try discovery.concurrent(self.io, watchSessions, .{ self, host.*, null, &updates });
 
         // This thread is in charge of processing incoming packets from the server
         // This is mainly done with the help of `pane_reader`
@@ -212,14 +215,19 @@ const App = struct {
         updates.putOne(io, .{ .failed = err }) catch {};
     }
 
-    fn watchSessions(self: *App, host: Host, updates: *events.PaneQueue) void {
+    fn watchSessions(self: *App, host: Host, remote: ?*const SshHost, updates: *events.PaneQueue) void {
+        defer if (remote) |ssh| ssh.deinit(self.io);
         var delay: i64 = 1;
         while (true) {
-            self.followSessions(host, updates, &delay) catch |err| {
+            self.followSessions(host, remote, updates, &delay) catch |err| {
                 if (err == error.Canceled or err == error.Closed) return;
                 // A socket read may surface cancellation as ReadFailed. Never
                 // restart discovery once the main thread has closed updates.
-                updates.putOne(self.io, .{ .failed = err }) catch return;
+                const failure: events.PaneUpdate = if (remote != null)
+                    .{ .hosts = .{ .status = .{ .id = host.id, .failure = err } } }
+                else
+                    .{ .failed = err };
+                updates.putOne(self.io, failure) catch return;
                 std.log.warn("Rex discovery [{s}]: {s}; retrying in {d}s", .{ host.id, @errorName(err), delay });
                 self.io.sleep(.fromSeconds(delay), .awake) catch return;
                 delay = @min(15, delay * 2);
@@ -229,8 +237,10 @@ const App = struct {
         }
     }
 
-    fn followSessions(self: *App, host: Host, updates: *events.PaneQueue, delay: *i64) !void {
+    fn followSessions(self: *App, host: Host, remote: ?*const SshHost, updates: *events.PaneQueue, delay: *i64) !void {
         const protocol = rex.protocol;
+        var tunnel = if (remote) |ssh| try ssh.start(self.io, self.alloc) else null;
+        defer if (tunnel) |*child| remote.?.stop(self.io, child);
         // Subscribe before querying the initial view. Keep RPC replies on a
         // different socket: Client.call discards interleaved unsolicited events.
         const event_client = try host.connect(self.io, self.alloc);
@@ -243,8 +253,15 @@ const App = struct {
         try client.startRpcReader();
         try callChecked(client, protocol.SessionAttachAll, .{ .event_scope = .session });
         var previous: ?u64 = null;
-        try self.discoverSessions(host, client, updates, &previous);
+        const label = if (remote) |ssh| ssh.label else host.id;
+        try self.discoverSessions(host, label, client, updates, &previous);
         delay.* = 1;
+        const local = std.mem.eql(u8, host.id, self.local.id);
+        if (local) {
+            self.runCtx().dispatch(.{}, .hosts_list) catch |err| reportFailure(self.io, updates, err);
+        } else {
+            try updates.putOne(self.io, .{ .hosts = .{ .status = .{ .id = host.id } } });
+        }
 
         while (true) {
             const message = try event_client.receive();
@@ -252,9 +269,13 @@ const App = struct {
 
             if (message.value != .event) continue;
 
+            if (local and std.mem.eql(u8, message.value.event.payload.type, "hosts_changed")) {
+                self.runCtx().dispatch(.{}, .hosts_list) catch |err| reportFailure(self.io, updates, err);
+                continue;
+            }
             switch (protocol.LayoutEvent.classify(message.value.event)) {
                 .ignore => {},
-                .refresh => try self.discoverSessions(host, client, updates, &previous),
+                .refresh => try self.discoverSessions(host, label, client, updates, &previous),
                 .closed => |c| {
                     const session: SessionKey = .{ .host_id = host.id, .session_id = c.session };
                     const key = try events.PaneKey.fromParts(self.alloc, session, c.block);
@@ -265,7 +286,7 @@ const App = struct {
         }
     }
 
-    fn discoverSessions(self: *App, host: Host, client: *rex.Client, updates: *events.PaneQueue, previous: *?u64) !void {
+    fn discoverSessions(self: *App, host: Host, label: []const u8, client: *rex.Client, updates: *events.PaneQueue, previous: *?u64) !void {
         const protocol = rex.protocol;
 
         const list = try client.call(protocol.SessionList, .{});
@@ -273,7 +294,7 @@ const App = struct {
         const sessions = try list.value.parseResult(protocol.SessionList, self.alloc);
         defer sessions.deinit();
 
-        var overview: rex.SessionOverview = .{ .alloc = self.alloc, .host = host.id };
+        var overview: rex.SessionOverview = .{ .alloc = self.alloc, .host = host.id, .host_label = label };
         errdefer overview.deinit();
         for (sessions.value.sessions orelse &.{}) |session| {
             const reply = try client.call(protocol.SessionView, .{ .session_id = session.session_id });
@@ -360,8 +381,39 @@ const App = struct {
         if (count == 0) return error.QueueFull;
     }
 
+    fn startRemote(self: *App, group: *std.Io.Group, updates: *events.PaneQueue, entry: rex.Hosts.Entry) !void {
+        if (entry.id.len == 0 or self.manager.hosts.contains(entry.id) or entry.sshUrl() == null) return;
+        const a = self.host_arena.allocator();
+        const remote = try a.create(SshHost);
+        remote.* = try SshHost.init(a, self.io, entry);
+        errdefer remote.deinit(self.io);
+        const host = remote.host();
+        try self.manager.register(self.alloc, host);
+        errdefer _ = self.manager.hosts.remove(host.id);
+        try group.concurrent(self.io, watchSessions, .{ self, host, remote, updates });
+    }
+
+    // The command worker is the only registry writer. SSH never runs on it.
+    fn refreshHosts(self: *App, group: *std.Io.Group, updates: *events.PaneQueue, add: ?rex.Hosts.Add) !void {
+        const client = try self.local.connect(self.io, self.alloc);
+        defer client.deinit();
+        if (add) |input| try rex.Hosts.add(client, input);
+        const catalog = try rex.Hosts.list(client);
+        errdefer catalog.deinit();
+        for (catalog.value.hosts orelse &.{}) |entry| {
+            self.startRemote(group, updates, entry) catch |err| {
+                if (err == error.Canceled) return err;
+                const id = try self.host_arena.allocator().dupe(u8, entry.id);
+                try updates.putOne(self.io, .{ .hosts = .{ .status = .{ .id = id, .failure = err } } });
+            };
+        }
+        try updates.putOne(self.io, .{ .hosts = if (add != null) .{ .added = catalog } else .{ .list = catalog } });
+    }
+
     fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *events.PaneQueue) void {
         defer self.commands.close(self.io);
+        var remote_workers: std.Io.Group = .init;
+        defer remote_workers.cancel(self.io);
         var active: ?QueuedCommand = null;
         defer if (active) |*window| window.deinit();
         defer inbox.close(self.io);
@@ -373,6 +425,13 @@ const App = struct {
 
             const protocol = rex.protocol;
             switch (queued.command) {
+                .hosts_list, .hosts_add => {
+                    const input = if (queued.command == .hosts_add) queued.command.hosts_add else null;
+                    self.refreshHosts(&remote_workers, updates, input) catch |err| {
+                        if (err == error.Canceled or err == error.Closed) return;
+                        updates.putOne(self.io, .{ .hosts = .{ .failed = err } }) catch return;
+                    };
+                },
                 .check_connections => self.repairConnections(updates) catch |err| reportFailure(self.io, updates, err),
                 .open_window => |request| {
                     const window = .{ .session_id = queued.context.session_id.?, .blocks = request.blocks, .mode = request.mode };
@@ -472,7 +531,7 @@ const App = struct {
                     };
                 },
 
-                .window_new, .window_close, .window_rename, .session_new, .session_rename, .pane_close, .pane_toggle_zoom, .pane_move, .pane_swap, .pane_resize, .layout_equalize, .pane_select, .pane_rename, .input_send_text => {
+                .window_new, .window_close, .window_rename, .session_new, .session_new_on_host, .session_rename, .pane_close, .pane_toggle_zoom, .pane_move, .pane_swap, .pane_resize, .layout_equalize, .pane_select, .pane_rename, .input_send_text => {
                     self.executeRexCommand(updates, queued.context, queued.command) catch |err| reportFailure(self.io, updates, err);
                 },
                 else => std.log.warn("unhandled {s} command: {s}", .{ @tagName(queued.command.destination()), @tagName(queued.command) }),
@@ -502,10 +561,12 @@ const App = struct {
 
     fn executeRexCommand(self: *App, updates: *events.PaneQueue, ctx: commands.Context, cmd: commands.Command) !void {
         const Actions = @import("rex/PaneActions.zig");
-        if (cmd == .session_new) {
-            // session.create is server-scoped: the first session has nothing to attach to.
-            const client = if (ctx.session_id) |id| try self.sessionClient(id) else try self.local.connect(self.io, self.alloc);
-            defer if (ctx.session_id == null) client.deinit();
+        if (cmd == .session_new or cmd == .session_new_on_host) {
+            // Creating the first remote session has no existing session context.
+            const target = if (cmd == .session_new_on_host) try self.manager.get(cmd.session_new_on_host) else self.local;
+            const existing = if (cmd == .session_new) ctx.session_id else null;
+            const client = if (existing) |id| try self.sessionClient(id) else try target.connect(self.io, self.alloc);
+            defer if (existing == null) client.deinit();
             const reply = try client.call(rex.protocol.NewSession, .{
                 .initial_windows = .{.{ .layout = rex.protocol.ShellLayout.init(null, self.config.shell_mode) }},
             });
@@ -513,7 +574,7 @@ const App = struct {
             const result = try reply.value.parseResult(rex.protocol.NewSession, self.alloc);
             defer result.deinit();
             if (result.value.initial_windows.len == 0) return error.MissingTarget;
-            const host = if (ctx.session_id) |key| key.host_id else self.local.id;
+            const host = if (existing) |key| key.host_id else target.id;
             return self.selectCreated(updates, host, result.value.initial_windows[0].window_id);
         }
         const key = ctx.session_id orelse return error.MissingTarget;
@@ -657,6 +718,23 @@ test "failed ownership and key writes do not stop egress for another session" {
         try std.testing.expectEqualStrings(session, msg.pane_failed.key.session_key.session_id);
         try std.testing.expectEqual(error.NotConnected, msg.pane_failed.err);
     }
+}
+
+test "host commands own their arguments and unknown hosts never create local sessions" {
+    const a = std.testing.allocator;
+    var name = "dev".*;
+    var url = "ssh://dev".*;
+    var queued = try QueuedCommand.init(a, .{}, .{ .hosts_add = .{ .name = &name, .url = &url } });
+    defer queued.deinit();
+    name[0] = 'X';
+    url[0] = 'X';
+    try std.testing.expectEqualStrings("dev", queued.command.hosts_add.name);
+    try std.testing.expectEqualStrings("ssh://dev", queued.command.hosts_add.url);
+    var app = try App.init(std.testing.io, a, test_endpoint.host(""));
+    defer app.deinit();
+    var storage: [1]events.PaneUpdate = undefined;
+    var updates = events.PaneQueue.init(&storage);
+    try std.testing.expectError(error.UnknownHost, app.executeRexCommand(&updates, .{}, .{ .session_new_on_host = "missing" }));
 }
 
 test "queued window owns the block list and its IDs" {

@@ -1,4 +1,5 @@
-//! Populated at bootstrap, read-only while discovery and command workers run.
+//! After bootstrap only the command worker accesses the registry. Discovery
+//! tasks receive a copy of their Host, never a pointer into the hash map.
 const std = @import("std");
 const Host = @import("Host.zig");
 const Self = @This();
