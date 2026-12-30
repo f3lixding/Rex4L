@@ -60,6 +60,11 @@ pub fn run(run_ctx: RunCtx, config: *const Config, io: std.Io, alloc: std.mem.Al
     defer paths.deinit();
     if (WorkspaceStore.workspacePath(paths.allocator(), env("XDG_STATE_HOME"), env("HOME"), env("REX4L_SOCKET"))) |path| {
         ctx.store = .{ .path = path };
+        ctx.store.?.restore(io, paths.allocator(), &state, config.appearance.font.size) catch |err| {
+            // Never overwrite unreadable or newer workspace files.
+            ctx.store.?.enabled = false;
+            std.log.warn("Cannot restore Rex4L workspace {s}: {s}", .{ path, @errorName(err) });
+        };
     } else |err| std.log.warn("Workspace persistence disabled: {s}", .{@errorName(err)});
     _ = gio.Application.signals.activate.connect(app, *UiContext, activate, &ctx, .{});
 
@@ -127,20 +132,10 @@ fn drain(data: ?*anyopaque) callconv(.c) c_int {
         defer update.deinit(ctx.alloc);
 
         const state = ctx.subscriptions.state;
-        const first = !state.loaded;
         const change = state.apply(ctx.io, update) catch |err| {
             if (window) |win| win.showError(err) else std.log.err("Rex: {s}", .{@errorName(err)});
             continue;
         };
-        if (first and state.loaded) {
-            if (ctx.store) |*store| {
-                store.restore(ctx.io, state, ctx.config.appearance.font.size) catch |err| {
-                    // Preserve unreadable files, especially those from a newer version.
-                    store.enabled = false;
-                    std.log.warn("Cannot restore Rex4L workspace {s}: {s}", .{ store.path, @errorName(err) });
-                };
-            }
-        }
         if (window) |win| presentChange(win, change) catch |err| win.showError(err);
     }
 

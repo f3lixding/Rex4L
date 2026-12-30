@@ -4,6 +4,7 @@ const std = @import("std");
 const SessionKey = @import("../SessionKey.zig");
 const WindowKey = @import("../updates.zig").WindowKey;
 const Session = @import("Session.zig");
+const PendingRestoration = @import("PendingRestoration.zig");
 const Window = @import("Window.zig");
 const Block = @import("Block.zig");
 const Replica = @import("Replica.zig");
@@ -21,6 +22,7 @@ last_session_window: ?*Window = null,
 pending: ?WindowKey = null,
 retired: std.ArrayList(PaneKey) = .empty,
 loaded: bool = false,
+unrestored: PendingRestoration = .{},
 default_font_size: f32 = (@import("ghostty-renderer").FontConfig{}).size,
 
 /// Changes borrow the model and update payload until the next update.
@@ -75,6 +77,7 @@ pub fn init(alloc: std.mem.Allocator) Self {
 }
 
 pub fn deinit(self: *Self) void {
+    self.unrestored.deinit(self.alloc);
     if (self.last_session_window) |window| window.unref();
     for (self.sessions.items) |session| for (session.windows.items) |window| window.unref();
     self.arena.deinit();
@@ -83,7 +86,7 @@ pub fn deinit(self: *Self) void {
     if (self.pending) |id| id.deinit(self.alloc);
 }
 
-pub fn sessionById(self: *const Self, id: SessionKey) ?*const Session {
+pub fn sessionById(self: *const Self, id: SessionKey) ?*Session {
     for (self.sessions.items) |*session| if (id.eql(session.id)) return session;
     return null;
 }
@@ -114,10 +117,16 @@ pub fn locate(self: *const Self, session_id: SessionKey, block_id: []const u8) ?
     return null;
 }
 
-/// The caller's arena owns the entire snapshot, including IDs.
+/// Live preferences are copied; pending preferences still borrow the startup arena.
 pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size: f32) !WorkspaceState {
-    const sessions = try a.alloc(WorkspaceState.Session, self.sessions.items.len);
-    for (sessions, self.sessions.items) |*saved, session| {
+    const pending = self.unrestored.sessions.items;
+    const sessions = try a.alloc(WorkspaceState.Session, self.sessions.items.len + pending.len);
+    var count: usize = 0;
+    for (self.sessions.items) |session| {
+        // An initial failed view is only a placeholder, not an empty session.
+        if (session.load_failed and session.windows.items.len == 0) continue;
+        const saved = &sessions[count];
+        count += 1;
         const windows = try a.alloc(WorkspaceState.Window, session.windows.items.len);
         var latest: i64 = 0;
         for (session.windows.items) |w| latest = @max(latest, w.canvas.raised);
@@ -130,41 +139,24 @@ pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size
             .windows = windows,
         };
     }
+    @memcpy(sessions[count..][0..pending.len], pending);
+    const active = self.unrestored.active_session orelse if (self.active_window) |w| w.session_id else null;
+    const previous = self.unrestored.previous_session orelse if (self.lastSessionWindow()) |w| w.session_id else null;
     return .{
         .font_zoom = self.default_font_size - configured_size,
-        .active_session = if (self.active_window) |w| try w.session_id.dupe(a) else null,
-        .previous_session = if (self.lastSessionWindow()) |w| try w.session_id.dupe(a) else null,
-        .sessions = sessions,
+        .active_session = if (active) |id| try id.dupe(a) else null,
+        .previous_session = if (previous) |id| try id.dupe(a) else null,
+        .sessions = sessions[0 .. count + pending.len],
     };
 }
 
-/// Apply once, after the first server snapshot and before creating any views.
-pub fn restoreWorkspace(self: *Self, saved: WorkspaceState, configured_size: f32) void {
+/// Called before discovery. Saved strings and window preferences must outlive the model.
+pub fn restoreWorkspace(self: *Self, saved: WorkspaceState, configured_size: f32) !void {
+    std.debug.assert(!self.loaded);
+    const pending = try PendingRestoration.init(self.alloc, saved);
+    self.unrestored.deinit(self.alloc);
+    self.unrestored = pending;
     self.default_font_size = std.math.clamp(configured_size + saved.font_zoom, 1, 128);
-    for (self.sessions.items) |*session| {
-        for (session.windows.items) |w| {
-            for (w.tiled.blocks) |*block| block.font_size = self.default_font_size;
-        }
-        for (saved.sessions) |entry| {
-            if (!entry.id.eql(session.id)) continue;
-            if (entry.selected_window) |id| session.selected = session.find(id) orelse session.selected;
-            for (entry.windows) |window| {
-                if (session.find(window.id)) |w| window.restore(w, self.default_font_size);
-            }
-            break;
-        }
-    }
-    // Keep the server fallback session if the saved session disappeared,
-    // but still honor that session's own last window.
-    const fallback = self.active_window orelse return;
-    const preferred = if (saved.active_session) |id| self.sessionById(id) else null;
-    const selected = if (preferred) |session| session.selected else null;
-    self.active_window = selected orelse self.sessionById(fallback.session_id).?.selected orelse fallback;
-    if (saved.previous_session) |id| {
-        const previous = self.sessionById(id) orelse return;
-        const w = previous.selected orelse return;
-        if (self.active_window != w and self.last_session_window == null) self.last_session_window = w.ref();
-    }
 }
 
 pub fn zoom(self: *Self, origin: Location, scope: commands.FontScope, delta: f32) void {
@@ -361,11 +353,16 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
     }
     next.default_font_size = self.default_font_size;
     next.loaded = true;
+    std.mem.swap(PendingRestoration, &next.unrestored, &self.unrestored);
+    if (pending != null) next.unrestored.cancelSelection();
+    next.unrestored.restoreHost(&next, overview.host);
     self.deinit();
     self.* = next;
 }
 
 pub fn setActiveWindow(self: *Self, window: *Window) void {
+    // GTK also calls this when presenting the model's automatic fallback.
+    if (self.active_window != window) self.unrestored.cancelSelection();
     if (self.active_window) |old| {
         if (!old.session_id.eql(window.session_id)) {
             const retained = old.ref();

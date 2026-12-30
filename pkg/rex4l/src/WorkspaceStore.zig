@@ -1,4 +1,4 @@
-//! One workspace per Rex socket. Only the GTK thread touches the model.
+//! One multi-host workspace per local socket profile. GTK owns the model.
 const std = @import("std");
 const AppState = @import("model/AppState.zig");
 const Self = @This();
@@ -19,23 +19,19 @@ pub fn workspacePath(a: std.mem.Allocator, xdg: ?[]const u8, home: ?[]const u8, 
     return std.fs.path.join(a, &.{ root, ".local", "state", "rex4l", name });
 }
 
-pub fn restore(self: *Self, io: std.Io, state: *AppState, configured_size: f32) !void {
-    var arena = std.heap.ArenaAllocator.init(state.alloc);
-    defer arena.deinit();
-    const a = arena.allocator();
+/// The startup arena outlives discovery so offline hosts can restore later.
+pub fn restore(self: *Self, io: std.Io, a: std.mem.Allocator, state: *AppState, configured_size: f32) !void {
     const bytes = self.dir.readFileAlloc(io, self.path, a, .limited(limit)) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return err,
     };
     const saved = try AppState.WorkspaceState.decode(a, bytes);
-    state.restoreWorkspace(saved, configured_size);
+    try state.restoreWorkspace(saved, configured_size);
     self.last_hash = std.hash.Wyhash.hash(0, bytes);
 }
 
 pub fn save(self: *Self, io: std.Io, state: *const AppState, configured_size: f32) !void {
     if (!self.enabled or !state.loaded) return;
-    // Don't replace a good snapshot with a partial server response.
-    for (state.sessions.items) |session| if (session.load_failed) return;
     var arena = std.heap.ArenaAllocator.init(state.alloc);
     defer arena.deinit();
     const a = arena.allocator();

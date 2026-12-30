@@ -73,6 +73,8 @@ test "workspace survives a restart with a changed font config and new windows" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = std.testing.io;
+    var startup = std.heap.ArenaAllocator.init(alloc);
+    defer startup.deinit();
     var store: Store = .{ .dir = tmp.dir, .path = "state/workspace.json" };
     var entries = [_]Overview.Entry{
         .{ .session = .{ .session_id = "a", .label = "A" }, .details = .{ .view = .{ .session_id = "a", .revision = 1, .active_window_id = "a1", .windows = &.{.{ .window_id = "a1" }} } }, .backing = undefined },
@@ -83,8 +85,8 @@ test "workspace survives a restart with a changed font config and new windows" {
         var state = AppState.init(alloc);
         defer state.deinit();
         state.default_font_size = 12;
+        try store.restore(io, startup.allocator(), &state, 12);
         try state.reconcile(overview);
-        try store.restore(io, &state, 12);
         try store.save(io, &state, 12);
         const loc = state.locate(.{ .session_id = "b" }, "p").?;
         const w = loc.window;
@@ -101,8 +103,8 @@ test "workspace survives a restart with a changed font config and new windows" {
     }
     var restarted = AppState.init(alloc);
     defer restarted.deinit();
+    try store.restore(io, startup.allocator(), &restarted, 14);
     try restarted.reconcile(overview);
-    try store.restore(io, &restarted, 14);
     const w = restarted.active_window.?;
     try expect(w == restarted.sessionById(.{ .session_id = "b" }).?.find("w").?);
     try expect(restarted.lastSessionWindow() == restarted.sessionById(.{ .session_id = "a" }).?.find("a1"));
@@ -119,10 +121,88 @@ test "workspace survives a restart with a changed font config and new windows" {
     entries[1].details.view.windows = &.{ .{ .window_id = "new" }, extra };
     var fallback = AppState.init(alloc);
     defer fallback.deinit();
+    try store.restore(io, startup.allocator(), &fallback, 14);
     try fallback.reconcile(overview);
-    try store.restore(io, &fallback, 14);
     try expect(fallback.active_window == fallback.sessionById(.{ .session_id = "b" }).?.find("b1"));
     try expect(fallback.active_window.?.visible()[0].font_size == 16);
+}
+
+test "checkpoints keep offline and failed hosts until successful discovery" {
+    const Store = @import("../WorkspaceStore.zig");
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    var store: Store = .{ .dir = tmp.dir, .path = "workspace.json" };
+    {
+        var state = AppState.init(alloc);
+        defer state.deinit();
+        try reportHost(&state, "", .ok);
+        try reportHost(&state, "box", .ok);
+        const remote = state.locate(box_sid, "p").?.window;
+        remote.canvas.zoom = 3;
+        state.setActiveWindow(remote);
+        try store.save(io, &state, 12);
+    }
+    {
+        var state = AppState.init(alloc);
+        defer state.deinit();
+        try store.restore(io, arena.allocator(), &state, 12);
+        try reportHost(&state, "", .ok);
+        state.active_window.?.canvas.zoom = 2;
+        try store.save(io, &state, 12);
+        try reportHost(&state, "box", .failed);
+        state.active_window.?.canvas.zoom = 2.5;
+        try store.save(io, &state, 12);
+    }
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try store.restore(io, arena.allocator(), &state, 12);
+    try reportHost(&state, "", .ok);
+    try expect(state.active_window.?.canvas.zoom == 2.5);
+    state.setActiveWindow(state.active_window.?); // GTK presents the fallback.
+    try reportHost(&state, "box", .ok);
+    try expect(state.active_window.?.canvas.zoom == 3);
+    try expect(state.lastSessionWindow().?.canvas.zoom == 2.5);
+    state.active_window.?.canvas.zoom = 1;
+    try reportHost(&state, "box", .ok);
+    try expect(state.active_window.?.canvas.zoom == 1);
+    try reportHost(&state, "box", .empty);
+    const saved = try state.captureWorkspace(arena.allocator(), 12);
+    try expect(saved.sessions.len == 1);
+}
+
+test "pending restoration consumes entries in place only for authoritative host reports" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try state.restoreWorkspace(.{ .sessions = &.{
+        .{ .id = sid },
+        .{ .id = .{ .host_id = "box", .session_id = "deleted" } },
+        .{ .id = box_sid },
+    } }, 12);
+    const storage = state.unrestored.sessions.items.ptr;
+    try reportHost(&state, "box", .failed);
+    try expect(state.unrestored.sessions.items.len == 2);
+    try reportHost(&state, "", .ok);
+    try expect(state.unrestored.sessions.items.ptr == storage);
+    try expect(state.unrestored.sessions.items.len == 1);
+    try expect(state.unrestored.sessions.items[0].id.eql(box_sid));
+    try reportHost(&state, "box", .ok);
+    try expect(state.unrestored.sessions.items.len == 0);
+}
+
+test "late discovery restores preferences without overriding an explicit switch" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try state.restoreWorkspace(.{ .active_session = box_sid, .sessions = &.{.{ .id = box_sid, .windows = &.{.{ .id = "w", .zoom = 2 }} }} }, 12);
+    try reportHost(&state, "", .ok);
+    try reportHost(&state, "other", .ok);
+    const selected = state.locate(.{ .host_id = "other", .session_id = "s" }, "p").?.window;
+    state.setActiveWindow(selected);
+    try reportHost(&state, "box", .ok);
+    try expect(state.active_window == selected);
+    try expect(state.locate(box_sid, "p").?.window.canvas.zoom == 2);
 }
 
 test "workspace snapshot owns IDs, skips stale panes and rejects unknown versions" {
@@ -140,8 +220,8 @@ test "workspace snapshot owns IDs, skips stale panes and rejects unknown version
     };
     var restarted = AppState.init(alloc);
     defer restarted.deinit();
+    try restarted.restoreWorkspace(try AppState.WorkspaceState.decode(a, try saved.encode(a)), 12);
     try reconcile(&restarted, &.{single});
-    restarted.restoreWorkspace(try AppState.WorkspaceState.decode(a, try saved.encode(a)), 12);
     const w = restarted.active_window.?;
     try expect(w.focus_index == 0 and w.scrolling.enabled and w.scrolling.column(0).fraction == 0.8);
     try std.testing.expectError(error.UnsupportedWorkspaceVersion, AppState.WorkspaceState.decode(a, "{\"version\":3}"));
