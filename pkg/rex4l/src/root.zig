@@ -13,7 +13,7 @@ const QueuedCommand = commands.QueuedCommand;
 const CommandQueue = std.Io.Queue(QueuedCommand);
 
 pub const SessionKey = @import("SessionKey.zig");
-const Host = @import("Host.zig");
+pub const Host = @import("Host.zig");
 const HostManager = @import("HostManager.zig");
 
 const App = struct {
@@ -575,14 +575,48 @@ const App = struct {
 
 pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8, config: Config) !void {
     const local: Host.Unix = .{ .path = socket_path };
-    var app: App = try .init(io, alloc, local.host(""));
-    app.config = config;
-    defer app.deinit();
+    return runWithHosts(io, alloc, local.host(""), &.{}, config);
+}
 
+/// Hosts and their stable IDs are borrowed until the UI and all workers stop.
+/// Only `local` supplies keybindings and handles commands without a session.
+pub fn runWithHosts(io: std.Io, alloc: std.mem.Allocator, local: Host, additional: []const Host, config: Config) !void {
+    var app: App = try .init(io, alloc, local);
+    defer app.deinit();
+    for (additional) |host| try app.manager.register(alloc, host);
+    app.config = config;
     try app.run();
 }
 
 const test_endpoint: Host.Unix = .{ .path = "" };
+
+test "keymap stays local and session connections never fall back to another host" {
+    const Stub = struct {
+        failure: anyerror,
+
+        fn connect(ptr: *const anyopaque, _: std.Io, _: std.mem.Allocator) !*rex.Client {
+            const self: *const @This() = @ptrCast(@alignCast(ptr));
+            return self.failure;
+        }
+
+        fn host(self: *const @This(), id: []const u8) Host {
+            return .{ .id = id, .ptr = self, .vtable = &.{ .connect = connect, .openPane = unreachablePane } };
+        }
+
+        fn unreachablePane(_: *const anyopaque, _: std.Io, _: std.mem.Allocator, _: SessionKey, _: []const u8, _: []const u8) !*pane_reader.Pane {
+            unreachable;
+        }
+    };
+    const local: Stub = .{ .failure = error.LocalAttempt };
+    const remote: Stub = .{ .failure = error.RemoteAttempt };
+    var app = try App.init(std.testing.io, std.testing.allocator, local.host(""));
+    defer app.deinit();
+    try app.manager.register(app.alloc, remote.host("box"));
+    try std.testing.expectError(error.RemoteAttempt, app.sessionClient(.{ .host_id = "box", .session_id = "session:s" }));
+    try std.testing.expectError(error.UnknownHost, app.sessionClient(.{ .host_id = "unknown", .session_id = "session:s" }));
+    try std.testing.expectError(error.LocalAttempt, app.sessionClient(.{ .session_id = "session:s" }));
+    try std.testing.expectError(error.LocalAttempt, app.fetchKeymap());
+}
 
 test "failed ownership and key writes do not stop egress for another session" {
     const alloc = std.testing.allocator;
