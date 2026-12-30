@@ -155,7 +155,8 @@ fn presentChange(window: *MainWindow, change: AppState.Change) !void {
         else => {},
     }
     switch (change) {
-        .none, .hosts => {},
+        .none => {},
+        .hosts => |event| if (window.context.host_panel) |panel| try panel.refresh(event),
         .sessions => try window.showSessions(),
         .selection => |selected| try window.openWindow(selected, true),
         .closed => |loc| window.blockClosed(loc),

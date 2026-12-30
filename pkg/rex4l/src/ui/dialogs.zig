@@ -10,7 +10,7 @@ const View = @import("TerminalView.zig");
 const Window = @import("application_window.zig").MainWindow;
 
 pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
-    if (origin == null and cmd != .palette_open) return error.NotReady;
+    if (origin == null and cmd != .palette_open and cmd != .hosts_open) return error.NotReady;
     if (win.layout.as(gtk.Widget).getSensitive() == 0) return;
     const alloc = win.state.alloc;
     const self = try alloc.create(Dialog);
@@ -43,7 +43,7 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     frame.addCssClass("rex-prompt");
     frame.setHalign(.center);
     frame.setValign(.center);
-    frame.setSizeRequest(if (cmd == .palette_open) 420 else 320, -1);
+    frame.setSizeRequest(if (cmd == .hosts_open) 480 else if (cmd == .palette_open) 420 else 320, -1);
     const box = gtk.Box.new(.vertical, 10);
     const inner = box.as(gtk.Widget);
     if (cmd == .palette_open) {
@@ -55,6 +55,7 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     panel.append(inner);
     const title = gtk.Label.new(switch (cmd) {
         .palette_open => "Command Palette",
+        .hosts_open => "Manage Hosts",
         .prompt_session_rename => "Rename session",
         .prompt_pane_rename => "Rename pane",
         .prompt_window_rename => "Rename window",
@@ -66,6 +67,12 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     box.append(title.as(gtk.Widget));
     const focus: *gtk.Widget = switch (cmd) {
         .palette_open => self.commandList(box),
+        .hosts_open => blk: {
+            const hosts = try a.create(@import("HostPanel.zig"));
+            try hosts.init(win, widget, box);
+            win.context.host_panel = hosts;
+            break :blk hosts.name.as(gtk.Widget);
+        },
         else => blk: {
             const window = win.state.active_window orelse return error.NotReady;
             const session = win.state.sessionById(window.session_id) orelse return error.NotReady;
@@ -85,9 +92,10 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     const buttons = gtk.Box.new(.horizontal, 8);
     buttons.as(gtk.Widget).addCssClass("dialog-actions");
     buttons.as(gtk.Widget).setHalign(.end);
-    const cancel = gtk.Button.newWithLabel("Cancel");
+    const cancel = gtk.Button.newWithLabel(if (cmd == .hosts_open) "Done" else "Cancel");
     const accept = gtk.Button.newWithLabel(switch (cmd) {
         .palette_open => "Run",
+        .hosts_open => "Add Host",
         else => "Rename",
     });
     accept.as(gtk.Widget).addCssClass("primary-action");
@@ -150,7 +158,7 @@ const Dialog = struct {
         self.count = 0;
         for (palette.items, 0..) |item, index| {
             if (self.block == null) switch (item.command) {
-                .session_new, .session_picker_toggle, .session_pick, .window_pick => {},
+                .hosts_open, .session_new, .session_picker_toggle, .session_pick, .window_pick => {},
                 else => continue,
             };
             if (item.command == .pane_cycle_width) {
@@ -227,6 +235,7 @@ const Dialog = struct {
 
     fn close(self: *Dialog, apply: bool) void {
         if (apply and self.results != null) return self.runSelected();
+        if (apply and self.action == .hosts_open) return self.win.context.host_panel.?.add();
         defer self.win.dismissOverlay(self.widget);
         if (!apply) return;
         if (self.entry) |entry| {

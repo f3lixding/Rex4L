@@ -315,6 +315,7 @@ fn action(b: Wire.Binding) ?commands.Command {
         .{ "pane.focus_next", .{ .pane_select = .next } },   .{ "pane.copy", .clipboard_copy },                           .{ "pane.copy_mode.enter", .copy_mode_enter },
     });
     if (simple.get(a)) |cmd| return cmd;
+    if (eql(u8, a, "client.hosts.open")) return .hosts_open;
     if (eql(u8, a, "client.palette.toggle")) return .palette_open;
     if (eql(u8, a, "client.session_picker.toggle")) return .session_picker_toggle;
     if (eql(u8, a, "client.tab.rename")) return .prompt_window_rename;

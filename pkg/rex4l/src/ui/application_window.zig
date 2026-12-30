@@ -36,6 +36,7 @@ pub const MainWindow = extern struct {
         subscriptions: Subscriptions,
         status_line: StatusLine = undefined,
         session_picker: ?SessionPicker = null,
+        host_panel: ?*@import("HostPanel.zig") = null,
         session_picker_hidden: bool,
         window_keys: @import("Shortcuts.zig") = .{},
         areas: std.ArrayList(*TerminalArea) = .empty,
@@ -208,7 +209,7 @@ pub const MainWindow = extern struct {
     pub fn handleCommand(self: *Self, view: ?*TerminalView, cmd: commands.Command) !void {
         switch (cmd) {
             .session_new => try self.context.subscriptions.run_ctx.dispatch(.{ .session_id = if (view) |v| v.session_id else null }, cmd),
-            .palette_open => try @import("dialogs.zig").open(self, view, cmd),
+            .palette_open, .hosts_open => try @import("dialogs.zig").open(self, view, cmd),
             .session_picker_toggle => self.toggleSessionPicker(),
             .session_pick, .window_pick => {
                 // Sessions without windows can still be listed in the sidebar.
@@ -277,6 +278,7 @@ pub const MainWindow = extern struct {
     pub fn dismissOverlay(self: *Self, widget: *gtk.Widget) void {
         // GTK needs the intact parent chain to release the focused entry's ancestors.
         gobject.ext.as(gtk.Window, self).setFocus(null);
+        self.context.host_panel = null;
         self.overlay.removeOverlay(widget);
         self.context.status_line.bar.as(gtk.Widget).setSensitive(1);
         self.layout.as(gtk.Widget).setSensitive(1);
@@ -427,6 +429,60 @@ pub const MainWindow = extern struct {
         gobject.ext.as(gtk.Window, self).present();
     }
 };
+
+test "Manage Hosts works from an empty session picker and routes new sessions by host ID" {
+    if (gtk.initCheck() == 0) return error.SkipZigTest;
+    const RunCtx = @import("../RunCtx.zig");
+    const Recorder = struct {
+        listed: bool = false,
+        added: bool = false,
+        created: bool = false,
+
+        fn enqueue(ptr: *anyopaque, _: commands.Context, cmd: commands.Command) RunCtx.RunCtxError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            switch (cmd) {
+                .hosts_list => self.listed = true,
+                .hosts_add => |input| self.added = std.mem.eql(u8, input.name, "Studio") and std.mem.eql(u8, input.url, "ssh://studio"),
+                .session_new_on_host => |id| self.created = std.mem.eql(u8, id, "host:1"),
+                else => unreachable,
+            }
+        }
+    };
+    var recorder: Recorder = .{};
+    var state = AppState.init(std.testing.allocator);
+    defer state.deinit();
+    const app = gtk.Application.new(null, .{});
+    defer app.as(gobject.Object).unref();
+    try std.testing.expect(app.as(gio.Application).register(null, null) != 0);
+    const win = try MainWindow.new(app, &.{}, .{ .state = &state, .run_ctx = .{ .ptr = &recorder, .enqueue = Recorder.enqueue, .bindings = &.{} } });
+    defer win.destroyForQuit();
+    try win.showSessions();
+    try win.handleCommand(null, .palette_open);
+    const search = gobject.ext.as(gtk.Window, win).getFocus().?.getAncestor(gtk.Entry.getGObjectType()).?;
+    gobject.ext.cast(gtk.Entry, search).?.as(gtk.Editable).setText("manage hosts");
+    gobject.signalEmitByName(search.as(gobject.Object), "activate");
+    const panel = win.context.host_panel.?;
+    try std.testing.expect(recorder.listed);
+    panel.name.as(gtk.Editable).setText("Studio");
+    panel.url.as(gtk.Editable).setText("not a url");
+    panel.add();
+    try std.testing.expect(!panel.saving);
+    panel.url.as(gtk.Editable).setText("ssh://studio");
+    panel.add();
+    try std.testing.expect(recorder.added);
+    const Hosts = @import("../rex/Hosts.zig");
+    const result = try std.json.parseFromSlice(@TypeOf(@as(Hosts.Catalog, undefined).value), state.alloc,
+        \\{"hosts":[{"id":"host:1","label":"Studio","endpoints":["ssh://studio"]}]}
+    , .{});
+    defer result.deinit();
+    try state.hosts.apply(state.alloc, .{ .added = result });
+    try panel.refresh(.added);
+    try std.testing.expect(!panel.saving and panel.list.getRowAtIndex(0).?.getActivatable() == 0);
+    try state.hosts.apply(state.alloc, .{ .status = .{ .id = "host:1" } });
+    try panel.refresh(.status);
+    gobject.signalEmitByName(panel.list.as(gobject.Object), "row-activated", panel.list.getRowAtIndex(0).?);
+    try std.testing.expect(recorder.created and win.context.host_panel == null);
+}
 
 test "empty server accepts New Session from the palette and restores the splash after the last window" {
     if (gtk.initCheck() == 0) return error.SkipZigTest;

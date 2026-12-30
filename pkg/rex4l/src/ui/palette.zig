@@ -19,6 +19,7 @@ pub const Item = struct {
 
 pub const items = [_]Item{
     .{ .title = "New Session", .keywords = "create new-session", .command = .session_new },
+    .{ .title = "Manage Hosts…", .keywords = "add connect remote ssh server", .command = .hosts_open },
     .{ .title = "Switch Session…", .keywords = "pick list", .command = .session_pick },
     .{ .title = "Toggle SessionPicker", .keywords = "show hide", .command = .session_picker_toggle },
     .{ .title = "Rename Session…", .command = .prompt_session_rename },
