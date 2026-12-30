@@ -123,6 +123,8 @@ const Dialog = struct {
     entry: ?*gtk.Entry = null,
     results: ?*gtk.ListBox = null,
     result_scroll: ?*gtk.ScrolledWindow = null,
+    description: ?*gtk.Label = null,
+    shortcuts: [palette.items.len]?[:0]const u8 = undefined,
     matches: [palette.items.len]usize = undefined,
     count: usize = 0,
 
@@ -146,10 +148,30 @@ const Dialog = struct {
         scroll.setMinContentHeight(260);
         scroll.setChild(list.as(gtk.Widget));
         box.append(scroll.as(gtk.Widget));
+        const description = gtk.Label.new(null);
+        self.description = description;
+        description.setXalign(0);
+        description.setWrap(1);
+        description.setMaxWidthChars(42);
+        description.as(gtk.Widget).addCssClass("command-description");
+        box.append(description.as(gtk.Widget));
+        _ = gtk.ListBox.signals.row_selected.connect(list, *Dialog, selectionChanged, self, .{});
+        const bindings = self.win.context.subscriptions.run_ctx.bindings;
+        for (palette.items, &self.shortcuts) |item, *shortcut| {
+            shortcut.* = item.shortcut(self.arena.allocator(), bindings) catch null;
+        }
         _ = gtk.Editable.signals.changed.connect(entry.as(gtk.Editable), *Dialog, filterCommands, self, .{});
         _ = gtk.Entry.signals.activate.connect(entry, *Dialog, enter, self, .{});
         filterCommands(entry.as(gtk.Editable), self);
         return entry.as(gtk.Widget);
+    }
+
+    fn selectionChanged(_: *gtk.ListBox, row: ?*gtk.ListBoxRow, self: *Dialog) callconv(.c) void {
+        const index = if (row) |r| r.getIndex() else -1;
+        self.description.?.setText(if (index >= 0 and index < self.count)
+            palette.items[self.matches[@intCast(index)]].description().ptr
+        else
+            "");
     }
 
     fn filterCommands(entry: *gtk.Editable, self: *Dialog) callconv(.c) void {
@@ -172,7 +194,15 @@ const Dialog = struct {
             const label = gtk.Label.new(item.title.ptr);
             label.setXalign(0);
             label.setEllipsize(.end);
-            list.append(label.as(gtk.Widget));
+            label.as(gtk.Widget).setHexpand(1);
+            const line = gtk.Box.new(.horizontal, 12);
+            line.append(label.as(gtk.Widget));
+            if (self.shortcuts[index]) |keys| {
+                const hint = gtk.Label.new(keys.ptr);
+                hint.as(gtk.Widget).addCssClass("command-shortcut");
+                line.append(hint.as(gtk.Widget));
+            }
+            list.append(line.as(gtk.Widget));
         }
         list.selectRow(list.getRowAtIndex(0));
         self.result_scroll.?.getVadjustment().setValue(0);

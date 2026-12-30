@@ -271,6 +271,7 @@ pub const request: Wire.Params = .{ .defaults = &.{.{ .name = "Rex4L", .bindings
 pub const Binding = struct {
     mode: []const u8,
     keys: []const Chord,
+    key_names: []const []const u8 = &.{},
     command: commands.Command,
     once: bool,
 };
@@ -285,7 +286,7 @@ pub fn resolve(arena: std.mem.Allocator, raw: []const Wire.Binding) ![]const Bin
         const keys = try arena.alloc(Chord, b.keys.len);
         for (keys, b.keys) |*key, text| key.* = Chord.parse(text) orelse continue :next;
         const once = arg(b, "once");
-        try bindings.append(arena, .{ .keys = keys, .mode = b.mode, .command = cmd, .once = once == .bool and once.bool });
+        try bindings.append(arena, .{ .keys = keys, .key_names = b.keys, .mode = b.mode, .command = cmd, .once = once == .bool and once.bool });
     }
 
     return bindings.items;
