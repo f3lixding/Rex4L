@@ -436,6 +436,7 @@ test "Manage Hosts works from an empty session picker and routes new sessions by
     const Recorder = struct {
         listed: bool = false,
         added: bool = false,
+        removed: bool = false,
         created: bool = false,
 
         fn enqueue(ptr: *anyopaque, _: commands.Context, cmd: commands.Command) RunCtx.RunCtxError!void {
@@ -443,6 +444,7 @@ test "Manage Hosts works from an empty session picker and routes new sessions by
             switch (cmd) {
                 .hosts_list => self.listed = true,
                 .hosts_add => |input| self.added = std.mem.eql(u8, input.name, "Studio") and std.mem.eql(u8, input.url, "ssh://studio"),
+                .hosts_remove => |id| self.removed = std.mem.eql(u8, id, "host:2"),
                 .session_new_on_host => |id| self.created = std.mem.eql(u8, id, "host:1"),
                 else => unreachable,
             }
@@ -472,14 +474,25 @@ test "Manage Hosts works from an empty session picker and routes new sessions by
     try std.testing.expect(recorder.added);
     const Hosts = @import("../rex/Hosts.zig");
     const result = try std.json.parseFromSlice(@TypeOf(@as(Hosts.Catalog, undefined).value), state.alloc,
-        \\{"hosts":[{"id":"host:1","label":"Studio","endpoints":["ssh://studio"]}]}
+        \\{"hosts":[{"id":"host:1","label":"Studio","endpoints":["ssh://studio"]},{"id":"host:2","label":"Offline","endpoints":["ssh://offline"],"source":"init.lua:3"}]}
     , .{});
     defer result.deinit();
     try state.hosts.apply(state.alloc, .{ .added = result });
     try panel.refresh(.added);
     try std.testing.expect(!panel.saving and panel.list.getRowAtIndex(0).?.getActivatable() == 0);
+    try std.testing.expect(panel.list.as(gtk.Widget).hasCssClass("command-palette") != 0);
+    const remove = panel.list.getRowAtIndex(1).?.getChild().?.getLastChild().?;
+    gobject.signalEmitByName(remove.as(gobject.Object), "clicked");
+    try std.testing.expect(panel.remove_id != null and !recorder.removed);
+    gobject.signalEmitByName(panel.cancel_remove.as(gobject.Object), "clicked");
+    try std.testing.expect(panel.remove_id == null and !recorder.removed);
+    gobject.signalEmitByName(remove.as(gobject.Object), "clicked");
+    // A different host can connect while the confirmation is open.
     try state.hosts.apply(state.alloc, .{ .status = .{ .id = "host:1" } });
     try panel.refresh(.status);
+    gobject.signalEmitByName(panel.confirm_remove.as(gobject.Object), "clicked");
+    try std.testing.expect(recorder.removed and !recorder.created and panel.saving);
+    try panel.refresh(.removed);
     gobject.signalEmitByName(panel.list.as(gobject.Object), "row-activated", panel.list.getRowAtIndex(0).?);
     try std.testing.expect(recorder.created and win.context.host_panel == null);
 }

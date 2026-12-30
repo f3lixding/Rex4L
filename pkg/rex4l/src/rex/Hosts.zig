@@ -60,6 +60,12 @@ const Put = struct {
     pub const Result = struct { host: Entry };
 };
 
+const Remove = struct {
+    pub const name = "hosts.remove";
+    pub const Params = struct { id: []const u8 };
+    pub const Result = struct { removed: bool };
+};
+
 pub const Catalog = std.json.Parsed(List.Result);
 
 fn request(client: *Client, comptime Method: type, params: Method.Params) !std.json.Parsed(Method.Result) {
@@ -76,6 +82,13 @@ fn request(client: *Client, comptime Method: type, params: Method.Params) !std.j
 
 pub fn list(client: *Client) !Catalog {
     return request(client, List, .{});
+}
+
+pub fn remove(client: *Client, id: []const u8) !void {
+    if (id.len == 0) return error.InvalidHostId;
+    const result = try request(client, Remove, .{ .id = id });
+    // Already absent is also success. Never kill sessions on the remote server.
+    result.deinit();
 }
 
 pub fn add(client: *Client, input: Add) !void {

@@ -76,6 +76,7 @@ pub const Command = union(enum) {
     hosts_open,
     hosts_list,
     hosts_add: @import("rex/Hosts.zig").Add,
+    hosts_remove: []const u8,
     session_new_on_host: []const u8,
 
     pane_focus: Direction,
@@ -166,6 +167,7 @@ pub const Command = union(enum) {
             .check_connections,
             .hosts_list,
             .hosts_add,
+            .hosts_remove,
             .session_new_on_host,
             .pane_move,
             .pane_swap,

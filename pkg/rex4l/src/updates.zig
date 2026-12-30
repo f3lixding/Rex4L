@@ -26,6 +26,8 @@ pub const PaneUpdate = union(enum) {
     /// Updated session list and block layouts from the server.
     sessions: SessionOverview,
     hosts: @import("model/HostDirectory.zig").Event,
+    /// Final update after the discovery worker has joined. ID borrows the registry arena.
+    host_removed: []const u8,
     select_window: WindowKey,
     session_reconnected: SessionKey,
     /// The server confirmed that the block closed.
@@ -63,7 +65,7 @@ pub const PaneUpdate = union(enum) {
             },
             .resize => |r| r.key.deinit(alloc),
             .pane_failed => |f| f.key.deinit(alloc),
-            .failed => {},
+            .host_removed, .failed => {},
         }
     }
 };

@@ -45,6 +45,18 @@ pub fn apply(self: *Self, io: std.Io, update: @import("../updates.zig").PaneUpda
             try self.hosts.apply(self.alloc, event);
             return .{ .hosts = std.meta.activeTag(event) };
         },
+        .host_removed => |host| {
+            // Unlike an outage, explicit removal retires this host's windows and streams.
+            try self.reconcile(.{ .alloc = self.alloc, .host = host });
+            _ = self.hosts.status.remove(host);
+            if (self.pending) |key| {
+                if (std.mem.eql(u8, key.host_id, host)) {
+                    key.deinit(self.alloc);
+                    self.pending = null;
+                }
+            }
+            return .sessions;
+        },
         .sessions => |overview| {
             try self.reconcile(overview);
             return .sessions;

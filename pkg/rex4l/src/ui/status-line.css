@@ -138,6 +138,16 @@
 .rex-prompt .primary-action:hover { background: alpha(@rex_gold, 0.22); color: @rex_gold; }
 .rex-command-palette .empty { padding: 12px; color: alpha(@rex_ink, 0.62); }
 
+/* Host rows use the palette's hover, selection and focus treatment. */
+.rex-hosts .command-palette { border-bottom: 1px solid alpha(@rex_ink, 0.12); }
+.rex-hosts row:focus-visible { outline: 1px solid alpha(@rex_gold, 0.7); outline-offset: -2px; }
+.rex-hosts .host-name { font-weight: 600; }
+.rex-hosts .host-detail { color: alpha(@rex_ink, 0.68); font-size: 0.9em; }
+.rex-hosts .host-action { color: @rex_gold; font-weight: 500; }
+.rex-hosts button.host-remove { color: alpha(@rex_ink, 0.74); padding: 5px 9px; }
+.rex-hosts button.host-remove:hover { background: @rex_surface; color: @rex_gold; }
+.rex-hosts .host-confirm { background: @rex_raised; border-radius: 5px; padding: 10px 12px; }
+
 /* Only the copy indicator and search prompt overlay the terminal texture. */
 .rex-copy-mode {
     margin: 4px 8px;

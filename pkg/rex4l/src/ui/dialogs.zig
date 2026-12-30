@@ -43,12 +43,13 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
     frame.addCssClass("rex-prompt");
     frame.setHalign(.center);
     frame.setValign(.center);
-    frame.setSizeRequest(if (cmd == .hosts_open) 480 else if (cmd == .palette_open) 420 else 320, -1);
+    frame.setSizeRequest(if (cmd == .hosts_open) 500 else if (cmd == .palette_open) 420 else 320, -1);
     const box = gtk.Box.new(.vertical, 10);
     const inner = box.as(gtk.Widget);
-    if (cmd == .palette_open) {
+    if (cmd == .palette_open or cmd == .hosts_open) {
         widget.addCssClass("rex-palette-backdrop");
         frame.addCssClass("rex-command-palette");
+        if (cmd == .hosts_open) frame.addCssClass("rex-hosts");
     } else {
         frame.addCssClass("rex-rename-dialog");
     }
@@ -69,7 +70,7 @@ pub fn open(win: *Window, origin: ?*View, cmd: commands.Command) !void {
         .palette_open => self.commandList(box),
         .hosts_open => blk: {
             const hosts = try a.create(@import("HostPanel.zig"));
-            try hosts.init(win, widget, box);
+            try hosts.init(a, win, widget, box);
             win.context.host_panel = hosts;
             break :blk hosts.name.as(gtk.Widget);
         },

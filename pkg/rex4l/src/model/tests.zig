@@ -51,6 +51,23 @@ fn reportHost(state: *AppState, host: []const u8, status: enum { ok, failed, emp
     try state.reconcile(.{ .alloc = alloc, .host = host, .entries = if (status == .empty) .empty else .fromOwnedSlice(&entries) });
 }
 
+test "forgetting a host retires only its streams and clears pending navigation" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reportHost(&state, "", .ok);
+    try reportHost(&state, "box", .ok);
+    try state.hosts.apply(alloc, .{ .status = .{ .id = "box" } });
+    const remote = state.locate(box_sid, "p").?;
+    state.setActiveWindow(remote.window);
+    remote.block().subscribed = true;
+    _ = try state.selectCreated(.{ .host_id = "box", .window_id = "pending" });
+    const change = try state.apply(std.testing.io, .{ .host_removed = "box" });
+    try expect(change == .sessions and state.sessionById(box_sid) == null);
+    try expect(state.pending == null and !state.hosts.status.contains("box"));
+    try expect(state.active_window == state.locate(sid, "p").?.window);
+    try expect(state.retired.items.len == 1 and state.retired.items[0].session_key.eql(box_sid));
+}
+
 test "same session, window and block IDs remain isolated across host snapshots" {
     var state = AppState.init(alloc);
     defer state.deinit();

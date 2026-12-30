@@ -54,6 +54,8 @@ Open the command palette (**Ctrl+B**, then **:** by default) and choose **Manage
 
 Rex4L saves the entry in the **local Rex server's host registry**. It connects automatically, including on subsequent launches. Existing remote sessions appear as `Studio / session name` in the session picker. To create a session on an empty server, select **New Session →** on its connected host row. Closing Rex4L closes the SSH forward, not the remote sessions.
 
+Choose **Remove** beside a host and confirm to forget it, even if it is offline. Rex4L stops reconnecting and removes its sessions from the picker without ending remote work. For hosts declared in `init.lua`, Rex hides the entry without editing your file. To restore a hidden declaration, use `hosts.put` with the original host ID.
+
 You can also declare hosts directly in Rex's `init.lua`, **outside** the `if rex4l then` guard. Don't add the same host both ways. The key binding is optional.
 
 ```lua

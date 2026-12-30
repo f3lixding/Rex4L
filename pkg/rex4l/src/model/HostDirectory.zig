@@ -6,13 +6,14 @@ const Self = @This();
 pub const Event = union(enum) {
     list: Hosts.Catalog,
     added: Hosts.Catalog,
+    removed: Hosts.Catalog,
     failed: anyerror,
     // IDs borrow the app's registry, which outlives the GTK thread.
     status: struct { id: []const u8, failure: ?anyerror = null },
 
     pub fn deinit(self: Event) void {
         switch (self) {
-            .list, .added => |catalog| catalog.deinit(),
+            .list, .added, .removed => |catalog| catalog.deinit(),
             else => {},
         }
     }
@@ -39,7 +40,7 @@ pub fn apply(self: *Self, alloc: std.mem.Allocator, event: Event) !void {
     switch (event) {
         .status => |s| try self.status.put(alloc, s.id, s.failure),
         .failed => |err| self.failure = err,
-        .list, .added => |catalog| {
+        .list, .added, .removed => |catalog| {
             var arena = std.heap.ArenaAllocator.init(alloc);
             errdefer arena.deinit();
             const a = arena.allocator();

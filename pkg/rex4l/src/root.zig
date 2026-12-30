@@ -21,6 +21,18 @@ test {
 }
 const HostManager = @import("HostManager.zig");
 
+const RemoteWorker = struct {
+    ssh: SshHost,
+    task: std.Io.Future(void),
+    stopping: std.atomic.Value(bool) = .init(false),
+
+    fn stop(self: *RemoteWorker, io: std.Io) void {
+        // Socket reads may translate cancellation into a retryable ReadFailed.
+        self.stopping.store(true, .release);
+        self.task.cancel(io);
+    }
+};
+
 const App = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
@@ -29,6 +41,7 @@ const App = struct {
     manager: HostManager = .{},
     // Registered endpoints and queued host IDs must outlive every worker.
     host_arena: std.heap.ArenaAllocator,
+    remotes: std.ArrayList(*RemoteWorker) = .empty,
     config: Config = .{},
     bindings: []const @import("keymap.zig").Binding = &.{},
     // initialized in run before GTK can enqueue keys this is because otherwise
@@ -53,6 +66,7 @@ const App = struct {
         }
         self.clients.deinit(self.alloc);
         self.manager.deinit(self.alloc);
+        self.remotes.deinit(self.alloc);
         self.host_arena.deinit();
     }
 
@@ -215,14 +229,14 @@ const App = struct {
         updates.putOne(io, .{ .failed = err }) catch {};
     }
 
-    fn watchSessions(self: *App, host: Host, remote: ?*const SshHost, updates: *events.PaneQueue) void {
+    fn watchSessions(self: *App, host: Host, worker: ?*RemoteWorker, updates: *events.PaneQueue) void {
+        const remote = if (worker) |w| &w.ssh else null;
         defer if (remote) |ssh| ssh.deinit(self.io);
         var delay: i64 = 1;
         while (true) {
             self.followSessions(host, remote, updates, &delay) catch |err| {
                 if (err == error.Canceled or err == error.Closed) return;
-                // A socket read may surface cancellation as ReadFailed. Never
-                // restart discovery once the main thread has closed updates.
+                if (worker) |w| if (w.stopping.load(.acquire)) return;
                 const failure: events.PaneUpdate = if (remote != null)
                     .{ .hosts = .{ .status = .{ .id = host.id, .failure = err } } }
                 else
@@ -381,39 +395,86 @@ const App = struct {
         if (count == 0) return error.QueueFull;
     }
 
-    fn startRemote(self: *App, group: *std.Io.Group, updates: *events.PaneQueue, entry: rex.Hosts.Entry) !void {
+    fn startRemote(self: *App, updates: *events.PaneQueue, entry: rex.Hosts.Entry) !void {
         if (entry.id.len == 0 or self.manager.hosts.contains(entry.id) or entry.sshUrl() == null) return;
         const a = self.host_arena.allocator();
-        const remote = try a.create(SshHost);
-        remote.* = try SshHost.init(a, self.io, entry);
-        errdefer remote.deinit(self.io);
-        const host = remote.host();
+        try self.remotes.ensureUnusedCapacity(self.alloc, 1);
+        const worker = try a.create(RemoteWorker);
+        worker.* = .{ .ssh = try SshHost.init(a, self.io, entry), .task = undefined };
+        errdefer worker.ssh.deinit(self.io);
+        const host = worker.ssh.host();
         try self.manager.register(self.alloc, host);
         errdefer _ = self.manager.hosts.remove(host.id);
-        try group.concurrent(self.io, watchSessions, .{ self, host, remote, updates });
+        worker.task = try self.io.concurrent(watchSessions, .{ self, host, worker, updates });
+        self.remotes.appendAssumeCapacity(worker);
+    }
+
+    fn stopRemote(self: *App, updates: *events.PaneQueue, index: usize) !void {
+        const worker = self.remotes.swapRemove(index);
+        const id = worker.ssh.id;
+        worker.stop(self.io);
+        _ = self.manager.hosts.remove(id);
+        // Removing a map entry invalidates its iterator. Restart after each match.
+        while (true) {
+            var keys = self.clients.keyIterator();
+            const key = while (keys.next()) |key| {
+                if (std.mem.eql(u8, key.host_id, id)) break key.*;
+            } else break;
+            const removed = self.clients.fetchRemove(key).?;
+            removed.value.deinit();
+            removed.key.deinit(self.alloc);
+        }
+        // No further overviews can arrive from the worker after this message.
+        try updates.putOne(self.io, .{ .host_removed = id });
     }
 
     // The command worker is the only registry writer. SSH never runs on it.
-    fn refreshHosts(self: *App, group: *std.Io.Group, updates: *events.PaneQueue, add: ?rex.Hosts.Add) !void {
+    fn refreshHosts(self: *App, updates: *events.PaneQueue, command: commands.Command) !void {
         const client = try self.local.connect(self.io, self.alloc);
         defer client.deinit();
-        if (add) |input| try rex.Hosts.add(client, input);
+        switch (command) {
+            .hosts_add => |input| try rex.Hosts.add(client, input),
+            .hosts_remove => |id| {
+                try rex.Hosts.remove(client, id);
+                for (self.remotes.items, 0..) |worker, i| {
+                    if (std.mem.eql(u8, worker.ssh.id, id)) {
+                        try self.stopRemote(updates, i);
+                        break;
+                    }
+                }
+            },
+            .hosts_list => {},
+            else => unreachable,
+        }
         const catalog = try rex.Hosts.list(client);
         errdefer catalog.deinit();
-        for (catalog.value.hosts orelse &.{}) |entry| {
-            self.startRemote(group, updates, entry) catch |err| {
+        const entries = catalog.value.hosts orelse &.{};
+        // Also honor removals made by the CLI or another Rex client.
+        var index = self.remotes.items.len;
+        while (index != 0) {
+            index -= 1;
+            const id = self.remotes.items[index].ssh.id;
+            for (entries) |entry| {
+                if (std.mem.eql(u8, id, entry.id)) break;
+            } else try self.stopRemote(updates, index);
+        }
+        for (entries) |entry| {
+            self.startRemote(updates, entry) catch |err| {
                 if (err == error.Canceled) return err;
                 const id = try self.host_arena.allocator().dupe(u8, entry.id);
                 try updates.putOne(self.io, .{ .hosts = .{ .status = .{ .id = id, .failure = err } } });
             };
         }
-        try updates.putOne(self.io, .{ .hosts = if (add != null) .{ .added = catalog } else .{ .list = catalog } });
+        try updates.putOne(self.io, .{ .hosts = switch (command) {
+            .hosts_add => .{ .added = catalog },
+            .hosts_remove => .{ .removed = catalog },
+            else => .{ .list = catalog },
+        } });
     }
 
     fn egress(self: *App, inbox: *pane_reader.Inbox, updates: *events.PaneQueue) void {
         defer self.commands.close(self.io);
-        var remote_workers: std.Io.Group = .init;
-        defer remote_workers.cancel(self.io);
+        defer for (self.remotes.items) |worker| worker.stop(self.io);
         var active: ?QueuedCommand = null;
         defer if (active) |*window| window.deinit();
         defer inbox.close(self.io);
@@ -425,9 +486,8 @@ const App = struct {
 
             const protocol = rex.protocol;
             switch (queued.command) {
-                .hosts_list, .hosts_add => {
-                    const input = if (queued.command == .hosts_add) queued.command.hosts_add else null;
-                    self.refreshHosts(&remote_workers, updates, input) catch |err| {
+                .hosts_list, .hosts_add, .hosts_remove => {
+                    self.refreshHosts(updates, queued.command) catch |err| {
                         if (err == error.Canceled or err == error.Closed) return;
                         updates.putOne(self.io, .{ .hosts = .{ .failed = err } }) catch return;
                     };
@@ -718,6 +778,37 @@ test "failed ownership and key writes do not stop egress for another session" {
         try std.testing.expectEqualStrings(session, msg.pane_failed.key.session_key.session_id);
         try std.testing.expectEqual(error.NotConnected, msg.pane_failed.err);
     }
+}
+
+test "removing a remote cancels its retry task and drops only its control clients" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var app = try App.init(io, a, test_endpoint.host(""));
+    defer app.deinit();
+    const Retry = struct {
+        fn wait(runtime: std.Io) void {
+            runtime.sleep(.fromSeconds(30), .awake) catch return;
+        }
+    };
+    var worker = RemoteWorker{
+        .ssh = .{ .id = "box", .url = "ssh://box", .label = "Box", .expected_id = null, .dir = "", .endpoint = test_endpoint },
+        .task = undefined,
+    };
+    try app.manager.register(a, worker.ssh.host());
+    try app.remotes.append(a, &worker);
+    const local: SessionKey = .{ .session_id = "s" };
+    for ([_]SessionKey{ local, .{ .host_id = "box", .session_id = "s" }, .{ .host_id = "box", .session_id = "t" } }) |key| {
+        try app.clients.put(a, try key.dupe(a), try rex.Client.init(a));
+    }
+    var storage: [1]events.PaneUpdate = undefined;
+    var updates = events.PaneQueue.init(&storage);
+    worker.task = try io.concurrent(Retry.wait, .{io});
+    try app.stopRemote(&updates, 0);
+    try std.testing.expect(worker.stopping.load(.acquire) and app.remotes.items.len == 0);
+    try std.testing.expectError(error.UnknownHost, app.manager.get("box"));
+    try std.testing.expect(app.clients.count() == 1 and app.clients.contains(local));
+    const update = try updates.getOne(io);
+    try std.testing.expectEqualStrings("box", update.host_removed);
 }
 
 test "host commands own their arguments and unknown hosts never create local sessions" {
