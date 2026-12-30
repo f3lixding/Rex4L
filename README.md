@@ -48,6 +48,26 @@ zig build run
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
+## Remote Rex hosts over SSH
+
+Open the command palette (**Ctrl+B**, then **:** by default) and choose **Manage Hosts…**. Enter a name and an SSH URL, for example `Studio` and `ssh://alice@studio:2222`, then click **Add Host**. `ssh://studio` also works with an SSH config alias.
+
+Rex4L saves the entry in the **local Rex server's host registry**. It connects automatically, including on subsequent launches. Existing remote sessions appear as `Studio / session name` in the session picker. To create a session on an empty server, select **New Session →** on its connected host row. Closing Rex4L closes the SSH forward, not the remote sessions.
+
+You can also declare hosts directly in Rex's `init.lua`, **outside** the `if rex4l then` guard. Don't add the same host both ways. The key binding is optional.
+
+```lua
+rex.host { label = "Studio", endpoints = { "ssh://alice@studio:2222" } }
+rex.bind("tmux/m", "client.hosts.open")
+```
+
+Run `rex config check` and `rex config reload`, then restart Rex4L to pick up the binding or changes to existing hosts. Manage stored entries with `rex hosts` on the local server.
+
+- Use a local Rex server supporting `hosts.list` and `hosts.put`. Rex4L uses the first supported SSH URL per host. Other endpoint types are listed but not connected.
+- The remote machine needs a running Rex server with a Unix socket, and `rex` on the noninteractive SSH login's PATH. The SSH server must permit Unix socket forwarding.
+- OpenSSH runs without prompts. Verify the host key in a terminal first and load any passphrase-protected key into `ssh-agent`. For example, `ssh -p 2222 alice@studio 'rex --autostart=false server status --json'` should succeed without a prompt. Don't put passwords in URLs.
+- Check **Manage Hosts…** for connection status. Failed connections retry automatically without clearing saved session preferences.
+
 ## Zsh editing mode
 
 To make vi editing the default in all interactive zsh shells, add this at the end of `~/.zshrc`, after any plugins that change key bindings:

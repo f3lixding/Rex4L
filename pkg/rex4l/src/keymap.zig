@@ -300,6 +300,14 @@ fn windowDigitIndex(digit: usize) usize {
     return if (digit == 0) 9 else digit - 1;
 }
 
+test "Rex init.lua can bind the Manage Hosts action" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const bindings = try resolve(arena.allocator(), &.{.{ .mode = "tmux", .keys = &.{"m"}, .action = "client.hosts.open" }});
+    try std.testing.expectEqual(1, bindings.len);
+    try std.testing.expect(bindings[0].command == .hosts_open);
+}
+
 fn action(b: Wire.Binding) ?commands.Command {
     const a = b.action;
     if (eql(u8, b.mode, "copy")) {

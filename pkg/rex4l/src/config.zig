@@ -346,6 +346,8 @@ test "border overrides survive Lua shutdown without a theme" {
 test "shared Lua ignores server registrations and reads guarded client preferences" {
     const config = try evaluate(
         \\rex.mode('tmux')
+        \\rex.host { label = "Studio", endpoints = { "ssh://alice@studio:2222" } }
+        \\rex.bind("tmux/m", "client.hosts.open")
         \\rex.bind('tmux/c', function() error('must not run') end)
         \\if rex4l then rex4l.theme = 'Gruvbox ' .. 'Light' end
     , "init.lua");
