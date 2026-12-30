@@ -50,7 +50,15 @@ Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIM
 
 ## Zsh editing mode
 
-To configure zsh's editing mode through Lua, source the integration at the end of `~/.zshrc`, after plugins and `bindkey` settings (adjust the checkout path):
+To make vi editing the default in all interactive zsh shells, add this at the end of `~/.zshrc`, after any plugins that change key bindings:
+
+```zsh
+bindkey -v
+```
+
+Start a new shell. Press **Esc** for command mode and **i** to insert. This is a zsh setting; no Rex4L configuration or individual key bindings are needed. For remote shells, edit `~/.zshrc` on the remote host.
+
+To choose a different mode specifically for shells started by Rex4L, source the optional integration at the end of `~/.zshrc` (adjust the checkout path):
 
 ```zsh
 source ~/doodle/Rex4L/scripts/rex4l.zsh
@@ -64,7 +72,7 @@ if rex4l then
 end
 ```
 
-Restart Rex4L and create a session, window or split. Rex4L passes `REX4L_SHELL_MODE` to the new shell, and the script selects the corresponding ZLE keymap. In vi mode, press **Esc** for command mode and **i** to insert. Existing shells are unaffected. For remote sessions, install the script on the shell host.
+Restart Rex4L and create a session, window or split. Rex4L passes `REX4L_SHELL_MODE` to the new shell, and the script selects the corresponding ZLE keymap. Existing shells are unaffected. For remote sessions, install the script on the shell host.
 
 ## Command palette
 
