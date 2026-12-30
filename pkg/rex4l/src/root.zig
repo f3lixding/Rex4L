@@ -14,6 +14,11 @@ const CommandQueue = std.Io.Queue(QueuedCommand);
 
 pub const SessionKey = @import("SessionKey.zig");
 pub const Host = @import("Host.zig");
+const SshHost = @import("SshHost.zig");
+
+test {
+    _ = SshHost;
+}
 const HostManager = @import("HostManager.zig");
 
 const App = struct {
