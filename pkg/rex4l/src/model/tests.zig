@@ -220,11 +220,11 @@ test "workspace snapshot owns IDs, skips stale panes and rejects unknown version
     };
     var restarted = AppState.init(alloc);
     defer restarted.deinit();
-    try restarted.restoreWorkspace(try AppState.WorkspaceState.decode(a, try saved.encode(a)), 12);
+    try restarted.restoreWorkspace(try AppState.SerializableAppState.decode(a, try saved.encode(a)), 12);
     try reconcile(&restarted, &.{single});
     const w = restarted.active_window.?;
     try expect(w.focus_index == 0 and w.scrolling.enabled and w.scrolling.column(0).fraction == 0.8);
-    try std.testing.expectError(error.UnsupportedWorkspaceVersion, AppState.WorkspaceState.decode(a, "{\"version\":3}"));
+    try std.testing.expectError(error.UnsupportedWorkspaceVersion, AppState.SerializableAppState.decode(a, "{\"version\":3}"));
 }
 
 test "last session toggles to the window left behind and survives reconciliation" {

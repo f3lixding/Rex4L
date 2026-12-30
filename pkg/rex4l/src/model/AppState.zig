@@ -12,7 +12,7 @@ const PaneKey = @import("PaneKey.zig");
 const Overview = @import("../rex/SessionOverview.zig");
 const commands = @import("../command.zig");
 const Self = @This();
-pub const WorkspaceState = @import("WorkspaceState.zig");
+pub const SerializableAppState = @import("SerializableAppState.zig");
 
 alloc: std.mem.Allocator,
 arena: std.heap.ArenaAllocator,
@@ -118,16 +118,16 @@ pub fn locate(self: *const Self, session_id: SessionKey, block_id: []const u8) ?
 }
 
 /// Live preferences are copied; pending preferences still borrow the startup arena.
-pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size: f32) !WorkspaceState {
+pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size: f32) !SerializableAppState {
     const pending = self.unrestored.sessions.items;
-    const sessions = try a.alloc(WorkspaceState.Session, self.sessions.items.len + pending.len);
+    const sessions = try a.alloc(SerializableAppState.Session, self.sessions.items.len + pending.len);
     var count: usize = 0;
     for (self.sessions.items) |session| {
         // An initial failed view is only a placeholder, not an empty session.
         if (session.load_failed and session.windows.items.len == 0) continue;
         const saved = &sessions[count];
         count += 1;
-        const windows = try a.alloc(WorkspaceState.Window, session.windows.items.len);
+        const windows = try a.alloc(SerializableAppState.Window, session.windows.items.len);
         var latest: i64 = 0;
         for (session.windows.items) |w| latest = @max(latest, w.canvas.raised);
         for (windows, session.windows.items) |*window, w| {
@@ -151,7 +151,7 @@ pub fn captureWorkspace(self: *const Self, a: std.mem.Allocator, configured_size
 }
 
 /// Called before discovery. Saved strings and window preferences must outlive the model.
-pub fn restoreWorkspace(self: *Self, saved: WorkspaceState, configured_size: f32) !void {
+pub fn restoreWorkspace(self: *Self, saved: SerializableAppState, configured_size: f32) !void {
     std.debug.assert(!self.loaded);
     const pending = try PendingRestoration.init(self.alloc, saved);
     self.unrestored.deinit(self.alloc);

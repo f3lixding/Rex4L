@@ -25,7 +25,7 @@ pub fn restore(self: *Self, io: std.Io, a: std.mem.Allocator, state: *AppState, 
         error.FileNotFound => return,
         else => return err,
     };
-    const saved = try AppState.WorkspaceState.decode(a, bytes);
+    const saved = try AppState.SerializableAppState.decode(a, bytes);
     try state.restoreWorkspace(saved, configured_size);
     self.last_hash = std.hash.Wyhash.hash(0, bytes);
 }

@@ -2,7 +2,7 @@
 const std = @import("std");
 const AppState = @import("AppState.zig");
 const SessionKey = @import("../SessionKey.zig");
-const Saved = @import("WorkspaceState.zig");
+const Saved = @import("SerializableAppState.zig");
 const Self = @This();
 
 active_session: ?SessionKey = null,
