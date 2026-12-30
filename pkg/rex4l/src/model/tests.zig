@@ -40,6 +40,34 @@ fn reconcile(state: *AppState, windows: []const View.Window) !void {
     try state.reconcile(.{ .alloc = alloc, .entries = .fromOwnedSlice(&entries) });
 }
 
+const box_sid: @import("../SessionKey.zig") = .{ .host_id = "box", .session_id = "s" };
+
+fn reportHost(state: *AppState, host: []const u8, status: enum { ok, failed, empty }) !void {
+    var entries = [_]Overview.Entry{.{
+        .session = .{ .session_id = "s", .label = "session" },
+        .details = if (status == .failed) .{ .view_error = .{ .code = "unavailable" } } else .{ .view = .{ .session_id = "s", .revision = 1, .windows = &.{single} } },
+        .backing = undefined,
+    }};
+    try state.reconcile(.{ .alloc = alloc, .host = host, .entries = if (status == .empty) .empty else .fromOwnedSlice(&entries) });
+}
+
+test "same session, window and block IDs remain isolated across host snapshots" {
+    var state = AppState.init(alloc);
+    defer state.deinit();
+    try reportHost(&state, "", .ok);
+    const local = state.locate(sid, "p").?.window;
+    try expect(try state.selectCreated(.{ .host_id = "box", .window_id = "w" }) == null);
+    try reportHost(&state, "box", .ok);
+    const remote = state.locate(box_sid, "p").?.window;
+    try expect(remote != local and state.active_window == remote);
+    try reportHost(&state, "box", .failed);
+    try reportHost(&state, "", .ok);
+    try expect(state.locate(box_sid, "p").?.window == remote);
+    try expect(state.locate(sid, "p").?.window == local);
+    try reportHost(&state, "box", .empty);
+    try expect(state.sessionById(box_sid) == null and state.active_window == local);
+}
+
 test "workspace survives a restart with a changed font config and new windows" {
     const Store = @import("../WorkspaceStore.zig");
     var tmp = std.testing.tmpDir(.{});

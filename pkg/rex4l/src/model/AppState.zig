@@ -215,6 +215,17 @@ fn windowAt(session: ?*const Session, index: usize, id: []const u8) ?*Window {
     return s.find(id);
 }
 
+// Copy arena-owned metadata, retaining the live windows and their streams.
+fn retainSession(next: *Self, old: Session) !void {
+    const a = next.arena.allocator();
+    var copy = old;
+    copy.id = try old.id.dupe(a);
+    copy.label = try a.dupeSentinel(u8, old.label, 0);
+    copy.windows = .fromOwnedSlice(try a.dupe(*Window, old.windows.items));
+    for (copy.windows.items) |w| _ = w.ref();
+    next.sessions.appendAssumeCapacity(copy);
+}
+
 pub fn reconcile(self: *Self, overview: Overview) !void {
     var next = init(self.alloc);
     errdefer next.deinit();
@@ -225,11 +236,24 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
     errdefer for (renames.items) |rename| self.alloc.free(rename.label);
     var server_active: ?*Window = null;
     var first: ?*Window = null;
-    try next.sessions.ensureTotalCapacity(a, overview.entries.items.len);
+    try next.sessions.ensureTotalCapacity(a, self.sessions.items.len + overview.entries.items.len);
+    // Replace this host's contiguous group in place, preserving picker order.
+    var tail = self.sessions.items;
+    while (tail.len != 0 and !std.mem.eql(u8, tail[0].id.host_id, overview.host)) : (tail = tail[1..]) {
+        try next.retainSession(tail[0]);
+    }
     for (overview.entries.items) |entry| {
-        const id_copy: SessionKey = .{ .session_id = try a.dupe(u8, entry.session.session_id) };
+        const key: SessionKey = .{ .host_id = overview.host, .session_id = entry.session.session_id };
+        if (entry.details == .view_error) {
+            if (self.sessionById(key)) |old| {
+                try next.retainSession(old.*);
+                next.sessions.items[next.sessions.items.len - 1].load_failed = true;
+                continue;
+            }
+        }
         const session_label = try a.dupeSentinel(u8, entry.session.label, 0);
-        const session = try next.sessions.addOne(a);
+        const id_copy = try key.dupe(a);
+        const session = next.sessions.addOneAssumeCapacity();
         session.* = .{ .id = id_copy, .label = session_label };
         const view = switch (entry.details) {
             .view => |v| v,
@@ -266,6 +290,18 @@ pub fn reconcile(self: *Self, overview: Overview) !void {
             if (session.recent == session.selected) session.recent = null;
         }
         if (session.selected == null and session.windows.items.len != 0) session.selected = session.windows.items[0];
+    }
+
+    for (tail) |old| {
+        if (!std.mem.eql(u8, old.id.host_id, overview.host)) try next.retainSession(old);
+    }
+    if (first == null) {
+        for (next.sessions.items) |session| {
+            if (session.selected) |w| {
+                first = w;
+                break;
+            }
+        }
     }
 
     // Prepare retirements before committing. Failure leaves the live graph,

@@ -162,11 +162,13 @@ const App = struct {
 
         // This thread is in charge of receiving metadata about various sessions
         // It is also through here that layout information is conveyed from the server to the client (via writing to updates queue)
-        var discovery = try self.io.concurrent(watchSessions, .{ self, &updates });
+        var discovery: std.Io.Group = .init;
         defer {
             updates.close(self.io);
             discovery.cancel(self.io);
         }
+        var hosts = self.manager.hosts.valueIterator();
+        while (hosts.next()) |host| try discovery.concurrent(self.io, watchSessions, .{ self, host.*, &updates });
 
         // This thread is in charge of processing incoming packets from the server
         // This is mainly done with the help of `pane_reader`
@@ -205,15 +207,15 @@ const App = struct {
         updates.putOne(io, .{ .failed = err }) catch {};
     }
 
-    fn watchSessions(self: *App, updates: *events.PaneQueue) void {
+    fn watchSessions(self: *App, host: Host, updates: *events.PaneQueue) void {
         var delay: i64 = 1;
         while (true) {
-            self.followSessions(updates, &delay) catch |err| {
+            self.followSessions(host, updates, &delay) catch |err| {
                 if (err == error.Canceled or err == error.Closed) return;
                 // A socket read may surface cancellation as ReadFailed. Never
                 // restart discovery once the main thread has closed updates.
                 updates.putOne(self.io, .{ .failed = err }) catch return;
-                std.log.warn("Rex discovery: {s}; retrying in {d}s", .{ @errorName(err), delay });
+                std.log.warn("Rex discovery [{s}]: {s}; retrying in {d}s", .{ host.id, @errorName(err), delay });
                 self.io.sleep(.fromSeconds(delay), .awake) catch return;
                 delay = @min(15, delay * 2);
                 continue;
@@ -222,21 +224,21 @@ const App = struct {
         }
     }
 
-    fn followSessions(self: *App, updates: *events.PaneQueue, delay: *i64) !void {
+    fn followSessions(self: *App, host: Host, updates: *events.PaneQueue, delay: *i64) !void {
         const protocol = rex.protocol;
         // Subscribe before querying the initial view. Keep RPC replies on a
         // different socket: Client.call discards interleaved unsolicited events.
-        const event_client = try self.local.connect(self.io, self.alloc);
+        const event_client = try host.connect(self.io, self.alloc);
         defer event_client.deinit();
 
         try callChecked(event_client, protocol.SessionAttachAll, .{ .event_scope = .all });
-        const client = try self.local.connect(self.io, self.alloc);
+        const client = try host.connect(self.io, self.alloc);
         defer client.deinit();
 
         try client.startRpcReader();
         try callChecked(client, protocol.SessionAttachAll, .{ .event_scope = .session });
         var previous: ?u64 = null;
-        try self.discoverSessions(client, updates, &previous);
+        try self.discoverSessions(host, client, updates, &previous);
         delay.* = 1;
 
         while (true) {
@@ -247,9 +249,10 @@ const App = struct {
 
             switch (protocol.LayoutEvent.classify(message.value.event)) {
                 .ignore => {},
-                .refresh => try self.discoverSessions(client, updates, &previous),
+                .refresh => try self.discoverSessions(host, client, updates, &previous),
                 .closed => |c| {
-                    const key = try events.PaneKey.fromParts(self.alloc, .{ .session_id = c.session }, c.block);
+                    const session: SessionKey = .{ .host_id = host.id, .session_id = c.session };
+                    const key = try events.PaneKey.fromParts(self.alloc, session, c.block);
                     errdefer key.deinit(self.alloc);
                     try updates.putOne(self.io, .{ .block_closed = key });
                 },
@@ -257,7 +260,7 @@ const App = struct {
         }
     }
 
-    fn discoverSessions(self: *App, client: *rex.Client, updates: *events.PaneQueue, previous: *?u64) !void {
+    fn discoverSessions(self: *App, host: Host, client: *rex.Client, updates: *events.PaneQueue, previous: *?u64) !void {
         const protocol = rex.protocol;
 
         const list = try client.call(protocol.SessionList, .{});
@@ -265,7 +268,7 @@ const App = struct {
         const sessions = try list.value.parseResult(protocol.SessionList, self.alloc);
         defer sessions.deinit();
 
-        var overview: rex.SessionOverview = .{ .alloc = self.alloc };
+        var overview: rex.SessionOverview = .{ .alloc = self.alloc, .host = host.id };
         errdefer overview.deinit();
         for (sessions.value.sessions orelse &.{}) |session| {
             const reply = try client.call(protocol.SessionView, .{ .session_id = session.session_id });
