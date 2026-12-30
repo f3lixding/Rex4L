@@ -12,11 +12,15 @@ pub const commands = @import("command.zig");
 const QueuedCommand = commands.QueuedCommand;
 const CommandQueue = std.Io.Queue(QueuedCommand);
 
+const Host = @import("Host.zig");
+const HostManager = @import("HostManager.zig");
+
 const App = struct {
     io: std.Io,
     alloc: std.mem.Allocator,
     clients: std.StringHashMapUnmanaged(*rex.Client) = .empty,
-    socket_path: []const u8,
+    local: Host,
+    manager: HostManager = .{},
     config: Config = .{},
     bindings: []const @import("keymap.zig").Binding = &.{},
     // initialized in run before GTK can enqueue keys this is because otherwise
@@ -27,12 +31,10 @@ const App = struct {
         return .{ .ptr = self, .enqueue = enqueue, .bindings = self.bindings };
     }
 
-    pub fn init(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8) !App {
-        return .{
-            .io = io,
-            .alloc = alloc,
-            .socket_path = socket_path,
-        };
+    pub fn init(io: std.Io, alloc: std.mem.Allocator, local: Host) !App {
+        var app: App = .{ .io = io, .alloc = alloc, .local = local };
+        try app.manager.register(alloc, local);
+        return app;
     }
 
     pub fn deinit(self: *App) void {
@@ -42,6 +44,7 @@ const App = struct {
             e.value_ptr.*.deinit();
         }
         self.clients.deinit(self.alloc);
+        self.manager.deinit(self.alloc);
     }
 
     fn sessionClient(self: *App, id: []const u8) !*rex.Client {
@@ -55,7 +58,7 @@ const App = struct {
     }
 
     fn attachSession(self: *App, id: []const u8) !*rex.Client {
-        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        const client = try self.local.connect(self.io, self.alloc);
         errdefer client.deinit();
         try client.startRpcReader();
         try callChecked(client, rex.protocol.SessionAttach, .{ .session_id = id });
@@ -90,7 +93,7 @@ const App = struct {
     }
 
     fn fetchKeymap(self: *App) !std.json.Parsed(rex.protocol.Response) {
-        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        const client = try self.local.connect(self.io, self.alloc);
         defer client.deinit();
 
         return client.call(rex.protocol.ClientKeymap, @import("keymap.zig").request);
@@ -221,11 +224,11 @@ const App = struct {
         const protocol = rex.protocol;
         // Subscribe before querying the initial view. Keep RPC replies on a
         // different socket: Client.call discards interleaved unsolicited events.
-        const event_client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        const event_client = try self.local.connect(self.io, self.alloc);
         defer event_client.deinit();
 
         try callChecked(event_client, protocol.SessionAttachAll, .{ .event_scope = .all });
-        const client = try rex.Client.connect(self.io, self.alloc, self.socket_path);
+        const client = try self.local.connect(self.io, self.alloc);
         defer client.deinit();
 
         try client.startRpcReader();
@@ -489,7 +492,7 @@ const App = struct {
         const Actions = @import("rex/PaneActions.zig");
         if (cmd == .session_new) {
             // session.create is server-scoped: the first session has nothing to attach to.
-            const client = if (ctx.session_id) |id| try self.sessionClient(id) else try rex.Client.connect(self.io, self.alloc, self.socket_path);
+            const client = if (ctx.session_id) |id| try self.sessionClient(id) else try self.local.connect(self.io, self.alloc);
             defer if (ctx.session_id == null) client.deinit();
             const reply = try client.call(rex.protocol.NewSession, .{
                 .initial_windows = .{.{ .layout = rex.protocol.ShellLayout.init(null, self.config.shell_mode) }},
@@ -540,7 +543,7 @@ const App = struct {
             };
             defer ticket.deinit();
 
-            const pane = pane_reader.Pane.open(self.io, self.alloc, self.socket_path, session, block_id, ticket.value.ticket) catch |err| {
+            const pane = self.local.openPane(self.io, self.alloc, session, block_id, ticket.value.ticket) catch |err| {
                 try self.streamOpenFailed(updates, session, block_id, err);
                 continue;
             };
@@ -561,17 +564,20 @@ const App = struct {
 };
 
 pub fn run(io: std.Io, alloc: std.mem.Allocator, socket_path: []const u8, config: Config) !void {
-    var app: App = try .init(io, alloc, socket_path);
+    const local: Host.Unix = .{ .path = socket_path };
+    var app: App = try .init(io, alloc, local.host(""));
     app.config = config;
     defer app.deinit();
 
     try app.run();
 }
 
+const test_endpoint: Host.Unix = .{ .path = "" };
+
 test "failed ownership and key writes do not stop egress for another session" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;
-    var app = try App.init(io, alloc, "");
+    var app = try App.init(io, alloc, test_endpoint.host(""));
     defer app.deinit();
     // Disconnected clients produce deterministic errors without a live server.
     for ([_][]const u8{ "a", "b" }) |session| {
@@ -616,7 +622,7 @@ test "queued window owns the block list and its IDs" {
 
 test "dispatch owns command arguments and origin across the queue boundary" {
     const io = std.testing.io;
-    var app = try App.init(io, std.testing.allocator, "");
+    var app = try App.init(io, std.testing.allocator, test_endpoint.host(""));
     defer app.deinit();
     var storage: [2]QueuedCommand = undefined;
     app.commands = CommandQueue.init(&storage);
@@ -642,7 +648,7 @@ test "dispatch owns command arguments and origin across the queue boundary" {
 test "key queue copies text and reports full or closed without waiting" {
     const alloc = std.testing.allocator;
     const io = std.testing.io;
-    var app = try App.init(io, alloc, "");
+    var app = try App.init(io, alloc, test_endpoint.host(""));
     defer app.deinit();
     var storage: [1]QueuedCommand = undefined;
     app.commands = CommandQueue.init(&storage);
