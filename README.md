@@ -48,6 +48,10 @@ zig build run
 
 Start the local Rex server first (`rex server start`). The app uses `$XDG_RUNTIME_DIR/rex/server.sock` when set, otherwise on macOS it uses `~/Library/Application Support/rex/server.sock`. Set `REX4L_SOCKET` to override either default. The macOS build uses Ghostty's terminal emulator with a Cairo software renderer; Linux continues to use the Ghostty EGL renderer. The `test-ghostty-gpu` smoke test is Linux-only.
 
+### Apple Silicon releases
+
+Run **Release macOS (Apple Silicon)** from GitHub Actions to build a test ZIP without publishing it. Pushing a `vMAJOR.MINOR.PATCH` tag runs the same build and publishes `Rex4L-macos-arm64.zip` and its SHA-256 checksum to GitHub Releases. This workflow does not sign or notarize the app. The ZIP is intended for a future Homebrew cask; it does not bundle the Homebrew GTK 4 and Lua runtime libraries.
+
 ## Remote Rex hosts over SSH
 
 Open the command palette (**Ctrl+B**, then **:** by default) and choose **Manage Hosts…**. Enter a name and an SSH URL, for example `Studio` and `ssh://alice@studio:2222`, then click **Add Host**. `ssh://studio` also works with an SSH config alias.

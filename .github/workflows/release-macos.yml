@@ -1,0 +1,59 @@
+name: Release macOS (Apple Silicon)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          brew install zig pkgconf gtk4 lua
+          zig version
+      - name: Build and archive the app
+        run: |
+          version=0.0.0
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+          fi
+          stage="$RUNNER_TEMP/rex4l-package"
+          scripts/build-macos-app.sh --package "$stage" "$version"
+          app="$stage/Rex4L.app"
+          exe="$app/Contents/MacOS/Rex4L"
+          test "$(lipo -archs "$exe")" = arm64
+          otool -L "$exe"
+          mkdir -p dist
+          ditto -c -k --keepParent "$app" dist/Rex4L-macos-arm64.zip
+          (cd dist && shasum -a 256 Rex4L-macos-arm64.zip > Rex4L-macos-arm64.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rex4L-macos-arm64
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rex4L-macos-arm64
+          path: dist
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

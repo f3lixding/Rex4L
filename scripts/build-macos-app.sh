@@ -1,6 +1,26 @@
 #!/bin/sh
 set -eu
 
+package_only=false
+output_dir="$HOME/Applications"
+version=1
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 3 ] || [ "$1" != --package ]; then
+        echo "Usage: $0 [--package OUTPUT_DIR VERSION]" >&2
+        exit 2
+    fi
+    package_only=true
+    output_dir=$2
+    version=$3
+    case "$version" in
+        *[!0-9.]* ) echo 'Package version must be MAJOR.MINOR.PATCH.' >&2; exit 2 ;;
+    esac
+    if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo 'Package version must be MAJOR.MINOR.PATCH.' >&2
+        exit 2
+    fi
+fi
+
 if [ "$(uname -s)" != Darwin ]; then
     echo 'This script must be run on macOS.' >&2
     exit 1
@@ -12,6 +32,10 @@ if ! xcrun --sdk macosx --show-sdk-path >/dev/null 2>&1; then
 fi
 
 brew_install() {
+    if [ "$package_only" = true ]; then
+        printf 'Missing build dependency: %s\n' "$1" >&2
+        exit 1
+    fi
     if ! command -v brew >/dev/null 2>&1; then
         for bin in /opt/homebrew/bin /usr/local/bin; do
             if [ -x "$bin/brew" ]; then
@@ -52,15 +76,16 @@ require_command pkg-config pkgconf
 require_package gtk4 gtk4
 require_package lua lua
 
+mkdir -p "$output_dir"
+output_dir=$(cd "$output_dir" && pwd)
 cd "$(dirname "$0")/.."
 zig build -Doptimize=ReleaseFast -Dmacos-renderer=metal
 
-# Install in the user's Applications folder so Spotlight can discover it.
-app="$HOME/Applications/Rex4L.app"
+app="$output_dir/Rex4L.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp zig-out/bin/Rex4L "$app/Contents/MacOS/Rex4L"
 cp assets/macos/Rex4L.icns "$app/Contents/Resources/Rex4L.icns"
-cat > "$app/Contents/Info.plist" <<'EOF'
+cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -71,10 +96,15 @@ cat > "$app/Contents/Info.plist" <<'EOF'
     <key>CFBundleExecutable</key><string>Rex4L</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Rex4L.icns</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$version</string>
 </dict>
 </plist>
 EOF
 
 plutil -lint "$app/Contents/Info.plist"
-printf 'Installed %s\n' "$app"
+if [ "$package_only" = true ]; then
+    printf 'Packaged %s\n' "$app"
+else
+    printf 'Installed %s\n' "$app"
+fi
