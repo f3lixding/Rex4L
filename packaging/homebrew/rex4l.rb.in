@@ -1,0 +1,23 @@
+cask "rex4l" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/f3lixding/Rex4L/releases/download/v#{version}/Rex4L-macos-arm64.zip"
+  name "Rex4L"
+  desc "Graphical client for the Rex multiplexer"
+  homepage "https://github.com/f3lixding/Rex4L"
+
+  depends_on arch: :arm64
+  depends_on formula: ["gtk4", "lua"]
+
+  app "Rex4L.app"
+
+  caveats <<~EOS
+    Rex4L is not notarized. If macOS blocks the first launch, try
+    System Settings → Privacy & Security → Open Anyway.
+
+    For a trusted copy installed in #{appdir}, you can also run:
+      xattr -dr com.apple.quarantine "#{appdir}/Rex4L.app"
+      open "#{appdir}/Rex4L.app"
+  EOS
+end
