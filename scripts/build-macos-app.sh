@@ -107,6 +107,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 
 plutil -lint "$app/Contents/Info.plist"
+# Replace Zig's executable-only signature with a signature over the bundle.
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
 if [ "$package_only" = true ]; then
     printf 'Packaged %s\n' "$app"
 else
