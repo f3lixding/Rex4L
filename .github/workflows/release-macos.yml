@@ -15,11 +15,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
+        id: toolchain
         run: |
           test "$(uname -m)" = arm64
           brew install zig pkgconf gtk4 lua
           zig version
-      - name: Build and archive the app
+          echo "version=$(zig version)" >> "$GITHUB_OUTPUT"
+      - name: Cache Zig packages and build outputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/zig
+            zig-pkg
+          key: macos-15-${{ runner.arch }}-zig-${{ steps.toolchain.outputs.version }}-${{ hashFiles('**/build.zig.zon') }}
+      - name: Fetch Zig dependencies
+        timeout-minutes: 5
+        run: zig build --fetch -Doptimize=ReleaseFast -Dmacos-renderer=metal
+      - name: Build the app
+        timeout-minutes: 20
         run: |
           version=0.0.0
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -27,7 +40,9 @@ jobs:
           fi
           stage="$RUNNER_TEMP/rex4l-package"
           scripts/build-macos-app.sh --package "$stage" "$version"
-          app="$stage/Rex4L.app"
+      - name: Verify and archive the app
+        run: |
+          app="$RUNNER_TEMP/rex4l-package/Rex4L.app"
           exe="$app/Contents/MacOS/Rex4L"
           test "$(lipo -archs "$exe")" = arm64
           otool -L "$exe"

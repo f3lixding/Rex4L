@@ -79,7 +79,11 @@ require_package lua lua
 mkdir -p "$output_dir"
 output_dir=$(cd "$output_dir" && pwd)
 cd "$(dirname "$0")/.."
-zig build -Doptimize=ReleaseFast -Dmacos-renderer=metal
+set -- -Doptimize=ReleaseFast -Dmacos-renderer=metal
+if [ "$package_only" = true ]; then
+    set -- "$@" --verbose --summary all
+fi
+zig build "$@"
 
 app="$output_dir/Rex4L.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
